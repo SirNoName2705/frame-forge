@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "Local Linux/Wayland webcam control & real-time RTX video effects studio"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "numpy>=2.5.5",
+    "opencv-python-headless>=5.1.0.95",
+    "pyyaml>=6.0.4",
+    "tensorrt-cu12-bindings==10.9.0.34",
+]
 
 [project.scripts]
 frame-forge = "frame_forge.app:main"

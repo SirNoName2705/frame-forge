@@ -1,0 +1,294 @@
+"""YAML preset schema and Portable-First storage in ./local/presets/."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from frame_forge.config import (
+    DEFAULT_HEIGHT,
+    DEFAULT_WIDTH,
+    MAX_SAFE_FOCUS_ABSOLUTE,
+)
+from frame_forge.logger import get_logger
+
+log = get_logger("presets")
+
+
+def clamp_int(value: int, low: int, high: int) -> int:
+    return max(low, min(high, int(value)))
+
+
+def clamp_float(value: float, low: float, high: float) -> float:
+    return max(low, min(high, float(value)))
+
+
+@dataclass(slots=True)
+class V4L2Settings:
+    """Hardware V4L2 controls tuned for Terra HD1080PC 30-FPS stability."""
+
+    auto_exposure: int = 1
+    exposure_time_absolute: int = 175
+    exposure_dynamic_framerate: int = 0
+    focus_automatic_continuous: int = 0
+    focus_absolute: int = 1
+    white_balance_automatic: int = 0
+    white_balance_temperature: int = 3296
+    brightness: int = -23
+    contrast: int = 52
+    saturation: int = 84
+    hue: int = 22
+    gamma: int = 179
+    gain: int = 0
+    sharpness: int = 4
+    backlight_compensation: int = 1
+    power_line_frequency: int = 0
+
+    def sanitized(self) -> V4L2Settings:
+        """Return a copy with hardware-safe bounds (focus_absolute <= 850)."""
+        return V4L2Settings(
+            auto_exposure=1 if int(self.auto_exposure) == 1 else 3,
+            exposure_time_absolute=clamp_int(self.exposure_time_absolute, 1, 5000),
+            exposure_dynamic_framerate=clamp_int(self.exposure_dynamic_framerate, 0, 1),
+            focus_automatic_continuous=clamp_int(self.focus_automatic_continuous, 0, 1),
+            focus_absolute=clamp_int(self.focus_absolute, 1, MAX_SAFE_FOCUS_ABSOLUTE),
+            white_balance_automatic=clamp_int(self.white_balance_automatic, 0, 1),
+            white_balance_temperature=clamp_int(self.white_balance_temperature, 2800, 6500),
+            brightness=clamp_int(self.brightness, -64, 64),
+            contrast=clamp_int(self.contrast, 0, 64),
+            saturation=clamp_int(self.saturation, 0, 128),
+            hue=clamp_int(self.hue, -40, 40),
+            gamma=clamp_int(self.gamma, 72, 500),
+            gain=clamp_int(self.gain, 0, 1),
+            sharpness=clamp_int(self.sharpness, 0, 6),
+            backlight_compensation=clamp_int(self.backlight_compensation, 0, 2),
+            power_line_frequency=clamp_int(self.power_line_frequency, 0, 2),
+        )
+
+
+@dataclass(slots=True)
+class CropRect:
+    """Stage-1 Pre-Crop rectangle applied immediately after capture decode."""
+
+    enabled: bool = False
+    x: int = 0
+    y: int = 0
+    width: int = DEFAULT_WIDTH
+    height: int = DEFAULT_HEIGHT
+
+    def clamp_to_frame(self, frame_width: int, frame_height: int) -> tuple[int, int, int, int]:
+        """Clamp crop rectangle to valid even-sized bounds inside (frame_width, frame_height)."""
+        if not self.enabled:
+            return (0, 0, frame_width, frame_height)
+        min_w = min(64, frame_width)
+        min_h = min(64, frame_height)
+        w = clamp_int(self.width, min_w, frame_width)
+        h = clamp_int(self.height, min_h, frame_height)
+        # Keep dimensions even for YUYV422 chroma subsampling compatibility
+        w = max(2, w - (w % 2))
+        h = max(2, h - (h % 2))
+        x = clamp_int(self.x, 0, frame_width - w)
+        y = clamp_int(self.y, 0, frame_height - h)
+        return (x, y, w, h)
+
+
+@dataclass(slots=True)
+class EffectsSettings:
+    """Real-time GPU & software effect parameters (0 ms hot-swappable)."""
+
+    eye_contact_enabled: bool = False
+    eye_contact_alpha: float = 1.0
+    eye_contact_lookaway: bool = True
+    eye_size_sensitivity: int = 3
+    blur_enabled: bool = False
+    blur_strength: float = 0.65
+    fault_sim_enabled: bool = False
+    fault_sim_intensity: float = 0.85
+    fault_sim_fps_cap: float = 5.0
+
+    def sanitized(self) -> EffectsSettings:
+        return EffectsSettings(
+            eye_contact_enabled=bool(self.eye_contact_enabled),
+            eye_contact_alpha=clamp_float(self.eye_contact_alpha, 0.0, 1.0),
+            eye_contact_lookaway=bool(self.eye_contact_lookaway),
+            eye_size_sensitivity=clamp_int(self.eye_size_sensitivity, 2, 6),
+            blur_enabled=bool(self.blur_enabled),
+            blur_strength=clamp_float(self.blur_strength, 0.0, 1.0),
+            fault_sim_enabled=bool(self.fault_sim_enabled),
+            fault_sim_intensity=clamp_float(self.fault_sim_intensity, 0.0, 1.0),
+            fault_sim_fps_cap=clamp_float(self.fault_sim_fps_cap, 1.0, 30.0),
+        )
+
+
+@dataclass(slots=True)
+class AudioHookSettings:
+    """Optional audio side-effects triggered only when explicitly enabled per preset."""
+
+    switch_easyeffects: bool = False
+    easyeffects_output_preset: str = ""
+    easyeffects_input_preset: str = ""
+    switch_default_devices: bool = False
+    default_audio_source: str = ""
+    default_audio_sink: str = ""
+
+
+@dataclass(slots=True)
+class Preset:
+    """Complete Frame Forge studio preset."""
+
+    name: str = "Normal Meeting"
+    v4l2: V4L2Settings = field(default_factory=V4L2Settings)
+    crop: CropRect = field(default_factory=CropRect)
+    effects: EffectsSettings = field(default_factory=EffectsSettings)
+    audio_hooks: AudioHookSettings = field(default_factory=AudioHookSettings)
+
+    def sanitized(self) -> Preset:
+        return Preset(
+            name=self.name.strip() or "Unnamed Preset",
+            v4l2=self.v4l2.sanitized(),
+            crop=CropRect(
+                enabled=bool(self.crop.enabled),
+                x=int(self.crop.x),
+                y=int(self.crop.y),
+                width=int(self.crop.width),
+                height=int(self.crop.height),
+            ),
+            effects=self.effects.sanitized(),
+            audio_hooks=AudioHookSettings(
+                switch_easyeffects=bool(self.audio_hooks.switch_easyeffects),
+                easyeffects_output_preset=str(self.audio_hooks.easyeffects_output_preset),
+                easyeffects_input_preset=str(self.audio_hooks.easyeffects_input_preset),
+                switch_default_devices=bool(self.audio_hooks.switch_default_devices),
+                default_audio_source=str(self.audio_hooks.default_audio_source),
+                default_audio_sink=str(self.audio_hooks.default_audio_sink),
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self.sanitized())
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Preset:
+        v4l2_raw = raw.get("v4l2") or {}
+        crop_raw = raw.get("crop") or {}
+        effects_raw = raw.get("effects") or {}
+        audio_raw = raw.get("audio_hooks") or {}
+
+        v4l2 = V4L2Settings(
+            **{k: v for k, v in v4l2_raw.items() if k in V4L2Settings.__dataclass_fields__}
+        )
+        crop = CropRect(
+            **{k: v for k, v in crop_raw.items() if k in CropRect.__dataclass_fields__}
+        )
+        effects = EffectsSettings(
+            **{k: v for k, v in effects_raw.items() if k in EffectsSettings.__dataclass_fields__}
+        )
+        audio = AudioHookSettings(
+            **{k: v for k, v in audio_raw.items() if k in AudioHookSettings.__dataclass_fields__}
+        )
+        return cls(
+            name=str(raw.get("name", "Unnamed Preset")),
+            v4l2=v4l2,
+            crop=crop,
+            effects=effects,
+            audio_hooks=audio,
+        ).sanitized()
+
+
+def slugify_preset_name(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+    return slug or "preset"
+
+
+class PresetStore:
+    """Manages YAML preset files inside ./local/presets/."""
+
+    def __init__(self, presets_dir: Path) -> None:
+        self.presets_dir = presets_dir
+        self.presets_dir.mkdir(parents=True, exist_ok=True)
+
+    def path_for(self, name_or_slug: str) -> Path:
+        direct = self.presets_dir / f"{name_or_slug}.yaml"
+        if direct.is_file():
+            return direct
+        return self.presets_dir / f"{slugify_preset_name(name_or_slug)}.yaml"
+
+    def save(self, preset: Preset) -> Path:
+        clean = preset.sanitized()
+        target = self.presets_dir / f"{slugify_preset_name(clean.name)}.yaml"
+        payload = yaml.safe_dump(clean.to_dict(), sort_keys=False, allow_unicode=True)
+        target.write_text(payload, encoding="utf-8")
+        log.info("Saved preset '%s' to %s", clean.name, target)
+        return target
+
+    def load(self, name_or_slug: str) -> Preset:
+        target = self.path_for(name_or_slug)
+        if not target.is_file():
+            for candidate in sorted(self.presets_dir.glob("*.y*ml")):
+                loaded = self.load_file(candidate)
+                if loaded.name.lower() == name_or_slug.strip().lower():
+                    return loaded
+            raise FileNotFoundError(f"Preset '{name_or_slug}' not found in {self.presets_dir}")
+        return self.load_file(target)
+
+    @staticmethod
+    def load_file(path: Path) -> Preset:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, dict):
+            raise TypeError(f"Invalid YAML preset structure in {path}")
+        return Preset.from_dict(raw)
+
+    def list_presets(self) -> list[Preset]:
+        presets: list[Preset] = []
+        for path in sorted(self.presets_dir.glob("*.y*ml")):
+            try:
+                presets.append(self.load_file(path))
+            except (OSError, yaml.YAMLError, TypeError, ValueError) as exc:
+                log.warning("Skipping malformed preset file %s: %s", path, exc)
+        return presets
+
+    def ensure_defaults(self) -> list[Preset]:
+        """Seed local/presets/ with default presets if empty (strictly gitignored)."""
+        existing = self.list_presets()
+        if existing:
+            return existing
+
+        defaults = [
+            Preset(
+                name="Normal Meeting",
+                effects=EffectsSettings(
+                    eye_contact_enabled=False,
+                    blur_enabled=True,
+                    blur_strength=0.55,
+                    fault_sim_enabled=False,
+                ),
+            ),
+            Preset(
+                name="Fancy Eyes",
+                effects=EffectsSettings(
+                    eye_contact_enabled=True,
+                    eye_contact_alpha=1.0,
+                    eye_contact_lookaway=True,
+                    blur_enabled=True,
+                    blur_strength=0.65,
+                    fault_sim_enabled=False,
+                ),
+            ),
+            Preset(
+                name="Kaputt",
+                effects=EffectsSettings(
+                    eye_contact_enabled=False,
+                    blur_enabled=False,
+                    fault_sim_enabled=True,
+                    fault_sim_intensity=0.88,
+                    fault_sim_fps_cap=4.0,
+                ),
+            ),
+        ]
+        for preset in defaults:
+            self.save(preset)
+        return defaults

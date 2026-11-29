@@ -1,0 +1,418 @@
+"""Core decoupled video pipeline: Source -> Pre-Crop -> EffectChain -> LastGoodFrame -> VirtualCam."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from frame_forge.config import RuntimeConfig
+from frame_forge.devices.audio_hooks import apply_audio_hooks
+from frame_forge.devices.v4l2 import V4L2Controller, VirtualCameraSink
+from frame_forge.effects.base import EffectCapabilities, EffectChain
+from frame_forge.logger import get_logger
+from frame_forge.pipeline.sources import (
+    FrameSource,
+    LiveCameraSource,
+    RawClipRecorder,
+    SampleLoopSource,
+    record_standalone_sample_clip,
+)
+from frame_forge.presets import CropRect, EffectsSettings, Preset, V4L2Settings
+
+log = get_logger("pipeline.controller")
+
+PreviewCallback = Callable[[np.ndarray], None]
+
+
+def apply_pre_crop(frame: np.ndarray, crop: CropRect) -> np.ndarray:
+    """Stage 1 Pre-Crop: slice configured region before any AI/GPU effect runs."""
+    h, w = frame.shape[:2]
+    x, y, cw, ch = crop.clamp_to_frame(w, h)
+    if x == 0 and y == 0 and cw == w and ch == h:
+        return frame
+    return np.ascontiguousarray(frame[y : y + ch, x : x + cw])
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineMetrics:
+    """Live telemetry snapshot for GUI status bars and diagnostics."""
+
+    active: bool
+    source_mode: str
+    frames_captured: int
+    frames_written: int
+    capture_fps: float
+    process_ms: float
+    eye_contact_available: bool
+    blur_available: bool
+
+
+class LastGoodFrameBuffer:
+    """Thread-safe decoupling buffer ensuring /dev/video10 never starves on source switches or USB hiccups."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self._lock = threading.Lock()
+        standby = np.zeros((height, width, 3), dtype=np.uint8)
+        standby[:, :] = (24, 24, 28)
+        cv2.putText(
+            standby,
+            "Frame Forge Standby",
+            (width // 2 - 220, height // 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1.2,
+            (180, 180, 190),
+            2,
+            cv2.LINE_AA,
+        )
+        self._frame: np.ndarray = standby
+        self._raw_frame: np.ndarray = standby
+        self._seq: int = 0
+        self._updated_at: float = time.monotonic()
+
+    def update(self, raw_frame: np.ndarray, processed_frame: np.ndarray) -> int:
+        with self._lock:
+            self._raw_frame = raw_frame
+            self._frame = processed_frame
+            self._seq += 1
+            self._updated_at = time.monotonic()
+            return self._seq
+
+    def latest(self) -> tuple[np.ndarray, int]:
+        with self._lock:
+            return (self._frame, self._seq)
+
+    def latest_raw(self) -> np.ndarray:
+        with self._lock:
+            return self._raw_frame
+
+
+class PipelineController:
+    """Single-owner video pipeline with 0 ms hot-swap for sources, crop, presets, and effects."""
+
+    def __init__(
+        self,
+        config: RuntimeConfig,
+        initial_preset: Preset | None = None,
+    ) -> None:
+        self.config = config
+        self._preset = (initial_preset or Preset()).sanitized()
+        self._crop: CropRect = self._preset.crop
+        self._v4l2_settings: V4L2Settings = self._preset.v4l2
+        self._usb_watchdog_enabled: bool = config.usb_watchdog_enabled
+
+        self.frame_buffer = LastGoodFrameBuffer(width=config.width, height=config.height)
+        self.effect_chain = EffectChain(
+            nvidia_dir=config.paths.nvidia_dir,
+            gpu_id=config.gpu_id,
+            initial_settings=self._preset.effects,
+        )
+        self.vcam_sink = VirtualCameraSink(
+            device=config.vcam_device,
+            width=config.width,
+            height=config.height,
+        )
+        self.v4l2_controller = V4L2Controller(device=config.camera_device)
+
+        self._state_lock = threading.Lock()
+        self._source_mode: str = "camera"
+        self._sample_path: Path = config.paths.samples_dir / "sample.mp4"
+        self._pending_source_reload = threading.Event()
+        self._active_source: FrameSource | None = None
+        self._raw_recorder: RawClipRecorder | None = None
+
+        self._capture_stop = threading.Event()
+        self._capture_thread: threading.Thread | None = None
+
+        self._vcam_stop = threading.Event()
+        self._vcam_thread: threading.Thread | None = None
+
+        self._preview_callbacks: list[PreviewCallback] = []
+        self._raw_preview_callbacks: list[PreviewCallback] = []
+
+        # Telemetry counters
+        self._frames_captured = 0
+        self._frames_written = 0
+        self._capture_fps = 0.0
+        self._last_process_ms = 0.0
+
+    @property
+    def is_running(self) -> bool:
+        return self._capture_thread is not None and self._capture_thread.is_alive()
+
+    @property
+    def is_active(self) -> bool:
+        return self.vcam_sink.is_open and self._vcam_thread is not None and self._vcam_thread.is_alive()
+
+    @property
+    def capabilities(self) -> EffectCapabilities:
+        return self.effect_chain.capabilities
+
+    def register_preview_callback(self, callback: PreviewCallback, raw: bool = False) -> None:
+        """Register a callback invoked on every processed frame (or raw pre-crop frame for crop overlay)."""
+        with self._state_lock:
+            target = self._raw_preview_callbacks if raw else self._preview_callbacks
+            target.append(callback)
+
+    def start_preview(self, source_mode: str | None = None, sample_path: Path | None = None) -> None:
+        """Start capture + effect processing loop (local preview) without opening /dev/video10 yet."""
+        with self._state_lock:
+            if source_mode is not None:
+                self._source_mode = source_mode
+            if sample_path is not None:
+                self._sample_path = sample_path
+            if self.is_running:
+                self._pending_source_reload.set()
+                return
+
+            self._capture_stop.clear()
+            self._pending_source_reload.clear()
+            thread = threading.Thread(target=self._capture_loop, name="ff-capture-pipeline", daemon=True)
+            self._capture_thread = thread
+            thread.start()
+            log.info("Started capture pipeline (source=%s)", self._source_mode)
+
+    def activate(self, source_mode: str | None = None, sample_path: Path | None = None) -> None:
+        """Activate /dev/video10 virtual camera output (opens once, 0 ms interruption until deactivate)."""
+        self.start_preview(source_mode=source_mode, sample_path=sample_path)
+        with self._state_lock:
+            if self.is_active:
+                return
+            self.vcam_sink.open()
+            self._vcam_stop.clear()
+            writer = threading.Thread(target=self._vcam_writer_loop, name="ff-vcam-writer", daemon=True)
+            self._vcam_thread = writer
+            writer.start()
+            log.info("Activated virtual camera output on %s", self.config.vcam_device)
+
+    def deactivate(self, stop_preview: bool = False) -> None:
+        """Deactivate /dev/video10 output cleanly while optionally keeping GUI preview running."""
+        writer: threading.Thread | None = None
+        with self._state_lock:
+            self._vcam_stop.set()
+            writer = self._vcam_thread
+            self._vcam_thread = None
+
+        if writer is not None and writer.is_alive():
+            writer.join(timeout=2.0)
+        self.vcam_sink.close()
+
+        if stop_preview:
+            self.stop_preview()
+
+    def stop_preview(self) -> None:
+        """Stop capture + effects thread and release active input source."""
+        thread: threading.Thread | None = None
+        with self._state_lock:
+            self._capture_stop.set()
+            thread = self._capture_thread
+            self._capture_thread = None
+
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+
+    def shutdown(self) -> None:
+        """Full clean shutdown of virtual camera, capture source, and GPU effect contexts."""
+        self.deactivate(stop_preview=True)
+        self.effect_chain.close()
+        log.info("PipelineController shut down cleanly")
+
+    def set_source(self, source_mode: str, sample_path: Path | None = None) -> None:
+        """Hot-swap input between 'camera' and 'sample_loop' without closing /dev/video10."""
+        if source_mode not in {"camera", "sample_loop"}:
+            raise ValueError(f"Unsupported source_mode: {source_mode}")
+        with self._state_lock:
+            self._source_mode = source_mode
+            if sample_path is not None:
+                self._sample_path = sample_path
+            self._pending_source_reload.set()
+        log.info("Requested hot source switch to '%s'", source_mode)
+
+    def set_usb_watchdog(self, enabled: bool) -> None:
+        with self._state_lock:
+            self._usb_watchdog_enabled = bool(enabled)
+            if isinstance(self._active_source, LiveCameraSource):
+                self._active_source.usb_watchdog_enabled = bool(enabled)
+
+    def update_crop(self, crop: CropRect) -> None:
+        """Atomically update Stage-1 Pre-Crop rectangle (0 ms interruption)."""
+        self._crop = crop
+
+    def update_effects(self, effects: EffectsSettings) -> None:
+        """Atomically update GPU & fault-sim effect settings (0 ms interruption)."""
+        self.effect_chain.update_settings(effects)
+
+    def update_v4l2(self, v4l2: V4L2Settings) -> bool:
+        """Apply V4L2 hardware controls immediately if live camera is active (else store for next open)."""
+        clean = v4l2.sanitized()
+        self._v4l2_settings = clean
+        with self._state_lock:
+            if isinstance(self._active_source, LiveCameraSource):
+                return self._active_source.set_v4l2_settings(clean)
+        return self.v4l2_controller.apply_settings(clean)
+
+    def apply_preset(self, preset: Preset, run_audio_hooks: bool = True) -> None:
+        """Apply a complete Preset (Pre-Crop + Effects + V4L2 + optional Audio hooks) in 0 ms."""
+        clean = preset.sanitized()
+        self._preset = clean
+        self.update_crop(clean.crop)
+        self.update_effects(clean.effects)
+        if self._source_mode == "camera":
+            self.update_v4l2(clean.v4l2)
+        else:
+            self._v4l2_settings = clean.v4l2
+        if run_audio_hooks:
+            apply_audio_hooks(clean.audio_hooks)
+        log.info("Applied preset '%s'", clean.name)
+
+    def record_sample(self, duration_seconds: float = 10.0, filename: str = "sample.mp4") -> Path:
+        """Record a 1080p reference clip into ./local/samples/ without interrupting /dev/video10."""
+        target = self.config.paths.samples_dir / filename
+        if self.is_running and self._source_mode == "camera":
+            total_frames = max(1, round(duration_seconds * self.config.fps))
+            recorder = RawClipRecorder(
+                output_path=target,
+                width=self.config.width,
+                height=self.config.height,
+                fps=float(self.config.fps),
+                max_frames=total_frames,
+            )
+            with self._state_lock:
+                self._raw_recorder = recorder
+            recorder.done_event.wait(timeout=duration_seconds + 5.0)
+            recorder.close()
+            with self._state_lock:
+                if self._raw_recorder is recorder:
+                    self._raw_recorder = None
+            return target
+
+        return record_standalone_sample_clip(
+            output_path=target,
+            camera_device=self.config.camera_device,
+            duration_seconds=duration_seconds,
+            width=self.config.width,
+            height=self.config.height,
+            fps=self.config.fps,
+            v4l2_settings=self._v4l2_settings,
+        )
+
+    def get_metrics(self) -> PipelineMetrics:
+        caps = self.effect_chain.capabilities
+        return PipelineMetrics(
+            active=self.is_active,
+            source_mode=self._source_mode,
+            frames_captured=self._frames_captured,
+            frames_written=self._frames_written,
+            capture_fps=self._capture_fps,
+            process_ms=self._last_process_ms,
+            eye_contact_available=caps.eye_contact_available,
+            blur_available=caps.blur_available,
+        )
+
+    def _build_source(self) -> FrameSource:
+        if self._source_mode == "sample_loop":
+            return SampleLoopSource(
+                sample_path=self._sample_path,
+                target_fps=float(self.config.fps),
+                realtime=True,
+            )
+        return LiveCameraSource(
+            device=self.config.camera_device,
+            width=self.config.width,
+            height=self.config.height,
+            fps=self.config.fps,
+            v4l2_settings=self._v4l2_settings,
+            usb_watchdog_enabled=self._usb_watchdog_enabled,
+        )
+
+    def _capture_loop(self) -> None:
+        source: FrameSource | None = None
+        fps_window_start = time.monotonic()
+        fps_window_count = 0
+
+        try:
+            while not self._capture_stop.is_set():
+                if source is None or self._pending_source_reload.is_set():
+                    self._pending_source_reload.clear()
+                    if source is not None:
+                        source.close()
+                        source = None
+                    try:
+                        candidate = self._build_source()
+                        candidate.open()
+                        source = candidate
+                        with self._state_lock:
+                            self._active_source = source
+                    except Exception as exc:  # noqa: BLE001
+                        log.error("Failed to open input source '%s': %s", self._source_mode, exc)
+                        self._capture_stop.wait(0.5)
+                        continue
+
+                raw_frame = source.read()
+                if raw_frame is None:
+                    self._capture_stop.wait(0.005)
+                    continue
+
+                # Optional tap for live raw-frame sample recording (pre-crop, pre-effects)
+                recorder = self._raw_recorder
+                if recorder is not None:
+                    recorder.push(raw_frame)
+
+                t0 = time.perf_counter()
+                cropped = apply_pre_crop(raw_frame, self._crop)
+                processed = self.effect_chain.process(cropped)
+                self._last_process_ms = (time.perf_counter() - t0) * 1000.0
+
+                self.frame_buffer.update(raw_frame=raw_frame, processed_frame=processed)
+                self._frames_captured += 1
+                fps_window_count += 1
+
+                now = time.monotonic()
+                elapsed = now - fps_window_start
+                if elapsed >= 0.5:
+                    self._capture_fps = fps_window_count / elapsed
+                    fps_window_count = 0
+                    fps_window_start = now
+
+                for cb in list(self._raw_preview_callbacks):
+                    try:
+                        cb(raw_frame)
+                    except Exception as exc:  # noqa: BLE001
+                        log.debug("Raw preview callback error: %s", exc)
+
+                for cb in list(self._preview_callbacks):
+                    try:
+                        cb(processed)
+                    except Exception as exc:  # noqa: BLE001
+                        log.debug("Preview callback error: %s", exc)
+        finally:
+            if source is not None:
+                source.close()
+            with self._state_lock:
+                self._active_source = None
+
+    def _vcam_writer_loop(self) -> None:
+        interval = 1.0 / max(1, self.config.fps)
+        next_tick = time.monotonic()
+
+        while not self._vcam_stop.is_set():
+            now = time.monotonic()
+            sleep_s = next_tick - now
+            if sleep_s > 0.0005:
+                self._vcam_stop.wait(sleep_s)
+                if self._vcam_stop.is_set():
+                    break
+            now_after = time.monotonic()
+            if (now_after - next_tick) > 0.25:
+                next_tick = now_after + interval
+            else:
+                next_tick += interval
+
+            frame, _ = self.frame_buffer.latest()
+            if self.vcam_sink.write_frame(frame):
+                self._frames_written += 1

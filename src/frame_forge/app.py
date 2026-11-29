@@ -1,11 +1,186 @@
-"""Application entry point for frame-forge."""
+"""Application entry point and CLI controller for frame-forge."""
 
 from __future__ import annotations
 
+import argparse
+import signal
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
 
-def main() -> int:
-    """Launch frame-forge (stub entry point prior to GUI/pipeline implementation)."""
-    raise NotImplementedError("frame-forge UI and pipeline are not implemented yet (see backlog).")
+from frame_forge.config import load_runtime_config
+from frame_forge.effects.eye_contact import preload_eye_contact_session
+from frame_forge.logger import get_logger
+from frame_forge.runtime_env import ensure_nvidia_runtime_env
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="frame-forge",
+        description="Local Linux/Wayland webcam control & real-time RTX video effects studio",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run pipeline without launching the Qt6 desktop GUI",
+    )
+    parser.add_argument(
+        "--source",
+        choices=("camera", "sample_loop"),
+        default="camera",
+        help="Initial video input source (default: camera)",
+    )
+    parser.add_argument(
+        "--sample-file",
+        type=Path,
+        default=None,
+        help="Override sample video path for sample_loop mode (default: ./local/samples/sample.mp4)",
+    )
+    parser.add_argument(
+        "--preset",
+        type=str,
+        default=None,
+        help="Initial preset name or slug from ./local/presets/",
+    )
+    parser.add_argument(
+        "--list-presets",
+        action="store_true",
+        help="Log all available presets in ./local/presets/ and exit",
+    )
+    parser.add_argument(
+        "--record-sample",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Record a reference clip from the live camera to ./local/samples/sample.mp4 and exit",
+    )
+    parser.add_argument(
+        "--activate",
+        action="store_true",
+        help="Immediately activate virtual camera output (/dev/video10)",
+    )
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Stop headless execution automatically after N seconds",
+    )
+    parser.add_argument("--eye-contact", action="store_true", help="Enable Eye Contact override")
+    parser.add_argument("--eye-alpha", type=float, default=None, help="Eye Contact blend alpha (0.0..1.0)")
+    parser.add_argument("--blur", action="store_true", help="Enable GPU Background Blur override")
+    parser.add_argument("--blur-strength", type=float, default=None, help="Blur strength (0.0..1.0)")
+    parser.add_argument("--kaputt", action="store_true", help="Enable Fault Simulation ('Kaputt') override")
+    parser.add_argument("--usb-watchdog", action="store_true", help="Enable USB camera hot-reconnect watchdog")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    # 1. Bootstrap linker environment & preload native AR SDK BEFORE importing cv2/numpy
+    ensure_nvidia_runtime_env(allow_reexec=True)
+    cfg = load_runtime_config()
+    if args.usb_watchdog:
+        cfg = replace(cfg, usb_watchdog_enabled=True)
+
+    preload_eye_contact_session(arsdk_dir=cfg.paths.arsdk_dir, gpu_id=cfg.gpu_id)
+    log = get_logger("app")
+
+    # 2. Now safe to import modules using numpy / cv2 / yaml
+    from frame_forge.pipeline import PipelineController, record_standalone_sample_clip
+    from frame_forge.presets import Preset, PresetStore
+
+    store = PresetStore(cfg.paths.presets_dir)
+    presets = store.ensure_defaults()
+
+    if args.list_presets:
+        for p in presets:
+            log.info("Preset: %s (eye=%s, blur=%s, kaputt=%s)", p.name, p.effects.eye_contact_enabled, p.effects.blur_enabled, p.effects.fault_sim_enabled)
+        return 0
+
+    if args.record_sample is not None:
+        out_file = args.sample_file or (cfg.paths.samples_dir / "sample.mp4")
+        record_standalone_sample_clip(
+            output_path=out_file,
+            camera_device=cfg.camera_device,
+            duration_seconds=max(1.0, float(args.record_sample)),
+            width=cfg.width,
+            height=cfg.height,
+            fps=cfg.fps,
+        )
+        return 0
+
+    selected_preset: Preset
+    if args.preset:
+        selected_preset = store.load(args.preset)
+    else:
+        selected_preset = presets[0] if presets else Preset()
+
+    # Apply CLI flag overrides on top of selected preset
+    fx = selected_preset.effects
+    if args.eye_contact:
+        fx.eye_contact_enabled = True
+    if args.eye_alpha is not None:
+        fx.eye_contact_alpha = args.eye_alpha
+    if args.blur:
+        fx.blur_enabled = True
+    if args.blur_strength is not None:
+        fx.blur_strength = args.blur_strength
+    if args.kaputt:
+        fx.fault_sim_enabled = True
+    selected_preset = selected_preset.sanitized()
+
+    if not args.headless:
+        try:
+            from frame_forge.ui.main_window import run_gui  # type: ignore[import-not-found]
+        except ImportError:
+            log.error(
+                "Desktop GUI (frame_forge.ui) is not installed yet (tracked in BL-0003). "
+                "Use `frame-forge --headless --activate` to run the video pipeline from CLI."
+            )
+            return 2
+        return int(run_gui(config=cfg, preset_store=store, initial_preset=selected_preset, auto_activate=args.activate))
+
+    controller = PipelineController(config=cfg, initial_preset=selected_preset)
+    stop_event = threading.Event()
+
+    def _on_signal(_signum: int, _frame: object) -> None:
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
+
+    try:
+        sample_path = args.sample_file or (cfg.paths.samples_dir / "sample.mp4")
+        controller.apply_preset(selected_preset, run_audio_hooks=True)
+        if args.activate:
+            controller.activate(source_mode=args.source, sample_path=sample_path)
+        else:
+            controller.start_preview(source_mode=args.source, sample_path=sample_path)
+
+        deadline = (time.monotonic() + float(args.duration)) if args.duration is not None else None
+        while not stop_event.is_set():
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            stop_event.wait(0.25)
+
+        metrics = controller.get_metrics()
+        log.info(
+            "Headless run finished: captured=%d written=%d fps=%.1f proc=%.2fms (eye_sdk=%s blur_gpu=%s)",
+            metrics.frames_captured,
+            metrics.frames_written,
+            metrics.capture_fps,
+            metrics.process_ms,
+            metrics.eye_contact_available,
+            metrics.blur_available,
+        )
+    finally:
+        controller.shutdown()
+
+    return 0
 
 
 if __name__ == "__main__":
