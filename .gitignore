@@ -1,0 +1,44 @@
+# Python / uv / build
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+dist/
+build/
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+
+# IDE
+.idea/
+.vscode/
+
+# Runtime, logs & local configs
+logs/
+.run/
+*.log
+.env
+.env.*
+*secret*
+*api_key*
+config.local.*
+
+# Proprietary SDK binaries, weights & TensorRT engines (never commit!)
+*.so
+*.so.*
+*.trtpkg
+*.engine
+*.plan
+*.onnx
+nvidia-sdk/
+models/
+
+# Local test videos & frame dumps
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+*.raw
+*.yuv
