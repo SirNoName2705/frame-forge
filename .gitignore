@@ -16,10 +16,12 @@ build/
 
 # Runtime, logs & local configs
 logs/
+local/
 .run/
 *.log
 .env
 .env.*
+!.env.example
 *secret*
 *api_key*
 config.local.*
