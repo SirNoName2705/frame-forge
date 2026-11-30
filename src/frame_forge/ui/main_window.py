@@ -138,6 +138,7 @@ class MainWindow(QMainWindow):
             lambda frame: self.frame_ready.emit(frame.copy()) if not self._editing_crop else None
         )
         self._build_ui()
+        self._sync_ui(refresh_audio=True)
         self.controller.apply_preset(self.preset)
         self.controller.start_preview()
         if auto_activate:
@@ -161,7 +162,11 @@ class MainWindow(QMainWindow):
         self.preset_combo = QComboBox()
         self.preset_combo.currentTextChanged.connect(self._load_preset)
         top.addWidget(self.preset_combo)
-        for label, callback in (("Save", self._save_preset), ("Save As…", self._save_as), ("Delete", self._delete_preset)):
+        for label, callback in (
+            ("Save", lambda: self._save_preset()),
+            ("Save As…", lambda: self._save_as()),
+            ("Delete", lambda: self._delete_preset()),
+        ):
             button = QPushButton(label)
             button.clicked.connect(callback)
             top.addWidget(button)
@@ -266,86 +271,166 @@ class MainWindow(QMainWindow):
         tab = QWidget()
         form = QFormLayout(tab)
         self.watchdog = QCheckBox("USB Auto-Reconnect Watchdog")
-        self.watchdog.setChecked(self.preset.usb_auto_reconnect or self.config.usb_watchdog_enabled)
         self.watchdog.toggled.connect(self._set_watchdog)
         form.addRow(self.watchdog)
-        self.v4l2_controls = {}
-        specs = {
-            "auto_exposure": (0, 1, "Auto exposure"), "exposure_time_absolute": (1, 5000, "Exposure"),
-            "exposure_dynamic_framerate": (0, 1, "Dynamic framerate"),
-            "focus_automatic_continuous": (0, 1, "Continuous autofocus"), "focus_absolute": (1, 850, "Focus"),
-            "white_balance_automatic": (0, 1, "Auto white balance"),
-            "white_balance_temperature": (2800, 6500, "White balance temperature"),
-            "brightness": (-64, 64, "Brightness"), "contrast": (0, 64, "Contrast"),
-            "saturation": (0, 128, "Saturation"), "gain": (0, 1, "Gain"), "sharpness": (0, 6, "Sharpness"),
-            "hue": (-40, 40, "Hue"), "gamma": (72, 500, "Gamma"),
-            "backlight_compensation": (0, 2, "Backlight compensation"), "power_line_frequency": (0, 2, "Power line frequency"),
-        }
+        self.v4l2_controls: dict[str, QSpinBox | QComboBox] = {}
         self._v4l2_timer = QTimer(self)
         self._v4l2_timer.setSingleShot(True)
         self._v4l2_timer.timeout.connect(self._apply_v4l2)
+
+        exposure_mode = QComboBox()
+        exposure_mode.addItem("Manual (1)", 1)
+        exposure_mode.addItem("Aperture Priority (3)", 3)
+        exposure_mode.currentIndexChanged.connect(self._on_v4l2_widget_edited)
+        self.v4l2_controls["auto_exposure"] = exposure_mode
+        form.addRow("Auto exposure", exposure_mode)
+
+        specs = {
+            "exposure_time_absolute": (1, 5000, "Exposure"),
+            "exposure_dynamic_framerate": (0, 1, "Dynamic framerate"),
+            "focus_automatic_continuous": (0, 1, "Continuous autofocus"),
+            "focus_absolute": (1, 850, "Focus"),
+            "white_balance_automatic": (0, 1, "Auto white balance"),
+            "white_balance_temperature": (2800, 6500, "White balance temperature"),
+            "brightness": (-64, 64, "Brightness"),
+            "contrast": (0, 64, "Contrast"),
+            "saturation": (0, 128, "Saturation"),
+            "gain": (0, 1, "Gain"),
+            "sharpness": (0, 6, "Sharpness"),
+            "hue": (-40, 40, "Hue"),
+            "gamma": (72, 500, "Gamma"),
+            "backlight_compensation": (0, 2, "Backlight compensation"),
+            "power_line_frequency": (0, 2, "Power line frequency"),
+        }
         for key, (low, high, label) in specs.items():
             spin = QSpinBox()
             spin.setRange(low, high)
-            spin.valueChanged.connect(lambda _v: self._v4l2_timer.start(80))
+            spin.valueChanged.connect(self._on_v4l2_widget_edited)
             self.v4l2_controls[key] = spin
             form.addRow(label, spin)
-        profile = QPushButton("Apply 30 FPS Profile")
-        profile.clicked.connect(lambda: self.controller.v4l2_controller.apply_30fps_profile())
-        form.addRow(profile)
+        self.profile_30fps_button = QPushButton("Apply 30 FPS Profile")
+        self.profile_30fps_button.clicked.connect(self._apply_30fps_profile)
+        form.addRow(self.profile_30fps_button)
         self.tabs.addTab(tab, "Camera (V4L2)")
 
     def _build_audio_tab(self) -> None:
         tab = QWidget()
         form = QFormLayout(tab)
         self.ee_enabled = QCheckBox("Switch EasyEffects presets")
+        self.ee_enabled.toggled.connect(self._on_audio_hooks_edited)
         form.addRow(self.ee_enabled)
         self.ee_output = QComboBox()
+        self.ee_output.currentTextChanged.connect(self._on_audio_hooks_edited)
         self.ee_input = QComboBox()
+        self.ee_input.currentTextChanged.connect(self._on_audio_hooks_edited)
         refresh = QPushButton("Refresh audio choices")
         refresh.clicked.connect(self._refresh_audio_choices)
         form.addRow("Output preset", self.ee_output)
         form.addRow("Input preset", self.ee_input)
         form.addRow(refresh)
         self.devices_enabled = QCheckBox("Switch default audio devices")
+        self.devices_enabled.toggled.connect(self._on_audio_hooks_edited)
         form.addRow(self.devices_enabled)
         self.audio_sink = QComboBox()
+        self.audio_sink.currentTextChanged.connect(self._on_audio_hooks_edited)
         self.audio_source = QComboBox()
+        self.audio_source.currentTextChanged.connect(self._on_audio_hooks_edited)
         form.addRow("Output device", self.audio_sink)
         form.addRow("Input device", self.audio_source)
         self.tabs.addTab(tab, "Audio & Device Hooks")
-        self._refresh_audio_choices()
 
     def _refresh_audio_choices(self) -> None:
         output, input_ = list_easyeffects_presets()
         sinks, sources = list_pipewire_devices()
-        self._fill_combo(self.ee_output, output)
-        self._fill_combo(self.ee_input, input_)
-        self._fill_combo(self.audio_sink, [f"{n.node_id}: {n.name}" for n in sinks])
-        self._fill_combo(self.audio_source, [f"{n.node_id}: {n.name}" for n in sources])
+        hooks = self.preset.audio_hooks
+        self._fill_combo(self.ee_output, output, hooks.easyeffects_output_preset, allow_empty=True)
+        self._fill_combo(self.ee_input, input_, hooks.easyeffects_input_preset, allow_empty=True)
+        self._fill_combo(self.audio_sink, [f"{n.node_id}: {n.name}" for n in sinks], hooks.default_audio_sink, allow_empty=True)
+        self._fill_combo(self.audio_source, [f"{n.node_id}: {n.name}" for n in sources], hooks.default_audio_source, allow_empty=True)
 
     @staticmethod
-    def _fill_combo(combo: QComboBox, values: list[str], current: str = "") -> None:
+    def _fill_combo(combo: QComboBox, values: list[str], current: str = "", allow_empty: bool = False) -> None:
         blocker = QSignalBlocker(combo)
         combo.clear()
-        combo.addItems(values)
+        items = ([""] + [v for v in values if v != ""]) if allow_empty else list(values)
+        combo.addItems(items)
         if current and combo.findText(current) < 0:
             combo.addItem(current)
-        if current:
-            combo.setCurrentText(current)
+        idx = combo.findText(current)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
         del blocker
 
     def _reload_presets(self, selected: str = "") -> None:
         values = [preset.name for preset in self.store.list_presets()]
         self._fill_combo(self.preset_combo, values, selected)
 
-    def _sync_ui(self) -> None:
+    def _get_v4l2_control_value(self, key: str) -> int:
+        widget = self.v4l2_controls[key]
+        if isinstance(widget, QComboBox):
+            return int(widget.currentData())
+        return int(widget.value())
+
+    def _set_v4l2_control_value(self, key: str, value: int) -> None:
+        widget = self.v4l2_controls[key]
+        blocker = QSignalBlocker(widget)
+        if isinstance(widget, QComboBox):
+            target = 1 if int(value) == 1 else 3
+            idx = widget.findData(target)
+            widget.setCurrentIndex(max(idx, 0))
+        else:
+            widget.setValue(int(value))
+        del blocker
+
+    def _collect_v4l2_settings(self) -> V4L2Settings:
+        return V4L2Settings(**{key: self._get_v4l2_control_value(key) for key in self.v4l2_controls}).sanitized()
+
+    def _sync_v4l2_ui(self) -> None:
+        self._v4l2_timer.stop()
+        for key in self.v4l2_controls:
+            self._set_v4l2_control_value(key, getattr(self.preset.v4l2, key))
+
+    def _sync_crop_ui(self) -> None:
+        crop = self.preset.crop
+        blocker = QSignalBlocker(self.crop_enabled)
+        self.crop_enabled.setChecked(crop.enabled)
+        del blocker
+        self.crop_text.setText(f"x={crop.x}, y={crop.y}, {crop.width}×{crop.height}")
+        self._preview.set_crop(crop, self._editing_crop)
+
+    def _sync_audio_ui(self, refresh_choices: bool = False) -> None:
+        hooks = self.preset.audio_hooks
+        for widget, value in (
+            (self.ee_enabled, hooks.switch_easyeffects),
+            (self.devices_enabled, hooks.switch_default_devices),
+        ):
+            blocker = QSignalBlocker(widget)
+            widget.setChecked(value)
+            del blocker
+        if refresh_choices:
+            self._refresh_audio_choices()
+            return
+        for combo, current in (
+            (self.ee_output, hooks.easyeffects_output_preset),
+            (self.ee_input, hooks.easyeffects_input_preset),
+            (self.audio_sink, hooks.default_audio_sink),
+            (self.audio_source, hooks.default_audio_source),
+        ):
+            existing = [combo.itemText(i) for i in range(combo.count())]
+            self._fill_combo(combo, existing, current, allow_empty=True)
+
+    def _sync_ui(self, refresh_audio: bool = False) -> None:
         preset = self.preset
-        for widget, value in ((self.crop_enabled, preset.crop.enabled), (self.eye_enabled, preset.effects.eye_contact_enabled),
-                              (self.lookaway, preset.effects.eye_contact_lookaway), (self.mic_gate, preset.effects.eye_contact_mic_gate),
-                              (self.blur_enabled, preset.effects.blur_enabled), (self.fault_enabled, preset.effects.fault_sim_enabled),
-                              (self.ee_enabled, preset.audio_hooks.switch_easyeffects), (self.devices_enabled, preset.audio_hooks.switch_default_devices)):
-            blocker = QSignalBlocker(widget); widget.setChecked(value); del blocker
+        for widget, value in (
+            (self.eye_enabled, preset.effects.eye_contact_enabled),
+            (self.lookaway, preset.effects.eye_contact_lookaway),
+            (self.mic_gate, preset.effects.eye_contact_mic_gate),
+            (self.blur_enabled, preset.effects.blur_enabled),
+            (self.fault_enabled, preset.effects.fault_sim_enabled),
+        ):
+            blocker = QSignalBlocker(widget)
+            widget.setChecked(value)
+            del blocker
         for widget, value in (
             (self.eye_alpha, round(preset.effects.eye_contact_alpha * 100)),
             (self.blur_strength, round(preset.effects.blur_strength * 100)),
@@ -359,25 +444,19 @@ class MainWindow(QMainWindow):
             del blocker
         self._fill_combo(self.fault_mode, ["freeze_glitch", "heavy_pixelation", "artifact_storm"], preset.effects.fault_sim_mode)
         blocker = QSignalBlocker(self.watchdog)
-        self.watchdog.setChecked(preset.usb_auto_reconnect or self.config.usb_watchdog_enabled)
+        self.watchdog.setChecked(preset.usb_auto_reconnect)
         del blocker
-        self.crop_text.setText(f"x={preset.crop.x}, y={preset.crop.y}, {preset.crop.width}×{preset.crop.height}")
-        self._preview.set_crop(preset.crop, self._editing_crop)
-        self._refresh_audio_choices()
-        self._fill_combo(self.ee_output, [self.ee_output.itemText(i) for i in range(self.ee_output.count())], preset.audio_hooks.easyeffects_output_preset)
-        self._fill_combo(self.ee_input, [self.ee_input.itemText(i) for i in range(self.ee_input.count())], preset.audio_hooks.easyeffects_input_preset)
-        self._fill_combo(self.audio_sink, [self.audio_sink.itemText(i) for i in range(self.audio_sink.count())], preset.audio_hooks.default_audio_sink)
-        self._fill_combo(self.audio_source, [self.audio_source.itemText(i) for i in range(self.audio_source.count())], preset.audio_hooks.default_audio_source)
-        for key, widget in self.v4l2_controls.items():
-            blocker = QSignalBlocker(widget); widget.setValue(getattr(preset.v4l2, key)); del blocker
+        self._sync_crop_ui()
+        self._sync_audio_ui(refresh_choices=refresh_audio)
+        self._sync_v4l2_ui()
 
     def _load_preset(self, name: str) -> None:
         if not name:
             return
         try:
             self.preset = self.store.load(name)
+            self._sync_ui(refresh_audio=False)
             self.controller.apply_preset(self.preset)
-            self._sync_ui()
         except (OSError, ValueError, TypeError) as exc:
             log.warning("Could not load preset %s: %s", name, exc)
 
@@ -391,12 +470,12 @@ class MainWindow(QMainWindow):
     def _crop_toggle(self, enabled: bool) -> None:
         self.preset.crop.enabled = enabled
         self.controller.update_crop(self.preset.crop)
-        self._sync_ui()
+        self._sync_crop_ui()
 
     def _on_crop_changed(self, crop: CropRect) -> None:
         self.preset.crop = crop
         self.controller.update_crop(crop)
-        self._sync_ui()
+        self._sync_crop_ui()
 
     def _set_crop_editing(self, enabled: bool) -> None:
         self._editing_crop = enabled
@@ -405,11 +484,31 @@ class MainWindow(QMainWindow):
     def _reset_crop(self) -> None:
         self.preset.crop = CropRect(enabled=False, width=self.config.width, height=self.config.height)
         self.controller.update_crop(self.preset.crop)
-        self._sync_ui()
+        self._sync_crop_ui()
+
+    def _on_v4l2_widget_edited(self, *_args: object) -> None:
+        self.preset.v4l2 = self._collect_v4l2_settings()
+        self._v4l2_timer.start(80)
 
     def _apply_v4l2(self) -> None:
-        self.preset.v4l2 = V4L2Settings(**{key: widget.value() for key, widget in self.v4l2_controls.items()}).sanitized()
+        self.preset.v4l2 = self._collect_v4l2_settings()
         self.controller.update_v4l2(self.preset.v4l2)
+
+    def _apply_30fps_profile(self) -> None:
+        from dataclasses import replace
+        self._v4l2_timer.stop()
+        self.preset.v4l2 = replace(
+            self.preset.v4l2,
+            auto_exposure=1,
+            exposure_time_absolute=175,
+            exposure_dynamic_framerate=0,
+        ).sanitized()
+        self.controller._v4l2_settings = self.preset.v4l2
+        self.controller.v4l2_controller.apply_30fps_profile()
+        self._sync_v4l2_ui()
+
+    def _on_audio_hooks_edited(self, *_args: object) -> None:
+        self.preset.audio_hooks = self._collect_audio_hooks()
 
     def _set_watchdog(self, enabled: bool) -> None:
         self.preset.usb_auto_reconnect = enabled
@@ -513,20 +612,35 @@ class MainWindow(QMainWindow):
             default_audio_sink=self.audio_sink.currentText(), default_audio_source=self.audio_source.currentText(),
         )
 
-    def _save_preset(self) -> None:
+    def _save_preset(self) -> Path:
+        if self._v4l2_timer.isActive():
+            self._v4l2_timer.stop()
+            self._apply_v4l2()
         self.preset.audio_hooks = self._collect_audio_hooks()
         self.preset.usb_auto_reconnect = self.watchdog.isChecked()
-        self.preset.v4l2 = V4L2Settings(**{key: widget.value() for key, widget in self.v4l2_controls.items()}).sanitized()
-        self.store.save(self.preset)
-        self.controller.apply_preset(self.preset, run_audio_hooks=False)
+        self.preset.v4l2 = self._collect_v4l2_settings()
+        self.preset = self.preset.sanitized()
+        saved = self.store.save(self.preset)
         self._reload_presets(self.preset.name)
+        return saved
 
-    def _save_as(self) -> None:
+    def _save_as(self, new_name: str | None = None) -> bool:
+        from dataclasses import replace
+
         from PySide6.QtWidgets import QInputDialog
-        name, ok = QInputDialog.getText(self, "Save Preset As", "Preset name", text=self.preset.name)
-        if ok and name.strip():
-            self.preset.name = name.strip()
-            self._save_preset()
+
+        if new_name is None:
+            name, ok = QInputDialog.getText(self, "Save Preset As", "Preset name", text=self.preset.name)
+            if not ok or not name.strip():
+                return False
+            chosen = name.strip()
+        else:
+            chosen = new_name.strip()
+            if not chosen:
+                return False
+        self.preset = replace(self.preset, name=chosen).sanitized()
+        self._save_preset()
+        return True
 
     def _delete_preset(self) -> None:
         path = self.store.path_for(self.preset.name)
@@ -537,8 +651,8 @@ class MainWindow(QMainWindow):
         if not remaining:
             self.store.save(self.preset)
         self._reload_presets(self.preset.name)
+        self._sync_ui(refresh_audio=False)
         self.controller.apply_preset(self.preset)
-        self._sync_ui()
 
     def _refresh_status(self) -> None:
         metrics = self.controller.get_metrics()
