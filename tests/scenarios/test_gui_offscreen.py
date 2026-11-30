@@ -291,3 +291,204 @@ def test_preview_raw_vs_processed_switch_coalescing_and_crop_restore(
         app.processEvents()
 
 
+def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    import numpy as np
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from frame_forge.pipeline import PipelineController, sources
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.main_window.list_easyeffects_presets", lambda: ([], []))
+    monkeypatch.setattr("frame_forge.ui.main_window.list_pipewire_devices", lambda: ([], []))
+
+    class FullHdSyntheticCamera:
+        def __init__(self, **_kwargs: object) -> None:
+            self._frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            self._frame[:, :] = (0, 0, 220)  # red exterior
+            self._frame[200:880, 360:1560] = (0, 190, 0)  # green target center
+
+        def open(self) -> None:
+            pass
+
+        def read(self) -> np.ndarray:
+            time.sleep(0.005)
+            return self._frame.copy()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(sources, "LiveCameraSource", FullHdSyntheticCamera)
+    monkeypatch.setattr("frame_forge.pipeline.controller.LiveCameraSource", FullHdSyntheticCamera)
+
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=1920, height=1080, fps=30)
+    store = PresetStore(paths.presets_dir)
+    initial = Preset(name="Crop Interactive", effects=EffectsSettings())
+    controller = PipelineController(config=config, initial_preset=initial)
+    window = MainWindow(config, store, initial, controller=controller)
+    window.show()
+    preview = window._preview
+    # Force a 4:3 widget size (800x600) so 1920x1080 is scaled to 800x450 with 75px top/bottom letterboxing
+    preview.setFixedSize(800, 600)
+    app.processEvents()
+
+    try:
+        # Confirm parent inside layout is a generic QWidget (not MainWindow) -> own signal required!
+        assert preview.parent() is not window
+
+        deadline = time.monotonic() + 3.0
+        while preview.current_frame is None and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert preview.current_frame is not None
+
+        window.edit_crop_button.setChecked(True)
+        app.processEvents()
+        img_rect = preview._image_rect()
+        assert img_rect.width() == 800 and img_rect.height() == 450
+        assert img_rect.y() == 75
+
+        # Map desired source rectangle (480, 240) .. (1440, 840) -> widget coordinates inside letterboxed rect
+        def src_to_pt(sx: int, sy: int) -> QPoint:
+            wx = img_rect.x() + round(sx * img_rect.width() / 1920)
+            wy = img_rect.y() + round(sy * img_rect.height() / 1080)
+            return QPoint(wx, wy)
+
+        # 1. Live drawing: rectangle updates continuously DURING mouseMoveEvent before release
+        p_start = src_to_pt(480, 240)
+        p_mid = src_to_pt(960, 540)
+        p_end = src_to_pt(1440, 840)
+
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p_start)
+        QTest.mouseMove(preview, p_mid)
+        app.processEvents()
+        assert preview.is_dragging
+        assert preview.active_crop.enabled is True
+        assert abs(preview.active_crop.width - 480) <= 6
+
+        # Verify green border pixel is actually painted on widget during drag
+        grabbed = preview.grab().toImage()
+        overlay_mid = preview._crop_to_widget_rect(preview.active_crop)
+        border_color = grabbed.pixelColor(overlay_mid.x(), overlay_mid.y() + overlay_mid.height() // 2)
+        assert border_color.green() > 200 and border_color.red() < 80
+
+        QTest.mouseMove(preview, p_end)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p_end)
+        app.processEvents()
+
+        crop = window.preset.crop
+        assert crop.enabled is True
+        assert abs(crop.x - 480) <= 4 and abs(crop.y - 240) <= 4
+        assert abs(crop.width - 960) <= 6 and abs(crop.height - 600) <= 6
+        w_drawn, h_drawn = crop.width, crop.height
+
+        # 2. Interior drag moves crop without changing width/height
+        overlay = preview._crop_to_widget_rect(crop)
+        center = QPoint(overlay.x() + overlay.width() // 2, overlay.y() + overlay.height() // 2)
+        moved_pt = QPoint(center.x() + 40, center.y() + 25)  # +96 px, +60 px in source coords
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+        QTest.mouseMove(preview, moved_pt)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, moved_pt)
+        app.processEvents()
+        moved = window.preset.crop
+        assert moved.width == w_drawn and moved.height == h_drawn
+        assert moved.x > crop.x + 80 and moved.y > crop.y + 45
+
+        # Dragging deep into letterbox / outside frame clamps cleanly to [0, 1920-w] x [0, 1080-h]
+        overlay = preview._crop_to_widget_rect(moved)
+        c2 = QPoint(overlay.x() + overlay.width() // 2, overlay.y() + overlay.height() // 2)
+        far_tl = QPoint(-100, 10)  # inside top black letterbox & outside left
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, c2)
+        QTest.mouseMove(preview, far_tl)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, far_tl)
+        app.processEvents()
+        assert window.preset.crop.x == 0 and window.preset.crop.y == 0
+        assert window.preset.crop.width == w_drawn and window.preset.crop.height == h_drawn
+
+        # Move back into green region (420, 240) so we can test edge & corner resizing
+        overlay = preview._crop_to_widget_rect(window.preset.crop)
+        c3 = QPoint(overlay.x() + overlay.width() // 2, overlay.y() + overlay.height() // 2)
+        target_c3 = QPoint(c3.x() + round(420 * 800 / 1920), c3.y() + round(240 * 450 / 1080))
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, c3)
+        QTest.mouseMove(preview, target_c3)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, target_c3)
+        app.processEvents()
+        base = window.preset.crop
+
+        # 3. East edge resize changes width while keeping x, y, height anchored
+        overlay = preview._crop_to_widget_rect(base)
+        east_mid = QPoint(overlay.x() + overlay.width(), overlay.y() + overlay.height() // 2)
+        east_shrunk = QPoint(east_mid.x() - 50, east_mid.y())
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, east_mid)
+        QTest.mouseMove(preview, east_shrunk)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, east_shrunk)
+        app.processEvents()
+        after_east = window.preset.crop
+        assert after_east.x == base.x and after_east.y == base.y and after_east.height == base.height
+        assert after_east.width < base.width - 100 and after_east.width % 2 == 0
+
+        # 4. North-West corner resize changes (x, y, width, height) while anchoring bottom-right corner
+        right_anchor = after_east.x + after_east.width
+        bottom_anchor = after_east.y + after_east.height
+        overlay = preview._crop_to_widget_rect(after_east)
+        nw_corner = QPoint(overlay.x(), overlay.y())
+        nw_inward = QPoint(nw_corner.x() + 20, nw_corner.y() + 15)
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, nw_corner)
+        QTest.mouseMove(preview, nw_inward)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, nw_inward)
+        app.processEvents()
+        after_nw = window.preset.crop
+        assert after_nw.x > after_east.x and after_nw.y > after_east.y
+        assert abs((after_nw.x + after_nw.width) - right_anchor) <= 2
+        assert abs((after_nw.y + after_nw.height) - bottom_anchor) <= 2
+
+        # 5. Arrow keys nudge finely when focused
+        preview.setFocus()
+        x_before, y_before = after_nw.x, after_nw.y
+        QTest.keyClick(preview, Qt.Key.Key_Right)
+        QTest.keyClick(preview, Qt.Key.Key_Down)
+        QTest.keyClick(preview, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+        app.processEvents()
+        nudged = window.preset.crop
+        assert nudged.x == x_before + 2 - 10
+        assert nudged.y == y_before + 2
+
+        # 6. Exit Edit Crop -> Effect Preview and pipeline output contain ONLY green cropped interior (no red border!)
+        window.edit_crop_button.setChecked(False)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            cur = window._preview.current_frame
+            if cur is not None and cur.shape == (nudged.height, nudged.width, 3):
+                break
+            time.sleep(0.01)
+        assert window._preview.current_frame.shape == (nudged.height, nudged.width, 3)
+        assert int(window._preview.current_frame[5, 5, 1]) > 150 and int(window._preview.current_frame[5, 5, 2]) < 40
+        buf_frame, _ = controller.frame_buffer.latest()
+        assert buf_frame.shape == (nudged.height, nudged.width, 3)
+
+        # 7. Reset Crop restores full 1920x1080 frame immediately
+        window.reset_crop_button.click()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            cur = window._preview.current_frame
+            if cur is not None and cur.shape == (1080, 1920, 3):
+                break
+            time.sleep(0.01)
+        assert window.preset.crop.enabled is False
+        assert window.preset.crop.width == 1920 and window.preset.crop.height == 1080
+        assert window._preview.current_frame.shape == (1080, 1920, 3)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+
