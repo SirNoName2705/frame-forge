@@ -53,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         metavar="SECONDS",
-        help="Record a reference clip from the live camera to ./local/samples/sample.mp4 and exit",
+        help="Record a reference clip from the live camera into the sample library and exit",
     )
     parser.add_argument(
         "--activate",

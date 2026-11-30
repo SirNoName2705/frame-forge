@@ -133,6 +133,7 @@ class PipelineController:
         self._sample_path: Path = config.paths.samples_dir / "sample.mp4"
         self._pending_source_reload = threading.Event()
         self._active_source: FrameSource | None = None
+        self._record_lock = threading.Lock()
         self._raw_recorder: RawClipRecorder | None = None
 
         self._capture_stop = threading.Event()
@@ -285,8 +286,17 @@ class PipelineController:
             apply_audio_hooks(clean.audio_hooks)
         log.info("Applied preset '%s'", clean.name)
 
-    def record_sample(self, duration_seconds: float = 10.0, filename: str = "sample.mp4") -> Path:
-        """Record a 1080p reference clip into ./local/samples/ without interrupting /dev/video10."""
+    def record_sample(self, duration_seconds: float = 10.0, filename: str = "sample.mp4",
+                      progress: Callable[[int], None] | None = None,
+                      cancel: threading.Event | None = None) -> Path:
+        if not self._record_lock.acquire(blocking=False):
+            raise RuntimeError("A sample recording is already running")
+        try:
+            return self._record_sample(duration_seconds, filename, progress, cancel)
+        finally:
+            self._record_lock.release()
+
+    def _record_sample(self, duration_seconds, filename, progress, cancel) -> Path:
         target = self.config.paths.samples_dir / filename
         if self.is_running and self._source_mode == "camera":
             total_frames = max(1, round(duration_seconds * self.config.fps))
@@ -295,19 +305,22 @@ class PipelineController:
                 width=self.config.width,
                 height=self.config.height,
                 fps=float(self.config.fps),
-                max_frames=total_frames,
+                max_frames=total_frames, progress=progress,
             )
             with self._state_lock:
                 self._raw_recorder = recorder
-            recorder.done_event.wait(timeout=duration_seconds + 5.0)
+            deadline = time.monotonic() + duration_seconds + 5.0
+            while not recorder.done_event.wait(0.05):
+                if time.monotonic() >= deadline or (cancel and cancel.is_set()):
+                    break
             recorder.close()
             with self._state_lock:
                 if self._raw_recorder is recorder:
                     self._raw_recorder = None
-            return target
+            return recorder.result()
 
         return record_standalone_sample_clip(
-            output_path=target,
+            output_path=target, progress=progress, cancel=cancel,
             camera_device=self.config.camera_device,
             duration_seconds=duration_seconds,
             width=self.config.width,

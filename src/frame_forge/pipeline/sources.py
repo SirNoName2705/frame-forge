@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
@@ -307,38 +310,78 @@ class SampleLoopSource:
 class RawClipRecorder:
     """Thread-safe raw-frame tap recorder writing reference clips to ./local/samples/."""
 
-    def __init__(self, output_path: Path, width: int, height: int, fps: float, max_frames: int) -> None:
+    def __init__(self, output_path: Path, width: int, height: int, fps: float, max_frames: int,
+                 progress: Callable[[int], None] | None = None) -> None:
         self.output_path = output_path
         self.width = width
         self.height = height
         self.max_frames = max(1, max_frames)
         self.frames_written = 0
+        self.progress = progress
+        self.error: Exception | None = None
         self.done_event = threading.Event()
+        self._lock = threading.Lock()
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        self._writer = cv2.VideoWriter(str(output_path), fourcc, float(fps), (width, height))
-        if not self._writer.isOpened():
-            raise RuntimeError(f"Failed to open VideoWriter for {output_path}")
+        fd, name = tempfile.mkstemp(prefix=".recording-", suffix=output_path.suffix, dir=output_path.parent)
+        os.close(fd)
+        self._temporary = Path(name)
+        try:
+            self._writer = cv2.VideoWriter(name, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+            if not self._writer.isOpened():
+                raise RuntimeError(f"Failed to open VideoWriter for {output_path}")
+        except Exception:
+            self._temporary.unlink(missing_ok=True)
+            raise
 
-    def push(self, raw_bgr: np.ndarray) -> bool:
-        """Write one raw frame; returns True while still recording, False once finished."""
-        if self.done_event.is_set():
+    def push(self, frame: np.ndarray) -> bool:
+        with self._lock:
+            if self.done_event.is_set():
+                return False
+            try:
+                if (frame.shape[1], frame.shape[0]) != (self.width, self.height):
+                    frame = cv2.resize(frame, (self.width, self.height))
+                self._writer.write(frame)
+                self.frames_written += 1
+                if self.progress:
+                    self.progress(100 * self.frames_written // self.max_frames)
+                if self.frames_written < self.max_frames:
+                    return True
+                self._writer.release()
+                # Hard-link publication is atomic even for concurrent processes.
+                target = self.output_path
+                index = 1
+                while True:
+                    try:
+                        os.link(self._temporary, target)
+                        break
+                    except FileExistsError:
+                        index += 1
+                        target = self.output_path.with_stem(f"{self.output_path.stem}-{index}")
+                self.output_path = target
+                log.info("Saved %d-frame sample clip to %s", self.frames_written, target)
+            except Exception as exc:
+                self.error = exc
+            finally:
+                if self.error or self.frames_written >= self.max_frames:
+                    self._finish()
             return False
-        frame = raw_bgr
-        if (frame.shape[1], frame.shape[0]) != (self.width, self.height):
-            frame = cv2.resize(frame, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
-        self._writer.write(frame)
-        self.frames_written += 1
-        if self.frames_written >= self.max_frames:
-            self.close()
-            return False
-        return True
+
+    def _finish(self) -> None:
+        self._writer.release()
+        self._temporary.unlink(missing_ok=True)
+        self.done_event.set()
 
     def close(self) -> None:
-        if not self.done_event.is_set():
-            self._writer.release()
-            self.done_event.set()
-            log.info("Saved %d-frame sample clip to %s", self.frames_written, self.output_path)
+        with self._lock:
+            if not self.done_event.is_set():
+                self.error = RuntimeError(f"Incomplete recording ({self.frames_written}/{self.max_frames} frames)")
+                self._finish()
+
+    def result(self) -> Path:
+        self.close()
+        if self.error:
+            raise self.error
+        return self.output_path
 
 
 def record_standalone_sample_clip(
@@ -349,6 +392,8 @@ def record_standalone_sample_clip(
     height: int = DEFAULT_HEIGHT,
     fps: int = DEFAULT_FPS,
     v4l2_settings: V4L2Settings | None = None,
+    progress: Callable[[int], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> Path:
     """Record a standalone reference sample clip directly from the V4L2 camera."""
     src = LiveCameraSource(
@@ -359,11 +404,13 @@ def record_standalone_sample_clip(
         v4l2_settings=v4l2_settings,
     )
     total_frames = max(1, round(duration_seconds * fps))
-    src.open()
-    recorder = RawClipRecorder(output_path=output_path, width=width, height=height, fps=fps, max_frames=total_frames)
+    recorder = RawClipRecorder(output_path=output_path, width=width, height=height, fps=fps, max_frames=total_frames, progress=progress)
     try:
+        src.open()
         deadline = time.monotonic() + duration_seconds + 5.0
         while not recorder.done_event.is_set() and time.monotonic() < deadline:
+            if cancel and cancel.is_set():
+                break
             frame = src.read()
             if frame is not None:
                 recorder.push(frame)
@@ -372,4 +419,4 @@ def record_standalone_sample_clip(
     finally:
         recorder.close()
         src.close()
-    return output_path
+    return recorder.result()

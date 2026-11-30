@@ -107,6 +107,8 @@ class PreviewWidget(QWidget):
 
 class MainWindow(QMainWindow):
     frame_ready = Signal(object)
+    record_progress = Signal(int)
+    record_finished = Signal(str)
     crop_changed = Signal(object)
 
     def __init__(self, config: RuntimeConfig, preset_store: PresetStore, initial_preset: Preset,
@@ -164,9 +166,15 @@ class MainWindow(QMainWindow):
         self.source_combo.addItem("Sample Loop", "sample_loop")
         self.source_combo.currentIndexChanged.connect(self._change_source)
         source_row.addWidget(self.source_combo)
-        record = QPushButton("Record 10s Sample")
-        record.clicked.connect(self._record_sample)
-        source_row.addWidget(record)
+        self.record_button = QPushButton("Record 10s Sample")
+        self.record_cancel = threading.Event()
+        self.record_thread = None
+        self.record_status = QLabel()
+        layout.addWidget(self.record_status)
+        self.record_finished.connect(self._record_done)
+        self.record_progress.connect(self._record_progress)
+        self.record_button.clicked.connect(self._record_sample)
+        source_row.addWidget(self.record_button)
         self.edit_crop_button = QPushButton("Edit Crop")
         self.edit_crop_button.setCheckable(True)
         self.edit_crop_button.toggled.connect(self._set_crop_editing)
@@ -399,13 +407,29 @@ class MainWindow(QMainWindow):
         self.controller.set_source(self.source_combo.currentData(), self.config.paths.samples_dir / "sample.mp4")
 
     def _record_sample(self) -> None:
+        if not self.record_button.isEnabled():
+            return
+        self.record_cancel.clear()
+        self.record_button.setEnabled(False)
+        self.source_combo.setEnabled(False)
+        self._record_progress(0)
+
         def work() -> None:
             try:
-                path = self.controller.record_sample(10.0)
-                log.info("Recorded sample video: %s", path)
+                path = self.controller.record_sample(10.0, progress=self.record_progress.emit, cancel=self.record_cancel)
+                self.record_finished.emit(f"Saved: {path}")
             except Exception as exc:  # noqa: BLE001
-                log.warning("Sample recording failed: %s", exc)
-        threading.Thread(target=work, name="ff-sample-recorder", daemon=True).start()
+                self.record_finished.emit(f"Recording failed: {exc}")
+        self.record_thread = threading.Thread(target=work, name="ff-sample-recorder", daemon=True)
+        self.record_thread.start()
+
+    def _record_progress(self, percent: int) -> None:
+        self.record_status.setText(f"Recording… {percent}%")
+
+    def _record_done(self, message: str) -> None:
+        self.record_status.setText(message)
+        self.record_button.setEnabled(True)
+        self.source_combo.setEnabled(True)
 
     def _toggle_active(self, active: bool) -> None:
         try:
@@ -466,6 +490,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._timer.stop()
         self._v4l2_timer.stop()
+        self.record_cancel.set()
+        if self.record_thread:
+            self.record_thread.join()
         self.controller.shutdown()
         event.accept()
 
