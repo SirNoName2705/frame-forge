@@ -130,7 +130,7 @@ class PipelineController:
 
         self._state_lock = threading.Lock()
         self._source_mode: str = "camera"
-        self._sample_path: Path = config.paths.samples_dir / "sample.mp4"
+        self._sample_path: Path | tuple[Path, ...] = config.paths.samples_dir / "sample.mp4"
         self._pending_source_reload = threading.Event()
         self._active_source: FrameSource | None = None
         self._record_lock = threading.Lock()
@@ -169,7 +169,7 @@ class PipelineController:
             target = self._raw_preview_callbacks if raw else self._preview_callbacks
             target.append(callback)
 
-    def start_preview(self, source_mode: str | None = None, sample_path: Path | None = None) -> None:
+    def start_preview(self, source_mode: str | None = None, sample_path: Path | tuple[Path, ...] | None = None) -> None:
         """Start capture + effect processing loop (local preview) without opening /dev/video10 yet."""
         with self._state_lock:
             if source_mode is not None:
@@ -187,7 +187,7 @@ class PipelineController:
             thread.start()
             log.info("Started capture pipeline (source=%s)", self._source_mode)
 
-    def activate(self, source_mode: str | None = None, sample_path: Path | None = None) -> None:
+    def activate(self, source_mode: str | None = None, sample_path: Path | tuple[Path, ...] | None = None) -> None:
         """Activate /dev/video10 virtual camera output (opens once, 0 ms interruption until deactivate)."""
         self.start_preview(source_mode=source_mode, sample_path=sample_path)
         with self._state_lock:
@@ -233,7 +233,7 @@ class PipelineController:
         self.effect_chain.close()
         log.info("PipelineController shut down cleanly")
 
-    def set_source(self, source_mode: str, sample_path: Path | None = None) -> None:
+    def set_source(self, source_mode: str, sample_path: Path | tuple[Path, ...] | None = None) -> None:
         """Hot-swap input between 'camera' and 'sample_loop' without closing /dev/video10."""
         if source_mode not in {"camera", "sample_loop"}:
             raise ValueError(f"Unsupported source_mode: {source_mode}")
@@ -406,7 +406,7 @@ class PipelineController:
 
                 # Optional tap for live raw-frame sample recording (pre-crop, pre-effects)
                 recorder = self._raw_recorder
-                if recorder is not None:
+                if recorder is not None and isinstance(source, LiveCameraSource):
                     recorder.push(raw_frame)
 
                 t0 = time.perf_counter()

@@ -243,11 +243,15 @@ class SampleLoopSource:
 
     def __init__(
         self,
-        sample_path: Path,
+        sample_path: Path | tuple[Path, ...],
         target_fps: float | None = None,
         realtime: bool = True,
     ) -> None:
-        self.sample_path = sample_path
+        self.paths = (sample_path,) if isinstance(sample_path, Path) else tuple(sample_path)
+        if not self.paths:
+            raise ValueError("No sample clips selected")
+        self.index = 0
+        self.sample_path = self.paths[0]
         self.target_fps = target_fps
         self.realtime = realtime
         self._cap: cv2.VideoCapture | None = None
@@ -258,19 +262,24 @@ class SampleLoopSource:
     def open(self) -> None:
         with self._lock:
             self._close_unlocked()
-            if not self.sample_path.is_file():
-                raise FileNotFoundError(f"Sample video not found: {self.sample_path}")
-            cap = cv2.VideoCapture(str(self.sample_path))
-            if not cap.isOpened():
-                cap.release()
-                raise RuntimeError(f"Failed to decode sample video: {self.sample_path}")
+            self.index = 0
+            self._open_clip()
 
-            native_fps = cap.get(cv2.CAP_PROP_FPS)
-            effective_fps = float(self.target_fps) if self.target_fps else (native_fps if native_fps > 1.0 else 30.0)
-            self._frame_interval = 1.0 / effective_fps
-            self._next_deadline = time.monotonic()
-            self._cap = cap
-            log.info("Opened sample loop %s (%.2f FPS)", self.sample_path, effective_fps)
+    def _open_clip(self) -> None:
+        self.sample_path = self.paths[self.index]
+        if not self.sample_path.is_file():
+            raise FileNotFoundError(f"Sample video not found: {self.sample_path}")
+        cap = cv2.VideoCapture(str(self.sample_path))
+        if not cap.isOpened():
+            cap.release()
+            raise RuntimeError(f"Failed to decode sample video: {self.sample_path}")
+
+        native_fps = cap.get(cv2.CAP_PROP_FPS)
+        effective_fps = float(self.target_fps) if self.target_fps else (native_fps if native_fps > 1.0 else 30.0)
+        self._frame_interval = 1.0 / effective_fps
+        self._next_deadline = time.monotonic()
+        self._cap = cap
+        log.info("Opened sample loop %s (%.2f FPS)", self.sample_path, effective_fps)
 
     def read(self) -> np.ndarray | None:
         with self._lock:
@@ -290,10 +299,22 @@ class SampleLoopSource:
 
             ok, frame = self._cap.read()
             if not ok or frame is None:
-                self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                ok, frame = self._cap.read()
-                if not ok or frame is None:
-                    return None
+                for _ in self.paths:
+                    if len(self.paths) == 1:
+                        self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    else:
+                        self.index = (self.index + 1) % len(self.paths)
+                        self._close_unlocked()
+                        try:
+                            self._open_clip()
+                        except (OSError, RuntimeError) as exc:
+                            log.warning("Skipping sample: %s", exc)
+                            continue
+                        self._next_deadline = time.monotonic() + self._frame_interval
+                    ok, frame = self._cap.read()
+                    if ok and frame is not None:
+                        return frame
+                return None
             return frame
 
     def close(self) -> None:
@@ -346,25 +367,32 @@ class RawClipRecorder:
                     self.progress(100 * self.frames_written // self.max_frames)
                 if self.frames_written < self.max_frames:
                     return True
-                self._writer.release()
-                # Hard-link publication is atomic even for concurrent processes.
-                target = self.output_path
-                index = 1
-                while True:
-                    try:
-                        os.link(self._temporary, target)
-                        break
-                    except FileExistsError:
-                        index += 1
-                        target = self.output_path.with_stem(f"{self.output_path.stem}-{index}")
-                self.output_path = target
-                log.info("Saved %d-frame sample clip to %s", self.frames_written, target)
-            except Exception as exc:
+                self._publish()
+            except Exception as exc:  # noqa: BLE001 - deliver writer errors to the recording worker
                 self.error = exc
-            finally:
-                if self.error or self.frames_written >= self.max_frames:
-                    self._finish()
+            self._finish()
             return False
+
+    def _publish(self) -> None:
+        self._writer.release()
+        clip = cv2.VideoCapture(str(self._temporary))
+        try:
+            if not clip.isOpened() or int(clip.get(cv2.CAP_PROP_FRAME_COUNT)) != self.max_frames:
+                raise RuntimeError("Encoder produced an incomplete sample")
+        finally:
+            clip.release()
+        # Hard-link publication is atomic even for concurrent processes.
+        target = self.output_path
+        index = 1
+        while True:
+            try:
+                os.link(self._temporary, target)
+                break
+            except FileExistsError:
+                index += 1
+                target = self.output_path.with_stem(f"{self.output_path.stem}-{index}")
+        self.output_path = target
+        log.info("Saved %d-frame sample clip to %s", self.frames_written, target)
 
     def _finish(self) -> None:
         self._writer.release()

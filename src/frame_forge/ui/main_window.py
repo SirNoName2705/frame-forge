@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QListWidget,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -120,13 +125,17 @@ class MainWindow(QMainWindow):
         self.store = preset_store
         self.preset = initial_preset.sanitized()
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
+        self._sample_paths = ()
         self._editing_crop = False
         self._preview = PreviewWidget()
         self._preview.setParent(self)
         self.frame_ready.connect(self._preview.set_frame, Qt.ConnectionType.QueuedConnection)
         self.crop_changed.connect(self._on_crop_changed, Qt.ConnectionType.QueuedConnection)
         self.controller.register_preview_callback(
-            lambda frame: self.frame_ready.emit(frame.copy()), raw=True
+            lambda frame: self.frame_ready.emit(frame.copy()) if self._editing_crop else None, raw=True
+        )
+        self.controller.register_preview_callback(
+            lambda frame: self.frame_ready.emit(frame.copy()) if not self._editing_crop else None
         )
         self._build_ui()
         self.controller.apply_preset(self.preset)
@@ -166,6 +175,9 @@ class MainWindow(QMainWindow):
         self.source_combo.addItem("Sample Loop", "sample_loop")
         self.source_combo.currentIndexChanged.connect(self._change_source)
         source_row.addWidget(self.source_combo)
+        self.samples_button = QPushButton("Choose clips…")
+        self.samples_button.clicked.connect(self._choose_samples)
+        source_row.addWidget(self.samples_button)
         self.record_button = QPushButton("Record 10s Sample")
         self.record_cancel = threading.Event()
         self.record_thread = None
@@ -403,14 +415,64 @@ class MainWindow(QMainWindow):
         self.preset.usb_auto_reconnect = enabled
         self.controller.set_usb_watchdog(enabled)
 
-    def _change_source(self, _index: int) -> None:
-        self.controller.set_source(self.source_combo.currentData(), self.config.paths.samples_dir / "sample.mp4")
+    def _library(self) -> tuple[Path, ...]:
+        return tuple(sorted(path for path in self.config.paths.samples_dir.iterdir()
+                            if path.is_file() and path.suffix.lower() in {".mp4", ".avi", ".mkv", ".mov", ".webm"}
+                            and not path.name.startswith(".")))
+
+    def _choose_samples(self) -> None:
+        paths = self._library()
+        if not paths:
+            self.record_status.setText("Sample folder is empty. Record a sample first.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Choose sample clips")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Play selected clips in the order shown"))
+        clips = QListWidget()
+        clips.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+        clips.addItems([path.name for path in paths])
+        for index, path in enumerate(paths):
+            clips.item(index).setSelected(path in self._sample_paths)
+        layout.addWidget(clips)
+        select_all = QPushButton("Select all")
+        select_all.clicked.connect(clips.selectAll)
+        layout.addWidget(select_all)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setEnabled(bool(clips.selectedItems()))
+        clips.itemSelectionChanged.connect(lambda: ok.setEnabled(bool(clips.selectedItems())))
+        layout.addWidget(buttons)
+        if dialog.exec():
+            self._sample_paths = tuple(path for i, path in enumerate(paths) if clips.item(i).isSelected())
+            if self.source_combo.currentData() == "sample_loop":
+                self._change_source()
+            else:
+                self.source_combo.setCurrentIndex(self.source_combo.findData("sample_loop"))
+
+    def _change_source(self, _index: int = 0) -> None:
+        mode = self.source_combo.currentData()
+        if mode == "sample_loop":
+            available = self._library()
+            selected = tuple(p for p in self._sample_paths if p in available)
+            if not available:
+                self.record_status.setText("Sample folder is empty. Record a sample first.")
+                self.source_combo.setCurrentIndex(self.source_combo.findData("camera"))
+                return
+            legacy = self.config.paths.samples_dir / "sample.mp4"
+            self._sample_paths = selected or (legacy if legacy in available else available[0],)
+            self.controller.set_source(mode, self._sample_paths)
+        else:
+            self.controller.set_source(mode)
 
     def _record_sample(self) -> None:
         if not self.record_button.isEnabled():
             return
         self.record_cancel.clear()
         self.record_button.setEnabled(False)
+        self.samples_button.setEnabled(False)
         self.source_combo.setEnabled(False)
         self._record_progress(0)
 
@@ -429,6 +491,7 @@ class MainWindow(QMainWindow):
     def _record_done(self, message: str) -> None:
         self.record_status.setText(message)
         self.record_button.setEnabled(True)
+        self.samples_button.setEnabled(True)
         self.source_combo.setEnabled(True)
 
     def _toggle_active(self, active: bool) -> None:

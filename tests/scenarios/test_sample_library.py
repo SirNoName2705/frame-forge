@@ -8,8 +8,7 @@ import numpy as np
 import pytest
 
 from frame_forge.config import RuntimeConfig, resolve_paths
-from frame_forge.pipeline import PipelineController
-from frame_forge.pipeline import sources
+from frame_forge.pipeline import PipelineController, sources
 
 
 def write_clip(path, value):
@@ -44,7 +43,13 @@ def test_recordings_survive_collisions_and_cancellation(tmp_path, monkeypatch):
     controller = PipelineController(RuntimeConfig(paths=paths, width=64, height=48, fps=30))
     try:
         controller.start_preview("sample_loop", legacy)
+        deadline = time.monotonic() + 3
+        while controller.get_metrics().frames_captured < 4:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        before = controller.get_metrics().frames_captured
         first = controller.record_sample(10)
+        assert controller.get_metrics().frames_captured > before
         controller.set_source("camera")
         deadline = time.monotonic() + 3
         while not isinstance(controller._active_source, SyntheticCamera):
@@ -55,7 +60,10 @@ def test_recordings_survive_collisions_and_cancellation(tmp_path, monkeypatch):
         for path in (first, second):
             cap = cv2.VideoCapture(str(path))
             assert cap.get(cv2.CAP_PROP_FPS) == 30
-            assert sum(1 for _ in iter(lambda: cap.read()[0], False)) == 300
+            decoded = 0
+            while cap.read()[0]:
+                decoded += 1
+            assert decoded == 300
             cap.release()
         saved = {p: p.read_bytes() for p in paths.samples_dir.iterdir()}
         cancel = threading.Event()
@@ -65,3 +73,77 @@ def test_recordings_survive_collisions_and_cancellation(tmp_path, monkeypatch):
         assert legacy.read_bytes() == original
     finally:
         controller.shutdown()
+
+
+@pytest.mark.parametrize("selection", [(1,), (0, 2), (0, 1, 2)])
+def test_playlist_order_and_wrap(tmp_path, selection):
+    values = (45, 120, 200)
+    paths = [write_clip(tmp_path / f"{i}.mp4", value) for i, value in enumerate(values)]
+    loop = sources.SampleLoopSource(tuple(paths[i] for i in selection), realtime=False)
+    loop.open()
+    try:
+        for i in selection * 2:
+            for _ in range(3):
+                assert abs(loop.read().mean() - values[i]) < 8
+    finally:
+        loop.close()
+
+
+def test_gui_sample_controls(tmp_path, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QDialogButtonBox, QListWidget, QPushButton
+
+    from frame_forge.presets import Preset, PresetStore
+    from frame_forge.ui.main_window import MainWindow
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(sources, "LiveCameraSource", SyntheticCamera)
+    monkeypatch.setattr("frame_forge.pipeline.controller.LiveCameraSource", SyntheticCamera)
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(tmp_path)
+    paths.ensure_dirs()
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=64, height=48)
+    window = MainWindow(config, PresetStore(paths.presets_dir), Preset())
+    try:
+        window.source_combo.setCurrentIndex(1)
+        assert "empty" in window.record_status.text()
+        window.record_button.click()
+        window.record_button.click()
+        assert window.record_status.text() == "Recording… 0%"
+        def await_result():
+            deadline = time.monotonic() + 5
+            while not window.record_button.isEnabled():
+                assert time.monotonic() < deadline
+                app.processEvents()
+                time.sleep(0.01)
+        await_result()
+        assert window.record_status.text() == f"Saved: {paths.samples_dir / 'sample.mp4'}"
+        for name, value in (("b.mp4", 80), ("a.mp4", 30)):
+            write_clip(paths.samples_dir / name, value)
+        def choose():
+            dialog = app.activeModalWidget()
+            clips = dialog.findChild(QListWidget)
+            clips.item(0).setSelected(True)
+            clips.item(2).setSelected(True)
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+        QTimer.singleShot(0, choose)
+        window.samples_button.click()
+        assert window.source_combo.currentData() == "sample_loop"
+        assert [p.name for p in window.controller._sample_path] == ["a.mp4", "sample.mp4"]
+        def choose_all():
+            dialog = app.activeModalWidget()
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == "Select all").click()
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+
+        QTimer.singleShot(0, choose_all)
+        window.samples_button.click()
+        assert [p.name for p in window.controller._sample_path] == ["a.mp4", "b.mp4", "sample.mp4"]
+
+        def fail(**kwargs):
+            raise RuntimeError("Camera unavailable")
+        monkeypatch.setattr(sources, "LiveCameraSource", fail)
+        window.record_button.click()
+        await_result()
+        assert "Recording failed: Camera unavailable" == window.record_status.text()
+    finally:
+        window.close()
