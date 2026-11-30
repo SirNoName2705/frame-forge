@@ -254,7 +254,7 @@ class PipelineController:
         with self._state_lock:
             if isinstance(self._active_source, LiveCameraSource):
                 return self._active_source.set_v4l2_settings(clean)
-        return self.v4l2_controller.apply_settings(clean)
+        return True
 
     def apply_preset(self, preset: Preset, run_audio_hooks: bool = True) -> None:
         """Apply a complete Preset (Pre-Crop + Effects + V4L2 + optional Audio hooks) in 0 ms."""

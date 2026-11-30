@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import re
@@ -29,11 +30,39 @@ log = get_logger("devices.v4l2")
 
 # Linux x86_64 V4L2 constants (videodev2.h)
 VIDIOC_S_FMT = 0xC0D05605
+VIDIOC_REQBUFS = 0xC0145608
+V4L2_BUF_TYPE_VIDEO_CAPTURE = 1
 V4L2_BUF_TYPE_VIDEO_OUTPUT = 2
+V4L2_MEMORY_MMAP = 1
 V4L2_PIX_FMT_YUYV = struct.unpack("<I", b"YUYV")[0]
 V4L2_FIELD_NONE = 1
 V4L2_COLORSPACE_SRGB = 8
 V4L2_FORMAT_STRUCT_SIZE = 208
+
+
+def probe_v4l2_capture_free(device_path: str) -> tuple[bool, str]:
+    """Check via non-destructive VIDIOC_REQBUFS(count=0) whether a V4L2 capture node is free or EBUSY.
+
+    Probing in pure Python before calling cv2.VideoCapture avoids an OpenCV C++ exception
+    unwind crash when NVIDIA AR SDK shared libraries are loaded in the same process.
+    """
+    try:
+        real_path = str(Path(device_path).resolve())
+        fd = os.open(real_path, os.O_RDWR | os.O_NONBLOCK)
+    except OSError as exc:
+        code = errno.errorcode.get(exc.errno, str(exc.errno)) if exc.errno else "OS_ERROR"
+        return False, f"{code}: {exc.strerror or exc}"
+    try:
+        req = bytearray(
+            struct.pack("<IIIII", 0, V4L2_BUF_TYPE_VIDEO_CAPTURE, V4L2_MEMORY_MMAP, 0, 0)
+        )
+        fcntl.ioctl(fd, VIDIOC_REQBUFS, req)
+        return True, real_path
+    except OSError as exc:
+        code = errno.errorcode.get(exc.errno, str(exc.errno)) if exc.errno else "IOCTL_ERROR"
+        return False, f"{code}: {exc.strerror or exc}"
+    finally:
+        os.close(fd)
 
 
 @dataclass(frozen=True, slots=True)

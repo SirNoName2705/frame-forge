@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from pathlib import Path
@@ -16,7 +17,11 @@ from frame_forge.config import (
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
 )
-from frame_forge.devices.v4l2 import V4L2Controller, resolve_camera_path
+from frame_forge.devices.v4l2 import (
+    V4L2Controller,
+    probe_v4l2_capture_free,
+    resolve_camera_path,
+)
 from frame_forge.logger import get_logger
 from frame_forge.presets import V4L2Settings
 
@@ -52,7 +57,10 @@ class LiveCameraSource:
         self.usb_watchdog_enabled = usb_watchdog_enabled
 
         self._cap: cv2.VideoCapture | None = None
+        self._resolved_device: str = device
         self._consecutive_failures = 0
+        self._has_received_frame = False
+        self._busy_warned = False
         self._last_reconnect_attempt = 0.0
         self._lock = threading.Lock()
 
@@ -63,19 +71,39 @@ class LiveCameraSource:
 
     def open(self) -> None:
         with self._lock:
+            self._busy_warned = False
             self._open_unlocked()
 
-    def _open_unlocked(self) -> None:
-        self._close_unlocked()
+    def _open_unlocked(self, *, quiet: bool = False) -> None:
+        self._close_unlocked(quiet=quiet)
         resolved = resolve_camera_path(self.preferred_device)
+        self._resolved_device = resolved
         self.v4l2_controller.device = resolved
 
-        cap = cv2.VideoCapture(resolved, cv2.CAP_V4L2)
+        is_free, detail = probe_v4l2_capture_free(resolved)
+        if not is_free:
+            if detail.startswith("EBUSY"):
+                self._last_reconnect_attempt = time.monotonic()
+                if not self._busy_warned:
+                    self._busy_warned = True
+                    log.warning(
+                        "Camera %s is currently busy in another app (%s); "
+                        "standing by and retrying automatically until released...",
+                        resolved,
+                        detail,
+                    )
+                return
+            raise RuntimeError(f"V4L2 camera {resolved} unavailable ({detail})")
+
+        match = re.fullmatch(r"/dev/video(\d+)", detail)
+        open_target: int | str = int(match.group(1)) if match else detail
+        cap = cv2.VideoCapture(open_target, cv2.CAP_V4L2)
         if not cap.isOpened():
             cap.release()
-            raise RuntimeError(f"Failed to open V4L2 camera at {resolved}")
+            raise RuntimeError(f"Failed to open V4L2 camera at {resolved} ({detail})")
 
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        # Keep OpenCV's default V4L2 mmap ring buffer (4 buffers); setting BUFFERSIZE=1
+        # starves uvcvideo during MJPG decode and drops 30 FPS down to 15 FPS.
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self.width))
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.height))
@@ -84,21 +112,57 @@ class LiveCameraSource:
         self.v4l2_controller.apply_settings(self._v4l2_settings)
         self._cap = cap
         self._consecutive_failures = 0
-        log.info("Opened live V4L2 camera %s (%dx%d@%d MJPG)", resolved, self.width, self.height, self.fps)
+        self._has_received_frame = False
+        log.info(
+            "Opened live V4L2 camera %s -> %s (%dx%d@%d MJPG)",
+            resolved,
+            detail,
+            self.width,
+            self.height,
+            self.fps,
+        )
 
     def read(self) -> np.ndarray | None:
         with self._lock:
             if self._cap is not None:
                 ok, frame = self._cap.read()
                 if ok and frame is not None and frame.size > 0:
+                    if not self._has_received_frame:
+                        self._has_received_frame = True
+                        self._busy_warned = False
+                        log.info(
+                            "Camera %s streaming live frames (%dx%d)",
+                            self._resolved_device,
+                            frame.shape[1],
+                            frame.shape[0],
+                        )
                     self._consecutive_failures = 0
                     return frame
                 self._consecutive_failures += 1
             else:
                 self._consecutive_failures += 1
 
+            now = time.monotonic()
+
+            # Initial EBUSY recovery: V4L2 open(O_RDWR) succeeds even when a browser/app holds
+            # VIDIOC_STREAMON. Retry reopening the selected camera once per second until free.
+            if not self._has_received_frame and self._consecutive_failures >= 5:
+                if (now - self._last_reconnect_attempt) >= 1.0:
+                    self._last_reconnect_attempt = now
+                    if not self._busy_warned:
+                        self._busy_warned = True
+                        log.warning(
+                            "No frames received from %s (camera is likely busy in browser or another app); "
+                            "retrying automatically until camera is released...",
+                            self._resolved_device,
+                        )
+                    try:
+                        self._open_unlocked(quiet=True)
+                    except (OSError, RuntimeError, cv2.error) as exc:
+                        log.debug("Camera reopen retry pending: %s", exc)
+                return None
+
             if self.usb_watchdog_enabled and self._consecutive_failures >= 3:
-                now = time.monotonic()
                 if (now - self._last_reconnect_attempt) >= 0.5:
                     self._last_reconnect_attempt = now
                     log.warning(
@@ -106,20 +170,28 @@ class LiveCameraSource:
                         self._consecutive_failures,
                     )
                     try:
-                        self._open_unlocked()
+                        self._open_unlocked(quiet=True)
                     except (OSError, RuntimeError, cv2.error) as exc:
                         log.debug("Hot-reconnect attempt pending device recovery: %s", exc)
+            elif self._has_received_frame and self._consecutive_failures == 30:
+                log.warning(
+                    "Camera %s stopped delivering frames (%d failed reads). "
+                    "Pass --usb-watchdog if USB cable resets occur.",
+                    self._resolved_device,
+                    self._consecutive_failures,
+                )
             return None
 
     def close(self) -> None:
         with self._lock:
             self._close_unlocked()
 
-    def _close_unlocked(self) -> None:
+    def _close_unlocked(self, *, quiet: bool = False) -> None:
         if self._cap is not None:
             self._cap.release()
             self._cap = None
-            log.info("Closed live V4L2 camera")
+            if not quiet:
+                log.info("Closed live V4L2 camera")
 
 
 class SampleLoopSource:
