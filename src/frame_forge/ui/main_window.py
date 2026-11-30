@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -34,84 +33,13 @@ from frame_forge.devices.audio_hooks import list_easyeffects_presets, list_pipew
 from frame_forge.logger import get_logger
 from frame_forge.pipeline import PipelineController
 from frame_forge.presets import CropRect, Preset, PresetStore, V4L2Settings
+from frame_forge.ui.preview_widget import PreviewWidget
 
 log = get_logger("ui.main_window")
 
 
-class PreviewWidget(QWidget):
-    """Aspect-preserving preview and interactive normalized crop rectangle."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.setMinimumSize(480, 320)
-        self._pixmap: QPixmap | None = None
-        self._crop = CropRect()
-        self._editing = False
-        self._drag_start: tuple[int, int] | None = None
-
-    def set_frame(self, frame: np.ndarray) -> None:
-        h, w, _ = frame.shape
-        image = QImage(frame.data, w, h, int(frame.strides[0]), QImage.Format.Format_BGR888).copy()
-        self._pixmap = QPixmap.fromImage(image)
-        self.update()
-
-    def set_crop(self, crop: CropRect, editing: bool) -> None:
-        self._crop = crop
-        self._editing = editing
-        self.update()
-
-    def _image_rect(self):
-        if self._pixmap is None:
-            return self.rect()
-        scaled = self._pixmap.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-        return self.rect().adjusted((self.width() - scaled.width()) // 2, (self.height() - scaled.height()) // 2,
-                                    -(self.width() - scaled.width()) // 2, -(self.height() - scaled.height()) // 2)
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), Qt.GlobalColor.black)
-        if self._pixmap is None:
-            painter.setPen(Qt.GlobalColor.lightGray)
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Waiting for video…")
-            return
-        rect = self._image_rect()
-        painter.drawPixmap(rect, self._pixmap)
-        if self._editing and self._crop.enabled:
-            source = self._pixmap.size()
-            crop = self._crop
-            overlay = rect.adjusted(
-                round(crop.x * rect.width() / source.width()), round(crop.y * rect.height() / source.height()),
-                -round((source.width() - crop.x - crop.width) * rect.width() / source.width()),
-                -round((source.height() - crop.y - crop.height) * rect.height() / source.height()),
-            )
-            painter.setPen(QPen(Qt.GlobalColor.green, 2))
-            painter.drawRect(overlay)
-
-    def mousePressEvent(self, event) -> None:
-        if self._editing and event.button() == Qt.MouseButton.LeftButton:
-            self._drag_start = (int(event.position().x()), int(event.position().y()))
-
-    def mouseReleaseEvent(self, event) -> None:
-        if not self._editing or self._drag_start is None or self._pixmap is None:
-            return
-        rect = self._image_rect()
-        a = self._drag_start
-        b = (int(event.position().x()), int(event.position().y()))
-        left, right = sorted((max(rect.left(), min(rect.right(), a[0])), max(rect.left(), min(rect.right(), b[0]))))
-        top, bottom = sorted((max(rect.top(), min(rect.bottom(), a[1])), max(rect.top(), min(rect.bottom(), b[1]))))
-        w, h = self._pixmap.width(), self._pixmap.height()
-        x = round((left - rect.left()) * w / rect.width())
-        y = round((top - rect.top()) * h / rect.height())
-        cw = max(64, round((right - left) * w / rect.width()))
-        ch = max(64, round((bottom - top) * h / rect.height()))
-        self._crop = CropRect(True, x, y, min(cw, w - x), min(ch, h - y))
-        self._drag_start = None
-        self.update()
-        self.parent().crop_changed.emit(self._crop)
-
-
 class MainWindow(QMainWindow):
-    frame_ready = Signal(object)
+    frame_ready = Signal()
     record_progress = Signal(int)
     record_finished = Signal(str)
     crop_changed = Signal(object)
@@ -125,18 +53,20 @@ class MainWindow(QMainWindow):
         self.store = preset_store
         self.preset = initial_preset.sanitized()
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
-        self._sample_paths = ()
+        self._sample_paths: tuple[Path, ...] = ()
         self._editing_crop = False
+        self._preview_mode = "processed"
+        self._frame_lock = threading.Lock()
+        self._latest_raw_frame: np.ndarray | None = None
+        self._latest_processed_frame: np.ndarray | None = None
+        self._frame_dispatch_pending = False
+
         self._preview = PreviewWidget()
         self._preview.setParent(self)
-        self.frame_ready.connect(self._preview.set_frame, Qt.ConnectionType.QueuedConnection)
-        self.crop_changed.connect(self._on_crop_changed, Qt.ConnectionType.QueuedConnection)
-        self.controller.register_preview_callback(
-            lambda frame: self.frame_ready.emit(frame.copy()) if self._editing_crop else None, raw=True
-        )
-        self.controller.register_preview_callback(
-            lambda frame: self.frame_ready.emit(frame.copy()) if not self._editing_crop else None
-        )
+        self.frame_ready.connect(self._consume_latest_frame, Qt.ConnectionType.QueuedConnection)
+        self._preview.crop_changed.connect(self._on_crop_changed)
+        self.controller.register_preview_callback(self._on_raw_preview_frame, raw=True)
+        self.controller.register_preview_callback(self._on_processed_preview_frame, raw=False)
         self._build_ui()
         self._sync_ui(refresh_audio=True)
         self.controller.apply_preset(self.preset)
@@ -146,6 +76,46 @@ class MainWindow(QMainWindow):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._refresh_status)
         self._timer.start(500)
+
+    @property
+    def preview_mode(self) -> str:
+        return self._preview_mode
+
+    @property
+    def effective_preview_mode(self) -> str:
+        return "raw" if self._editing_crop else self._preview_mode
+
+    def _effective_preview_raw(self) -> bool:
+        return self._editing_crop or self._preview_mode == "raw"
+
+    def _on_raw_preview_frame(self, frame: np.ndarray) -> None:
+        emit = False
+        snap = frame.copy()
+        with self._frame_lock:
+            self._latest_raw_frame = snap
+            if self._effective_preview_raw() and not self._frame_dispatch_pending:
+                self._frame_dispatch_pending = True
+                emit = True
+        if emit:
+            self.frame_ready.emit()
+
+    def _on_processed_preview_frame(self, frame: np.ndarray) -> None:
+        emit = False
+        snap = frame.copy()
+        with self._frame_lock:
+            self._latest_processed_frame = snap
+            if not self._effective_preview_raw() and not self._frame_dispatch_pending:
+                self._frame_dispatch_pending = True
+                emit = True
+        if emit:
+            self.frame_ready.emit()
+
+    def _consume_latest_frame(self) -> None:
+        with self._frame_lock:
+            self._frame_dispatch_pending = False
+            frame = self._latest_raw_frame if self._effective_preview_raw() else self._latest_processed_frame
+        if frame is not None:
+            self._preview.set_frame(frame)
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -192,13 +162,19 @@ class MainWindow(QMainWindow):
         self.record_progress.connect(self._record_progress)
         self.record_button.clicked.connect(self._record_sample)
         source_row.addWidget(self.record_button)
+        source_row.addWidget(QLabel("Preview"))
+        self.preview_mode_combo = QComboBox()
+        self.preview_mode_combo.addItem("Effect Preview", "processed")
+        self.preview_mode_combo.addItem("Raw Source", "raw")
+        self.preview_mode_combo.currentIndexChanged.connect(self._on_preview_mode_changed)
+        source_row.addWidget(self.preview_mode_combo)
         self.edit_crop_button = QPushButton("Edit Crop")
         self.edit_crop_button.setCheckable(True)
         self.edit_crop_button.toggled.connect(self._set_crop_editing)
         source_row.addWidget(self.edit_crop_button)
-        reset_crop = QPushButton("Reset Crop")
-        reset_crop.clicked.connect(self._reset_crop)
-        source_row.addWidget(reset_crop)
+        self.reset_crop_button = QPushButton("Reset Crop")
+        self.reset_crop_button.clicked.connect(self._reset_crop)
+        source_row.addWidget(self.reset_crop_button)
 
         body = QHBoxLayout()
         layout.addLayout(body, 1)
@@ -472,17 +448,46 @@ class MainWindow(QMainWindow):
         self.controller.update_crop(self.preset.crop)
         self._sync_crop_ui()
 
+    def set_preview_mode(self, mode: str) -> None:
+        if mode not in {"processed", "raw"}:
+            raise ValueError(f"Unsupported preview mode: {mode}")
+        self._preview_mode = mode
+        if not self._editing_crop:
+            blocker = QSignalBlocker(self.preview_mode_combo)
+            self.preview_mode_combo.setCurrentIndex(max(self.preview_mode_combo.findData(mode), 0))
+            del blocker
+            self._consume_latest_frame()
+
+    def _on_preview_mode_changed(self, _index: int = 0) -> None:
+        mode = self.preview_mode_combo.currentData()
+        if mode in {"processed", "raw"}:
+            self._preview_mode = mode
+            self._consume_latest_frame()
+
     def _on_crop_changed(self, crop: CropRect) -> None:
         self.preset.crop = crop
         self.controller.update_crop(crop)
         self._sync_crop_ui()
+        self.crop_changed.emit(crop)
 
     def _set_crop_editing(self, enabled: bool) -> None:
         self._editing_crop = enabled
+        blocker = QSignalBlocker(self.preview_mode_combo)
+        shown_mode = "raw" if enabled else self._preview_mode
+        self.preview_mode_combo.setCurrentIndex(max(self.preview_mode_combo.findData(shown_mode), 0))
+        del blocker
+        self.preview_mode_combo.setEnabled(not enabled)
         self._preview.set_crop(self.preset.crop, enabled)
+        if enabled:
+            self._preview.setFocus()
+        self._consume_latest_frame()
 
     def _reset_crop(self) -> None:
-        self.preset.crop = CropRect(enabled=False, width=self.config.width, height=self.config.height)
+        w, h = self.config.width, self.config.height
+        with self._frame_lock:
+            if self._latest_raw_frame is not None:
+                h, w = self._latest_raw_frame.shape[:2]
+        self.preset.crop = CropRect(enabled=False, x=0, y=0, width=w, height=h)
         self.controller.update_crop(self.preset.crop)
         self._sync_crop_ui()
 
