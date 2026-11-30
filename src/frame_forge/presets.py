@@ -103,10 +103,15 @@ class EffectsSettings:
     eye_contact_enabled: bool = False
     eye_contact_alpha: float = 1.0
     eye_contact_lookaway: bool = True
+    eye_contact_mic_gate: bool = False
+    eye_contact_mic_threshold_db: float = -38.0
+    eye_contact_mic_hold_ms: int = 2000
+    eye_contact_mic_ramp_ms: int = 200
     eye_size_sensitivity: int = 3
     blur_enabled: bool = False
     blur_strength: float = 0.65
     fault_sim_enabled: bool = False
+    fault_sim_mode: str = "artifact_storm"
     fault_sim_intensity: float = 0.85
     fault_sim_fps_cap: float = 5.0
 
@@ -115,10 +120,15 @@ class EffectsSettings:
             eye_contact_enabled=bool(self.eye_contact_enabled),
             eye_contact_alpha=clamp_float(self.eye_contact_alpha, 0.0, 1.0),
             eye_contact_lookaway=bool(self.eye_contact_lookaway),
+            eye_contact_mic_gate=bool(self.eye_contact_mic_gate),
+            eye_contact_mic_threshold_db=clamp_float(self.eye_contact_mic_threshold_db, -80.0, 0.0),
+            eye_contact_mic_hold_ms=clamp_int(self.eye_contact_mic_hold_ms, 0, 10000),
+            eye_contact_mic_ramp_ms=clamp_int(self.eye_contact_mic_ramp_ms, 0, 5000),
             eye_size_sensitivity=clamp_int(self.eye_size_sensitivity, 2, 6),
             blur_enabled=bool(self.blur_enabled),
             blur_strength=clamp_float(self.blur_strength, 0.0, 1.0),
             fault_sim_enabled=bool(self.fault_sim_enabled),
+            fault_sim_mode=self.fault_sim_mode if self.fault_sim_mode in {"freeze_glitch", "heavy_pixelation", "artifact_storm"} else "artifact_storm",
             fault_sim_intensity=clamp_float(self.fault_sim_intensity, 0.0, 1.0),
             fault_sim_fps_cap=clamp_float(self.fault_sim_fps_cap, 1.0, 30.0),
         )
@@ -145,6 +155,7 @@ class Preset:
     crop: CropRect = field(default_factory=CropRect)
     effects: EffectsSettings = field(default_factory=EffectsSettings)
     audio_hooks: AudioHookSettings = field(default_factory=AudioHookSettings)
+    usb_auto_reconnect: bool = False
 
     def sanitized(self) -> Preset:
         return Preset(
@@ -166,6 +177,7 @@ class Preset:
                 default_audio_source=str(self.audio_hooks.default_audio_source),
                 default_audio_sink=str(self.audio_hooks.default_audio_sink),
             ),
+            usb_auto_reconnect=bool(self.usb_auto_reconnect),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -196,6 +208,7 @@ class Preset:
             crop=crop,
             effects=effects,
             audio_hooks=audio,
+            usb_auto_reconnect=bool(raw.get("usb_auto_reconnect", False)),
         ).sanitized()
 
 

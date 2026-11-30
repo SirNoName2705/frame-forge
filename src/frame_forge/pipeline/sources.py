@@ -19,6 +19,7 @@ from frame_forge.config import (
 )
 from frame_forge.devices.v4l2 import (
     V4L2Controller,
+    list_capture_cameras,
     probe_v4l2_capture_free,
     resolve_camera_path,
 )
@@ -49,6 +50,8 @@ class LiveCameraSource:
         usb_watchdog_enabled: bool = False,
     ) -> None:
         self.preferred_device = device
+        self._preferred_was_numbered = bool(re.fullmatch(r"/dev/video\d+", device))
+        self._preferred_usb_identity = self._usb_identity(device) if self._preferred_was_numbered else None
         self.width = width
         self.height = height
         self.fps = fps
@@ -76,7 +79,13 @@ class LiveCameraSource:
 
     def _open_unlocked(self, *, quiet: bool = False) -> None:
         self._close_unlocked(quiet=quiet)
-        resolved = resolve_camera_path(self.preferred_device)
+        if self.usb_watchdog_enabled and self._preferred_was_numbered:
+            resolved = self._resolve_same_usb_camera()
+            if resolved is None:
+                self._last_reconnect_attempt = time.monotonic()
+                return
+        else:
+            resolved = resolve_camera_path(self.preferred_device)
         self._resolved_device = resolved
         self.v4l2_controller.device = resolved
 
@@ -142,6 +151,11 @@ class LiveCameraSource:
             else:
                 self._consecutive_failures += 1
 
+            # Once a previously live stream fails, release the stale descriptor immediately.
+            # The virtual camera continues emitting LastGoodFrameBuffer independently.
+            if self.usb_watchdog_enabled and self._has_received_frame and self._cap is not None:
+                self._close_unlocked(quiet=True)
+                self._has_received_frame = False
             now = time.monotonic()
 
             # Initial EBUSY recovery: V4L2 open(O_RDWR) succeeds even when a browser/app holds
@@ -192,6 +206,33 @@ class LiveCameraSource:
             self._cap = None
             if not quiet:
                 log.info("Closed live V4L2 camera")
+
+    @staticmethod
+    def _usb_identity(device: str) -> str | None:
+        """Return the stable USB sysfs path for a video node, if it is USB-backed."""
+        node = Path(device).name
+        sys_device = Path("/sys/class/video4linux") / node / "device"
+        try:
+            resolved = sys_device.resolve(strict=True)
+        except OSError:
+            return None
+        for parent in (resolved, *resolved.parents):
+            if (parent / "idVendor").is_file() and (parent / "idProduct").is_file():
+                serial_file = parent / "serial"
+                serial = serial_file.read_text(encoding="utf-8").strip() if serial_file.is_file() else ""
+                vendor = (parent / "idVendor").read_text(encoding="utf-8").strip()
+                product = (parent / "idProduct").read_text(encoding="utf-8").strip()
+                return f"{vendor}:{product}:{serial}" if serial else f"{vendor}:{product}:{parent}"
+        return None
+
+    def _resolve_same_usb_camera(self) -> str | None:
+        identity = self._preferred_usb_identity
+        if identity is None:
+            return None
+        for camera in list_capture_cameras():
+            if self._usb_identity(camera.path) == identity:
+                return camera.path
+        return None
 
 
 class SampleLoopSource:

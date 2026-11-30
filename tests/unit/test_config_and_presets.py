@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from frame_forge.config import MAX_SAFE_FOCUS_ABSOLUTE, resolve_paths
+from frame_forge.devices.mic_monitor import SpeakingGate
+from frame_forge.pipeline.sources import LiveCameraSource
 from frame_forge.presets import (
     AudioHookSettings,
     CropRect,
@@ -71,3 +74,31 @@ def test_portable_first_local_dir_override(tmp_path: Path, monkeypatch: pytest.M
     assert paths.presets_dir == (custom_local / "presets").resolve()
     assert paths.nvidia_dir == (custom_local / "nvidia").resolve()
     assert paths.samples_dir == (custom_local / "samples").resolve()
+
+
+def test_speaking_gate_holds_then_ramps_down() -> None:
+    gate = SpeakingGate()
+    alpha, speaking = gate.update(-20.0, 1.0, -38.0, 2000, 200, 0.8)
+    assert speaking and alpha == 0.0
+    alpha, speaking = gate.update(-20.0, 1.1, -38.0, 2000, 200, 0.8)
+    assert speaking and alpha == pytest.approx(0.4)
+    alpha, speaking = gate.update(-60.0, 1.2, -38.0, 2000, 200, 0.8)
+    assert not speaking and alpha == pytest.approx(0.8)
+    alpha, _ = gate.update(-60.0, 2.9, -38.0, 2000, 200, 0.8)
+    assert alpha == pytest.approx(0.8)
+    alpha, _ = gate.update(-60.0, 3.3, -38.0, 2000, 200, 0.8)
+    assert alpha == pytest.approx(0.0)
+
+
+def test_watchdog_releases_capture_on_first_failed_live_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = LiveCameraSource(device="/dev/video0", usb_watchdog_enabled=True)
+    capture = Mock()
+    capture.read.return_value = (False, None)
+    source._cap = capture
+    source._has_received_frame = True
+    source._usb_identity = "1234:5678:serial"
+    monkeypatch.setattr(source, "_resolve_same_usb_camera", lambda: None)
+
+    assert source.read() is None
+    capture.release.assert_called_once()
+    assert source._cap is None

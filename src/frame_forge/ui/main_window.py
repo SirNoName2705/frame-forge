@@ -1,0 +1,478 @@
+"""Compact native Qt desktop control surface for the video pipeline."""
+
+from __future__ import annotations
+
+import threading
+
+import numpy as np
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from frame_forge.config import RuntimeConfig
+from frame_forge.devices.audio_hooks import list_easyeffects_presets, list_pipewire_devices
+from frame_forge.logger import get_logger
+from frame_forge.pipeline import PipelineController
+from frame_forge.presets import CropRect, Preset, PresetStore, V4L2Settings
+
+log = get_logger("ui.main_window")
+
+
+class PreviewWidget(QWidget):
+    """Aspect-preserving preview and interactive normalized crop rectangle."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setMinimumSize(480, 320)
+        self._pixmap: QPixmap | None = None
+        self._crop = CropRect()
+        self._editing = False
+        self._drag_start: tuple[int, int] | None = None
+
+    def set_frame(self, frame: np.ndarray) -> None:
+        h, w, _ = frame.shape
+        image = QImage(frame.data, w, h, int(frame.strides[0]), QImage.Format.Format_BGR888).copy()
+        self._pixmap = QPixmap.fromImage(image)
+        self.update()
+
+    def set_crop(self, crop: CropRect, editing: bool) -> None:
+        self._crop = crop
+        self._editing = editing
+        self.update()
+
+    def _image_rect(self):
+        if self._pixmap is None:
+            return self.rect()
+        scaled = self._pixmap.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        return self.rect().adjusted((self.width() - scaled.width()) // 2, (self.height() - scaled.height()) // 2,
+                                    -(self.width() - scaled.width()) // 2, -(self.height() - scaled.height()) // 2)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), Qt.GlobalColor.black)
+        if self._pixmap is None:
+            painter.setPen(Qt.GlobalColor.lightGray)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Waiting for video…")
+            return
+        rect = self._image_rect()
+        painter.drawPixmap(rect, self._pixmap)
+        if self._editing and self._crop.enabled:
+            source = self._pixmap.size()
+            crop = self._crop
+            overlay = rect.adjusted(
+                round(crop.x * rect.width() / source.width()), round(crop.y * rect.height() / source.height()),
+                -round((source.width() - crop.x - crop.width) * rect.width() / source.width()),
+                -round((source.height() - crop.y - crop.height) * rect.height() / source.height()),
+            )
+            painter.setPen(QPen(Qt.GlobalColor.green, 2))
+            painter.drawRect(overlay)
+
+    def mousePressEvent(self, event) -> None:
+        if self._editing and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_start = (int(event.position().x()), int(event.position().y()))
+
+    def mouseReleaseEvent(self, event) -> None:
+        if not self._editing or self._drag_start is None or self._pixmap is None:
+            return
+        rect = self._image_rect()
+        a = self._drag_start
+        b = (int(event.position().x()), int(event.position().y()))
+        left, right = sorted((max(rect.left(), min(rect.right(), a[0])), max(rect.left(), min(rect.right(), b[0]))))
+        top, bottom = sorted((max(rect.top(), min(rect.bottom(), a[1])), max(rect.top(), min(rect.bottom(), b[1]))))
+        w, h = self._pixmap.width(), self._pixmap.height()
+        x = round((left - rect.left()) * w / rect.width())
+        y = round((top - rect.top()) * h / rect.height())
+        cw = max(64, round((right - left) * w / rect.width()))
+        ch = max(64, round((bottom - top) * h / rect.height()))
+        self._crop = CropRect(True, x, y, min(cw, w - x), min(ch, h - y))
+        self._drag_start = None
+        self.update()
+        self.parent().crop_changed.emit(self._crop)
+
+
+class MainWindow(QMainWindow):
+    frame_ready = Signal(object)
+    crop_changed = Signal(object)
+
+    def __init__(self, config: RuntimeConfig, preset_store: PresetStore, initial_preset: Preset,
+                 auto_activate: bool = False, controller: PipelineController | None = None) -> None:
+        super().__init__()
+        self.setWindowTitle("Frame Forge")
+        self.resize(1280, 820)
+        self.config = config
+        self.store = preset_store
+        self.preset = initial_preset.sanitized()
+        self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
+        self._editing_crop = False
+        self._preview = PreviewWidget()
+        self._preview.setParent(self)
+        self.frame_ready.connect(self._preview.set_frame, Qt.ConnectionType.QueuedConnection)
+        self.crop_changed.connect(self._on_crop_changed, Qt.ConnectionType.QueuedConnection)
+        self.controller.register_preview_callback(
+            lambda frame: self.frame_ready.emit(frame.copy()), raw=True
+        )
+        self._build_ui()
+        self.controller.apply_preset(self.preset)
+        self.controller.start_preview()
+        if auto_activate:
+            self._toggle_active(True)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._refresh_status)
+        self._timer.start(500)
+
+    def _build_ui(self) -> None:
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        top = QHBoxLayout()
+        layout.addLayout(top)
+        self.activate_button = QPushButton("Activate")
+        self.activate_button.setMinimumHeight(44)
+        self.activate_button.clicked.connect(lambda: self._toggle_active(not self.controller.is_active))
+        top.addWidget(self.activate_button)
+        self.status = QLabel("Starting preview…")
+        top.addWidget(self.status, 1)
+        self.preset_combo = QComboBox()
+        self.preset_combo.currentTextChanged.connect(self._load_preset)
+        top.addWidget(self.preset_combo)
+        for label, callback in (("Save", self._save_preset), ("Save As…", self._save_as), ("Delete", self._delete_preset)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            top.addWidget(button)
+        self._reload_presets(self.preset.name)
+
+        source_row = QHBoxLayout()
+        layout.addLayout(source_row)
+        source_row.addWidget(QLabel("Input source"))
+        self.source_combo = QComboBox()
+        self.source_combo.addItem("Live Camera", "camera")
+        self.source_combo.addItem("Sample Loop", "sample_loop")
+        self.source_combo.currentIndexChanged.connect(self._change_source)
+        source_row.addWidget(self.source_combo)
+        record = QPushButton("Record 10s Sample")
+        record.clicked.connect(self._record_sample)
+        source_row.addWidget(record)
+        self.edit_crop_button = QPushButton("Edit Crop")
+        self.edit_crop_button.setCheckable(True)
+        self.edit_crop_button.toggled.connect(self._set_crop_editing)
+        source_row.addWidget(self.edit_crop_button)
+        reset_crop = QPushButton("Reset Crop")
+        reset_crop.clicked.connect(self._reset_crop)
+        source_row.addWidget(reset_crop)
+
+        body = QHBoxLayout()
+        layout.addLayout(body, 1)
+        body.addWidget(self._preview, 3)
+        self.tabs = QTabWidget()
+        self.tabs.setMinimumWidth(390)
+        body.addWidget(self.tabs, 2)
+        self._build_effects_tab()
+        self._build_camera_tab()
+        self._build_audio_tab()
+
+    def _build_effects_tab(self) -> None:
+        tab = QWidget()
+        form = QFormLayout(tab)
+        self.crop_enabled = QCheckBox("Enable pre-crop")
+        self.crop_enabled.toggled.connect(self._crop_toggle)
+        form.addRow(self.crop_enabled)
+        self.crop_text = QLabel()
+        form.addRow("Crop rectangle", self.crop_text)
+        self.eye_enabled = QCheckBox("Eye Contact")
+        self.eye_enabled.toggled.connect(lambda value: self._update_effect(eye_contact_enabled=value))
+        form.addRow(self.eye_enabled)
+        self.lookaway = QCheckBox("Allow natural lookaway")
+        self.lookaway.toggled.connect(lambda value: self._update_effect(eye_contact_lookaway=value))
+        form.addRow(self.lookaway)
+        self.eye_alpha = self._slider(0, 100, 100, lambda v: self._update_effect(eye_contact_alpha=v / 100))
+        form.addRow("Eye Contact strength", self.eye_alpha)
+        self.mic_gate = QCheckBox("Only while I am speaking (Mic Gate)")
+        self.mic_gate.toggled.connect(lambda value: self._update_effect(eye_contact_mic_gate=value))
+        form.addRow(self.mic_gate)
+        self.mic_level = QLabel("Mic: —")
+        form.addRow("Microphone", self.mic_level)
+        self.mic_threshold = self._slider(-70, -10, -38, lambda v: self._update_effect(eye_contact_mic_threshold_db=float(v)))
+        form.addRow("Mic threshold (dB)", self.mic_threshold)
+        self.mic_hold = QSpinBox()
+        self.mic_hold.setRange(0, 10000)
+        self.mic_hold.setSuffix(" ms")
+        self.mic_hold.valueChanged.connect(lambda value: self._update_effect(eye_contact_mic_hold_ms=value))
+        form.addRow("Speaking hold", self.mic_hold)
+        self.mic_ramp = QSpinBox()
+        self.mic_ramp.setRange(0, 2000)
+        self.mic_ramp.setSuffix(" ms")
+        self.mic_ramp.valueChanged.connect(lambda value: self._update_effect(eye_contact_mic_ramp_ms=value))
+        form.addRow("Alpha ramp", self.mic_ramp)
+        self.blur_enabled = QCheckBox("Background Blur")
+        self.blur_enabled.toggled.connect(lambda value: self._update_effect(blur_enabled=value))
+        form.addRow(self.blur_enabled)
+        self.blur_strength = self._slider(0, 100, 65, lambda v: self._update_effect(blur_strength=v / 100))
+        form.addRow("Blur strength", self.blur_strength)
+        self.fault_enabled = QCheckBox("Fault simulation (Kaputt)")
+        self.fault_enabled.toggled.connect(lambda value: self._update_effect(fault_sim_enabled=value))
+        form.addRow(self.fault_enabled)
+        self.fault_mode = QComboBox()
+        self.fault_mode.addItems(["freeze_glitch", "heavy_pixelation", "artifact_storm"])
+        self.fault_mode.currentTextChanged.connect(lambda value: self._update_effect(fault_sim_mode=value))
+        form.addRow("Fault mode", self.fault_mode)
+        self.fault_intensity = self._slider(0, 100, 85, lambda v: self._update_effect(fault_sim_intensity=v / 100))
+        form.addRow("Fault intensity", self.fault_intensity)
+        self.tabs.addTab(tab, "Effects")
+
+    @staticmethod
+    def _slider(low: int, high: int, value: int, changed) -> QSlider:
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(low, high)
+        slider.setValue(value)
+        slider.valueChanged.connect(changed)
+        return slider
+
+    def _build_camera_tab(self) -> None:
+        tab = QWidget()
+        form = QFormLayout(tab)
+        self.watchdog = QCheckBox("USB Auto-Reconnect Watchdog")
+        self.watchdog.setChecked(self.preset.usb_auto_reconnect or self.config.usb_watchdog_enabled)
+        self.watchdog.toggled.connect(self._set_watchdog)
+        form.addRow(self.watchdog)
+        self.v4l2_controls = {}
+        specs = {
+            "auto_exposure": (0, 1, "Auto exposure"), "exposure_time_absolute": (1, 5000, "Exposure"),
+            "exposure_dynamic_framerate": (0, 1, "Dynamic framerate"),
+            "focus_automatic_continuous": (0, 1, "Continuous autofocus"), "focus_absolute": (1, 850, "Focus"),
+            "white_balance_automatic": (0, 1, "Auto white balance"),
+            "white_balance_temperature": (2800, 6500, "White balance temperature"),
+            "brightness": (-64, 64, "Brightness"), "contrast": (0, 64, "Contrast"),
+            "saturation": (0, 128, "Saturation"), "gain": (0, 1, "Gain"), "sharpness": (0, 6, "Sharpness"),
+            "hue": (-40, 40, "Hue"), "gamma": (72, 500, "Gamma"),
+            "backlight_compensation": (0, 2, "Backlight compensation"), "power_line_frequency": (0, 2, "Power line frequency"),
+        }
+        self._v4l2_timer = QTimer(self)
+        self._v4l2_timer.setSingleShot(True)
+        self._v4l2_timer.timeout.connect(self._apply_v4l2)
+        for key, (low, high, label) in specs.items():
+            spin = QSpinBox()
+            spin.setRange(low, high)
+            spin.valueChanged.connect(lambda _v: self._v4l2_timer.start(80))
+            self.v4l2_controls[key] = spin
+            form.addRow(label, spin)
+        profile = QPushButton("Apply 30 FPS Profile")
+        profile.clicked.connect(lambda: self.controller.v4l2_controller.apply_30fps_profile())
+        form.addRow(profile)
+        self.tabs.addTab(tab, "Camera (V4L2)")
+
+    def _build_audio_tab(self) -> None:
+        tab = QWidget()
+        form = QFormLayout(tab)
+        self.ee_enabled = QCheckBox("Switch EasyEffects presets")
+        form.addRow(self.ee_enabled)
+        self.ee_output = QComboBox()
+        self.ee_input = QComboBox()
+        refresh = QPushButton("Refresh audio choices")
+        refresh.clicked.connect(self._refresh_audio_choices)
+        form.addRow("Output preset", self.ee_output)
+        form.addRow("Input preset", self.ee_input)
+        form.addRow(refresh)
+        self.devices_enabled = QCheckBox("Switch default audio devices")
+        form.addRow(self.devices_enabled)
+        self.audio_sink = QComboBox()
+        self.audio_source = QComboBox()
+        form.addRow("Output device", self.audio_sink)
+        form.addRow("Input device", self.audio_source)
+        self.tabs.addTab(tab, "Audio & Device Hooks")
+        self._refresh_audio_choices()
+
+    def _refresh_audio_choices(self) -> None:
+        output, input_ = list_easyeffects_presets()
+        sinks, sources = list_pipewire_devices()
+        self._fill_combo(self.ee_output, output)
+        self._fill_combo(self.ee_input, input_)
+        self._fill_combo(self.audio_sink, [f"{n.node_id}: {n.name}" for n in sinks])
+        self._fill_combo(self.audio_source, [f"{n.node_id}: {n.name}" for n in sources])
+
+    @staticmethod
+    def _fill_combo(combo: QComboBox, values: list[str], current: str = "") -> None:
+        blocker = QSignalBlocker(combo)
+        combo.clear()
+        combo.addItems(values)
+        if current and combo.findText(current) < 0:
+            combo.addItem(current)
+        if current:
+            combo.setCurrentText(current)
+        del blocker
+
+    def _reload_presets(self, selected: str = "") -> None:
+        values = [preset.name for preset in self.store.list_presets()]
+        self._fill_combo(self.preset_combo, values, selected)
+
+    def _sync_ui(self) -> None:
+        preset = self.preset
+        for widget, value in ((self.crop_enabled, preset.crop.enabled), (self.eye_enabled, preset.effects.eye_contact_enabled),
+                              (self.lookaway, preset.effects.eye_contact_lookaway), (self.mic_gate, preset.effects.eye_contact_mic_gate),
+                              (self.blur_enabled, preset.effects.blur_enabled), (self.fault_enabled, preset.effects.fault_sim_enabled),
+                              (self.ee_enabled, preset.audio_hooks.switch_easyeffects), (self.devices_enabled, preset.audio_hooks.switch_default_devices)):
+            blocker = QSignalBlocker(widget); widget.setChecked(value); del blocker
+        for widget, value in (
+            (self.eye_alpha, round(preset.effects.eye_contact_alpha * 100)),
+            (self.blur_strength, round(preset.effects.blur_strength * 100)),
+            (self.fault_intensity, round(preset.effects.fault_sim_intensity * 100)),
+            (self.mic_threshold, round(preset.effects.eye_contact_mic_threshold_db)),
+            (self.mic_hold, preset.effects.eye_contact_mic_hold_ms),
+            (self.mic_ramp, preset.effects.eye_contact_mic_ramp_ms),
+        ):
+            blocker = QSignalBlocker(widget)
+            widget.setValue(value)
+            del blocker
+        self._fill_combo(self.fault_mode, ["freeze_glitch", "heavy_pixelation", "artifact_storm"], preset.effects.fault_sim_mode)
+        blocker = QSignalBlocker(self.watchdog)
+        self.watchdog.setChecked(preset.usb_auto_reconnect or self.config.usb_watchdog_enabled)
+        del blocker
+        self.crop_text.setText(f"x={preset.crop.x}, y={preset.crop.y}, {preset.crop.width}×{preset.crop.height}")
+        self._preview.set_crop(preset.crop, self._editing_crop)
+        self._refresh_audio_choices()
+        self._fill_combo(self.ee_output, [self.ee_output.itemText(i) for i in range(self.ee_output.count())], preset.audio_hooks.easyeffects_output_preset)
+        self._fill_combo(self.ee_input, [self.ee_input.itemText(i) for i in range(self.ee_input.count())], preset.audio_hooks.easyeffects_input_preset)
+        self._fill_combo(self.audio_sink, [self.audio_sink.itemText(i) for i in range(self.audio_sink.count())], preset.audio_hooks.default_audio_sink)
+        self._fill_combo(self.audio_source, [self.audio_source.itemText(i) for i in range(self.audio_source.count())], preset.audio_hooks.default_audio_source)
+        for key, widget in self.v4l2_controls.items():
+            blocker = QSignalBlocker(widget); widget.setValue(getattr(preset.v4l2, key)); del blocker
+
+    def _load_preset(self, name: str) -> None:
+        if not name:
+            return
+        try:
+            self.preset = self.store.load(name)
+            self.controller.apply_preset(self.preset)
+            self._sync_ui()
+        except (OSError, ValueError, TypeError) as exc:
+            log.warning("Could not load preset %s: %s", name, exc)
+
+    def _update_effect(self, **changes) -> None:
+        from dataclasses import replace
+        self.preset.effects = replace(self.preset.effects, **changes).sanitized()
+        self.controller.update_effects(self.preset.effects)
+        if "eye_contact_mic_gate" in changes:
+            self.controller.apply_preset(self.preset, run_audio_hooks=False)
+
+    def _crop_toggle(self, enabled: bool) -> None:
+        self.preset.crop.enabled = enabled
+        self.controller.update_crop(self.preset.crop)
+        self._sync_ui()
+
+    def _on_crop_changed(self, crop: CropRect) -> None:
+        self.preset.crop = crop
+        self.controller.update_crop(crop)
+        self._sync_ui()
+
+    def _set_crop_editing(self, enabled: bool) -> None:
+        self._editing_crop = enabled
+        self._preview.set_crop(self.preset.crop, enabled)
+
+    def _reset_crop(self) -> None:
+        self.preset.crop = CropRect(enabled=False, width=self.config.width, height=self.config.height)
+        self.controller.update_crop(self.preset.crop)
+        self._sync_ui()
+
+    def _apply_v4l2(self) -> None:
+        self.preset.v4l2 = V4L2Settings(**{key: widget.value() for key, widget in self.v4l2_controls.items()}).sanitized()
+        self.controller.update_v4l2(self.preset.v4l2)
+
+    def _set_watchdog(self, enabled: bool) -> None:
+        self.preset.usb_auto_reconnect = enabled
+        self.controller.set_usb_watchdog(enabled)
+
+    def _change_source(self, _index: int) -> None:
+        self.controller.set_source(self.source_combo.currentData(), self.config.paths.samples_dir / "sample.mp4")
+
+    def _record_sample(self) -> None:
+        def work() -> None:
+            try:
+                path = self.controller.record_sample(10.0)
+                log.info("Recorded sample video: %s", path)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Sample recording failed: %s", exc)
+        threading.Thread(target=work, name="ff-sample-recorder", daemon=True).start()
+
+    def _toggle_active(self, active: bool) -> None:
+        try:
+            if active:
+                self.controller.activate(source_mode=self.source_combo.currentData())
+            else:
+                self.controller.deactivate(stop_preview=False)
+            self._refresh_status()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Frame Forge", str(exc))
+
+    def _collect_audio_hooks(self):
+        from frame_forge.presets import AudioHookSettings
+        return AudioHookSettings(
+            switch_easyeffects=self.ee_enabled.isChecked(),
+            easyeffects_output_preset=self.ee_output.currentText(), easyeffects_input_preset=self.ee_input.currentText(),
+            switch_default_devices=self.devices_enabled.isChecked(),
+            default_audio_sink=self.audio_sink.currentText(), default_audio_source=self.audio_source.currentText(),
+        )
+
+    def _save_preset(self) -> None:
+        self.preset.audio_hooks = self._collect_audio_hooks()
+        self.preset.usb_auto_reconnect = self.watchdog.isChecked()
+        self.preset.v4l2 = V4L2Settings(**{key: widget.value() for key, widget in self.v4l2_controls.items()}).sanitized()
+        self.store.save(self.preset)
+        self.controller.apply_preset(self.preset, run_audio_hooks=False)
+        self._reload_presets(self.preset.name)
+
+    def _save_as(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, "Save Preset As", "Preset name", text=self.preset.name)
+        if ok and name.strip():
+            self.preset.name = name.strip()
+            self._save_preset()
+
+    def _delete_preset(self) -> None:
+        path = self.store.path_for(self.preset.name)
+        if path.is_file():
+            path.unlink()
+        remaining = self.store.list_presets()
+        self.preset = remaining[0] if remaining else Preset()
+        if not remaining:
+            self.store.save(self.preset)
+        self._reload_presets(self.preset.name)
+        self.controller.apply_preset(self.preset)
+        self._sync_ui()
+
+    def _refresh_status(self) -> None:
+        metrics = self.controller.get_metrics()
+        caps = self.controller.capabilities
+        self.status.setText(
+            f"{metrics.capture_fps:.1f} FPS · GPU {metrics.process_ms:.1f} ms · Eye SDK {'ready' if caps.eye_contact_available else 'off'} · "
+            f"Blur GPU {'ready' if caps.blur_available else 'off'} · VCam {'ACTIVE' if metrics.active else 'inactive'}"
+        )
+        self.activate_button.setText("Deactivate" if metrics.active else "Activate")
+        self.mic_level.setText(f"{metrics.mic_level_db:.1f} dB · {'SPEAKING' if metrics.mic_speaking else 'quiet'}")
+
+    def closeEvent(self, event) -> None:
+        self._timer.stop()
+        self._v4l2_timer.stop()
+        self.controller.shutdown()
+        event.accept()
+
+
+def run_gui(config: RuntimeConfig, preset_store: PresetStore, initial_preset: Preset,
+            auto_activate: bool = False) -> int:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(config, preset_store, initial_preset, auto_activate=auto_activate)
+    window.show()
+    return app.exec()

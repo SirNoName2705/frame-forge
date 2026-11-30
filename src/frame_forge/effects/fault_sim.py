@@ -22,6 +22,7 @@ class FaultSimEffect:
         enabled: bool = False,
         intensity: float = 0.85,
         fps_cap: float = 4.0,
+        mode: str = "artifact_storm",
     ) -> np.ndarray:
         """Apply realistic degraded webcam artifacts; returns pristine frame immediately when disabled."""
         if not enabled or intensity <= 0.01:
@@ -39,6 +40,28 @@ class FaultSimEffect:
 
         h, w = bgr_frame.shape[:2]
         level = max(0.05, min(1.0, float(intensity)))
+
+        if mode == "freeze_glitch":
+            if self._held_frame is not None and self._held_frame.shape == bgr_frame.shape and (now - self._last_update_ts) < min_interval:
+                return self._held_frame
+            h, w = bgr_frame.shape[:2]
+            frozen = cv2.resize(cv2.resize(bgr_frame, (max(16, w // 12), max(16, h // 12)), interpolation=cv2.INTER_AREA),
+                                (w, h), interpolation=cv2.INTER_NEAREST)
+            if self._rng.random() < 0.35:
+                y = int(self._rng.integers(0, max(1, h - 12)))
+                frozen[y : y + 12] = np.roll(frozen[y : y + 12], int(self._rng.integers(-w // 8, w // 8)), axis=1)
+            self._held_frame = frozen
+            self._last_update_ts = now
+            return frozen
+
+        if mode == "heavy_pixelation":
+            h, w = bgr_frame.shape[:2]
+            divisor = max(3, round(4 + level * 18))
+            tiny = cv2.resize(bgr_frame, (max(16, w // divisor), max(16, h // divisor)), interpolation=cv2.INTER_AREA)
+            pixelated = cv2.resize(tiny, (w, h), interpolation=cv2.INTER_NEAREST)
+            self._held_frame = pixelated
+            self._last_update_ts = now
+            return pixelated
 
         # 1. Heavy optical defocus + low-bitrate sub-QCIF blockiness
         scale_div = max(4, round(4 + level * 18))

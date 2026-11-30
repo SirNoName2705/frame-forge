@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.5.5",
     "opencv-python-headless>=5.1.0.95",
+    "pyside6>=6.8",
     "pyyaml>=6.0.4",
     "tensorrt-cu12-bindings==10.9.0.34",
 ]

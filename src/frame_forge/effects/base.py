@@ -58,6 +58,10 @@ class EffectChain:
     def process(self, frame: np.ndarray) -> np.ndarray:
         """Run enabled effects in order on a BGR uint8 frame."""
         cfg = self._settings
+        return self.process_with_settings(frame, cfg)
+
+    def process_with_settings(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
+        """Process one frame using an immutable per-frame settings snapshot."""
 
         # When Fault Sim ('Kaputt') is active, skip GPU AI models to save power and maximize alibi look
         if cfg.fault_sim_enabled and cfg.fault_sim_intensity > 0.01:
@@ -66,6 +70,7 @@ class EffectChain:
                 enabled=True,
                 intensity=cfg.fault_sim_intensity,
                 fps_cap=cfg.fault_sim_fps_cap,
+                mode=cfg.fault_sim_mode,
             )
         # Clear any held fault frame immediately when fault_sim is off
         self.fault_sim.apply(frame, enabled=False)

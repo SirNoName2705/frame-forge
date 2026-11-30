@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
@@ -13,6 +13,7 @@ import numpy as np
 
 from frame_forge.config import RuntimeConfig
 from frame_forge.devices.audio_hooks import apply_audio_hooks
+from frame_forge.devices.mic_monitor import MicMonitor, SpeakingGate
 from frame_forge.devices.v4l2 import V4L2Controller, VirtualCameraSink
 from frame_forge.effects.base import EffectCapabilities, EffectChain
 from frame_forge.logger import get_logger
@@ -51,6 +52,8 @@ class PipelineMetrics:
     process_ms: float
     eye_contact_available: bool
     blur_available: bool
+    mic_level_db: float
+    mic_speaking: bool
 
 
 class LastGoodFrameBuffer:
@@ -105,6 +108,12 @@ class PipelineController:
         self._crop: CropRect = self._preset.crop
         self._v4l2_settings: V4L2Settings = self._preset.v4l2
         self._usb_watchdog_enabled: bool = config.usb_watchdog_enabled
+        self._mic_monitor = MicMonitor(self._set_mic_level)
+        self._mic_gate = SpeakingGate()
+        self._mic_lock = threading.Lock()
+        self._mic_level_db = -100.0
+        self._mic_speaking = False
+        self._effective_eye_alpha = self._preset.effects.eye_contact_alpha
 
         self.frame_buffer = LastGoodFrameBuffer(width=config.width, height=config.height)
         self.effect_chain = EffectChain(
@@ -219,6 +228,7 @@ class PipelineController:
     def shutdown(self) -> None:
         """Full clean shutdown of virtual camera, capture source, and GPU effect contexts."""
         self.deactivate(stop_preview=True)
+        self._mic_monitor.stop()
         self.effect_chain.close()
         log.info("PipelineController shut down cleanly")
 
@@ -260,6 +270,11 @@ class PipelineController:
         """Apply a complete Preset (Pre-Crop + Effects + V4L2 + optional Audio hooks) in 0 ms."""
         clean = preset.sanitized()
         self._preset = clean
+        self.set_usb_watchdog(clean.usb_auto_reconnect or self.config.usb_watchdog_enabled)
+        if clean.effects.eye_contact_enabled and clean.effects.eye_contact_mic_gate:
+            self._mic_monitor.start()
+        else:
+            self._mic_monitor.stop()
         self.update_crop(clean.crop)
         self.update_effects(clean.effects)
         if self._source_mode == "camera":
@@ -303,6 +318,9 @@ class PipelineController:
 
     def get_metrics(self) -> PipelineMetrics:
         caps = self.effect_chain.capabilities
+        with self._mic_lock:
+            mic_level_db = self._mic_level_db
+            mic_speaking = self._mic_speaking
         return PipelineMetrics(
             active=self.is_active,
             source_mode=self._source_mode,
@@ -312,7 +330,22 @@ class PipelineController:
             process_ms=self._last_process_ms,
             eye_contact_available=caps.eye_contact_available,
             blur_available=caps.blur_available,
+            mic_level_db=mic_level_db,
+            mic_speaking=mic_speaking,
         )
+
+    def _set_mic_level(self, level_db: float) -> None:
+        settings = self.effect_chain.get_settings()
+        with self._mic_lock:
+            self._mic_level_db = level_db
+            self._effective_eye_alpha, self._mic_speaking = self._mic_gate.update(
+                level_db,
+                time.monotonic(),
+                settings.eye_contact_mic_threshold_db,
+                settings.eye_contact_mic_hold_ms,
+                settings.eye_contact_mic_ramp_ms,
+                settings.eye_contact_alpha,
+            )
 
     def _build_source(self) -> FrameSource:
         if self._source_mode == "sample_loop":
@@ -365,7 +398,18 @@ class PipelineController:
 
                 t0 = time.perf_counter()
                 cropped = apply_pre_crop(raw_frame, self._crop)
-                processed = self.effect_chain.process(cropped)
+                effects = self.effect_chain.get_settings()
+                if effects.eye_contact_mic_gate:
+                    with self._mic_lock:
+                        alpha = self._mic_gate.value(
+                            time.monotonic(), effects.eye_contact_mic_hold_ms,
+                            effects.eye_contact_mic_ramp_ms, effects.eye_contact_alpha,
+                        )
+                        self._effective_eye_alpha = alpha
+                    effects = replace(effects, eye_contact_alpha=alpha)
+                    processed = self.effect_chain.process_with_settings(cropped, effects)
+                else:
+                    processed = self.effect_chain.process(cropped)
                 self._last_process_ms = (time.perf_counter() - t0) * 1000.0
 
                 self.frame_buffer.update(raw_frame=raw_frame, processed_frame=processed)
