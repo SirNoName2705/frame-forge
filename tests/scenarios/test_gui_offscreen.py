@@ -240,6 +240,26 @@ def test_preview_raw_vs_processed_switch_coalescing_and_crop_restore(
         window.fault_enabled.setChecked(True)
         wait_preview(lambda f: f.shape == (120, 200, 3) and not np.array_equal(f, clean_crop))
 
+        # Switching preview mode during a running raw recording leaves recorded raw frames & active effects untouched
+        import threading
+
+        rec_out: list[Path] = []
+        rec_thread = threading.Thread(
+            target=lambda: rec_out.append(controller.record_sample(duration_seconds=0.2, filename="live_rec.mp4")),
+            daemon=True,
+        )
+        rec_thread.start()
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("raw"))
+        app.processEvents()
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("processed"))
+        app.processEvents()
+        rec_thread.join(timeout=3.0)
+        assert len(rec_out) == 1 and rec_out[0].is_file()
+        rec_cap = cv2.VideoCapture(str(rec_out[0]))
+        ok_rec, rec_frame = rec_cap.read()
+        rec_cap.release()
+        assert ok_rec and rec_frame.shape == (180, 320, 3) and int(rec_frame[5, 5, 2]) > 150
+
         # 3. Crop Edit forces Raw Source and restores prior mode ("processed", then "raw") upon exit
         window.edit_crop_button.setChecked(True)
         app.processEvents()
