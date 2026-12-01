@@ -1,13 +1,163 @@
-# frame-forge
+# Frame Forge
 
-Local Linux desktop webcam controller and real-time GPU video effects pipeline ("EasyEffects for Video").
+**Local Linux desktop webcam studio with real-time RTX video effects — "EasyEffects, but for video".**
 
-## Planned Capabilities
-- **Native Qt6 Desktop UI:** Activate/deactivate virtual camera output, live preview, and interactive pre-crop region selection.
-- **Dry-Run Sample Loop:** Feed a local reference clip through the exact same pipeline to tune crop, lighting, and effects without sitting in front of the camera.
-- **Hardware V4L2 Controls:** Persistent per-preset exposure, white balance, focus, and color settings bound via stable `/dev/v4l/by-id/` device paths.
-- **Low-Latency RTX Effects:** Real-time background blur and gaze redirection (via local user-supplied NVIDIA AR / VideoFX SDK libraries loaded dynamically at runtime) with zero-reconnect preset switching.
-- **Preset Profiles:** Switch camera controls, crop, video effects, and optional PipeWire / EasyEffects audio presets in one click.
+Frame Forge sits between your physical webcam and every video-call app. You set up the image once (crop, camera controls, effects) in a native Qt window, click **Activate**, and pick *Frame Forge Camera* in Zoom, Teams, Discord or the browser. Switching presets or toggling effects happens per frame, so the virtual camera never disconnects.
 
-## License & Third-Party SDK Note
-This repository contains only original application and pipeline source code. Proprietary NVIDIA SDK libraries, models, and weights are **not** included or distributed in this repository and must be installed locally by the user under their respective terms.
+![Frame Forge main window (offscreen render with a synthetic test card)](docs/images/frame-forge-gui.png)
+
+<sub>Screenshot rendered offscreen from a synthetic test card with `scripts/render_readme_screenshot.py`. No camera or personal footage is used.</sub>
+
+## Features
+
+- **Native Qt6 desktop GUI (PySide6):** No web UI, no localhost server, and OBS isn't needed. One **Activate / Deactivate** switch publishes the processed stream to a `v4l2loopback` device (`/dev/video10`).
+- **Live preview with Effect/Raw toggle:** Compare the processed image against the raw source at any time without touching the virtual camera.
+- **Stage-1 pre-crop:** Drag the crop on the raw frame (move, resize, arrow-key nudge). It is applied *before* any AI effect, so the edges of the room never reach the effects and the GPU does less work.
+- **V4L2 hardware controls:** Exposure, focus, white balance, gain, gamma and more are saved per preset. The camera is bound through a stable `/dev/v4l/by-id/...` path. Saving a preset writes only the controls you actually changed.
+- **Real-time GPU effects on the RTX card. Everything runs in one process: no Docker at runtime, no MP4 round-trip:**
+  - **Eye Contact:** gaze redirection through NVIDIA's native Linux AR SDK (`libnvARPose`, ctypes), with optional *natural look-away*. An optional **Mic Gate** turns it on only while you speak (read-only PipeWire level monitor, hold time and alpha ramp).
+  - **Background Blur:** MODNet portrait matting (Apache-2.0) as a TensorRT 10.9 FP16 engine, plus a bokeh composite.
+  - **Fault simulation ("Kaputt"):** a believable broken-webcam look in three modes (`artifact_storm`, `heavy_pixelation`, `freeze_glitch`). The camera hardware is never touched.
+- **Sample loop / dry run:** Record a 10-second reference clip from inside the app, then loop one clip, a selection or a whole playlist through the exact same pipeline. This lets you tune crop and effects without sitting in front of the camera.
+- **Presets (YAML):** One click switches camera controls, crop and effects. Optionally it also switches **EasyEffects** presets and the default PipeWire speaker and microphone.
+- **USB watchdog:** If the camera disappears, its file descriptor is released immediately and the same USB device is reattached when it comes back. Meanwhile the virtual camera keeps serving the last good frame, so calls never see a dead device.
+- **Per-run session logs:** One log file per launch, the last five are kept, and `logs/latest.log` points to the current run. Log files you rename by hand are never deleted.
+
+### Measured latency (RTX 4090, 1920×1080, single process)
+
+| Stage | p50 | p95 |
+| --- | ---: | ---: |
+| Eye Contact (active gaze warp, CUDA graph) | 2.67 ms | 2.76 ms |
+| Background Blur (TensorRT matte 1.14 ms + bokeh) | 6.53 ms | 6.94 ms |
+| Eye Contact + Background Blur combined | 10.07 ms | 10.58 ms |
+
+The prototype this replaces used a containerised NIM, an MP4 stream and OBS. It ran at **233–367 ms** per frame and froze for **7–8 s** whenever a setting changed. Frame Forge switches in 0 ms (atomic per-frame settings snapshots).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        CAM["USB webcam<br/>/dev/v4l/by-id/..."]
+        SMP["Sample loop<br/>local/samples/*.mp4"]
+    end
+    CAM --> CAP
+    SMP --> CAP
+    CAP["Capture thread<br/>(USB watchdog)"] --> CROP["Stage 1<br/>pre-crop"]
+    CROP --> FX["Effect chain<br/>Kaputt | Eye Contact -> Blur"]
+    MIC["Mic monitor<br/>(PipeWire, read-only)"] -. "speaking gate" .-> FX
+    FX --> PREV["Qt preview<br/>(Effect / Raw)"]
+    FX --> BUF["Last-good-frame<br/>buffer"]
+    BUF --> VW["VCam writer thread<br/>BGR -> YUYV"]
+    VW --> LOOP["/dev/video10<br/>Frame Forge Camera"]
+    LOOP --> APPS["Zoom / Teams /<br/>Discord / Browser"]
+    UI["Qt6 GUI + YAML presets"] -- "atomic settings" --> FX
+    UI -- "V4L2 controls" --> CAM
+    UI -. "optional" .-> AUD["EasyEffects /<br/>wpctl defaults"]
+```
+
+| Module | Responsibility |
+| --- | --- |
+| [`ui/`](src/frame_forge/ui) | Main window, preview widget with interactive crop editor |
+| [`pipeline/controller.py`](src/frame_forge/pipeline/controller.py) | Owns the pipeline: capture and VCam threads, hot-swapping of source, crop, preset and effects, metrics |
+| [`pipeline/sources.py`](src/frame_forge/pipeline/sources.py) | Camera source with USB watchdog, sample loop/playlist, raw-frame sample recorder |
+| [`effects/`](src/frame_forge/effects) | `EffectChain`, Eye Contact (AR SDK via ctypes), Background Blur (TensorRT), fault simulation |
+| [`devices/`](src/frame_forge/devices) | V4L2 controls and loopback sink, PipeWire mic monitor, EasyEffects/`wpctl` hooks |
+| [`runtime_env.py`](src/frame_forge/runtime_env.py) | One-time NVIDIA runtime bootstrap (`LD_LIBRARY_PATH`, preload shim, re-exec before `cv2` is imported) |
+| [`presets.py`](src/frame_forge/presets.py) / [`config.py`](src/frame_forge/config.py) | Preset schema with sanitising, portable-first path resolution |
+
+### Notable engineering details
+
+- **No vendor wrapper code:** The AR SDK C ABI (`NvCVImage`, `NvAR_*`) is bound directly with `ctypes`.
+- **Kubuntu 26.04 support:** The AR SDK libraries refuse to load on Ubuntu releases newer than 24.04. A 45-line `LD_PRELOAD` shim ([`scripts/osrelease_shim.c`](scripts/osrelease_shim.c)) answers only the library's `/etc/os-release` lookup, so no root access or system changes are needed.
+- **No symbol conflicts:** `onnxruntime-gpu` crashed (SIGSEGV) next to the AR SDK. The blur effect therefore uses the 1.1 MiB `tensorrt-cu12-bindings` wheel, which binds to the *same* `libnvinfer` the AR SDK already loads.
+- **Dual-GPU aware:** Compute runs on GPU 0 (`FRAME_FORGE_GPU_ID`), so the display GPU running KDE Plasma/Wayland stays free.
+
+## Requirements
+
+Built for (and tested on) one specific setup. This is a personal tool, not a multi-platform product:
+
+- Linux with PipeWire (developed on **Kubuntu 26.04, KDE Plasma 6 Wayland**)
+- **NVIDIA RTX GPU** (developed on an RTX 4090 / Ada `sm89`) with a recent proprietary driver
+- Python ≥ 3.12 and [`uv`](https://docs.astral.sh/uv/)
+- `v4l2loopback-dkms`
+- For the one-time NVIDIA setup: Docker with the NVIDIA Container Toolkit, `gcc`, `curl`, and a personal [NGC API key](https://org.ngc.nvidia.com/setup/api-keys)
+- Optional: EasyEffects, `wpctl`, `pw-cat`/`parec` (audio hooks and Mic Gate), `ffplay` (VCam viewer in the test helper)
+
+Frame Forge still runs without the NVIDIA runtime. Preview, crop, V4L2 controls, presets, sample loop and fault simulation all work, and the GPU effects show as unavailable.
+
+## Setup
+
+```bash
+# 1. Python environment
+uv sync
+
+# 2. Virtual camera /dev/video10 ("Frame Forge Camera"), persistent and user-accessible (asks for sudo once)
+./scripts/setup_v4l2loopback.sh
+
+# 3. Optional: local NVIDIA runtime for Eye Contact + Background Blur
+cp .env.example .env          # then put your NGC_API_KEY into .env
+./scripts/setup_nvidia_local.sh
+```
+
+`setup_nvidia_local.sh` is idempotent and writes everything to the git-ignored `./local/nvidia/` folder:
+
+1. Compiles the `os-release` preload shim.
+2. Copies the native Linux AR SDK libraries and their CUDA 12.8 / cuDNN / TensorRT 10.9 runtime out of the `maxine-eye-contact` NIM image.
+3. Downloads the gaze-redirection TensorRT models that match your GPU.
+4. Downloads the Apache-2.0 MODNet ONNX model.
+5. Builds a TensorRT FP16 engine on the configured GPU.
+
+## Usage
+
+```bash
+uv run frame-forge                       # desktop GUI (click "Activate" to publish /dev/video10)
+uv run frame-forge --preset "Fancy Eyes" --source sample_loop
+uv run frame-forge --headless --activate --preset "Fancy Eyes"
+uv run frame-forge --record-sample 10    # record a reference clip into local/samples/ and exit
+uv run frame-forge --list-presets
+uv run frame-forge --help                # all options
+```
+
+Then select **Frame Forge Camera** as the camera in your video-call app.
+
+A guided functional test (sample → Kaputt → crop → Eye Contact → virtual camera, each step tied to its own session log) is available via `./scripts/live_test.sh` (`--print-guide` prints the checklist only).
+
+### Configuration
+
+When Frame Forge runs from a checkout, all runtime data stays inside the project folder:
+
+```text
+local/
+├── presets/   # YAML presets (Normal Meeting, Fancy Eyes, Kaputt, ...)
+├── samples/   # reference clips for the sample loop
+└── nvidia/    # user-supplied SDK libraries, models, TensorRT engines
+logs/          # per-run session logs
+```
+
+An installed (non-checkout) copy falls back to the XDG directories (`~/.config/frame-forge`, `~/.local/share/frame-forge`, `~/.local/state/frame-forge`). Environment overrides (also read from `.env`):
+
+| Variable | Default |
+| --- | --- |
+| `FRAME_FORGE_LOCAL_DIR` | `./local` (checkout) or XDG |
+| `FRAME_FORGE_LOGS_DIR` | `./logs` or XDG state |
+| `FRAME_FORGE_CAMERA_DEVICE` | developer's webcam `/dev/v4l/by-id/...` path; **set this to your camera** |
+| `FRAME_FORGE_VCAM_DEVICE` | `/dev/video10` |
+| `FRAME_FORGE_GPU_ID` | `0` |
+| `FRAME_FORGE_WIDTH` / `_HEIGHT` / `_FPS` | `1920` / `1080` / `30` |
+| `FRAME_FORGE_USB_WATCHDOG` | `0` |
+
+## Development
+
+```bash
+uv run ruff check .
+QT_QPA_PLATFORM=offscreen uv run pytest -v
+```
+
+The test suite runs headless: it covers scenario tests for the pipeline, the GUI (offscreen Qt), the sample library and the session logs, plus unit tests for config and presets. The end-to-end host test is skipped automatically when no local reference clip (`local/samples/sample.mp4`) or no `/dev/video10` is present.
+
+## License & third-party components
+
+This repository contains only original application code. **No proprietary NVIDIA files** (SDK libraries, TensorRT engines, models, archives) are included or redistributed. You download them yourself into the git-ignored `./local/nvidia/` folder, and they are subject to NVIDIA's own license terms. The MODNet portrait-matting model is licensed Apache-2.0 and is also downloaded locally.
+
+No open-source license has been chosen for this repository yet. Until a `LICENSE` file is added, all rights are reserved.
