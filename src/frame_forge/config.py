@@ -67,6 +67,7 @@ class AppPaths:
     presets_dir: Path
     nvidia_dir: Path
     arsdk_dir: Path
+    vfxsdk_dir: Path
     models_dir: Path
     samples_dir: Path
     logs_dir: Path
@@ -143,6 +144,7 @@ def resolve_paths(local_dir_override: str | Path | None = None) -> AppPaths:
         presets_dir=presets_dir,
         nvidia_dir=nvidia_dir,
         arsdk_dir=nvidia_dir / "arsdk",
+        vfxsdk_dir=nvidia_dir / "vfxsdk",
         models_dir=nvidia_dir / "models",
         samples_dir=samples_dir,
         logs_dir=logs_dir,

@@ -16,6 +16,7 @@ class PreviewWidget(QWidget):
     """Aspect-preserving preview widget with live draw, move, edge/corner resize, and arrow nudge."""
 
     crop_changed = Signal(object)
+    split_ratio_changed = Signal(float)
 
     def __init__(self) -> None:
         super().__init__()
@@ -31,6 +32,25 @@ class PreviewWidget(QWidget):
         self._drag_origin_widget: tuple[float, float] | None = None
         self._drag_origin_source: tuple[int, int] | None = None
         self._drag_base_bounds: tuple[int, int, int, int] | None = None
+        self._split_enabled = False
+        self._split_ratio = 0.5
+        self._dragging_split = False
+        self._badge_text: str = ""
+
+    @property
+    def split_ratio(self) -> float:
+        return self._split_ratio
+
+    def set_split_mode(self, enabled: bool, badge_text: str = "") -> None:
+        if self._split_enabled == enabled and self._badge_text == badge_text:
+            return
+        self._split_enabled = enabled
+        self._badge_text = badge_text
+        if not enabled:
+            self._dragging_split = False
+            if not self._editing:
+                self.unsetCursor()
+        self.update()
 
     @property
     def current_frame(self) -> np.ndarray | None:
@@ -224,6 +244,26 @@ class PreviewWidget(QWidget):
         rect = self._image_rect()
         painter.drawPixmap(rect, self._pixmap)
 
+        if self._split_enabled and not self._editing and rect.width() > 40:
+            split_wx = rect.x() + round(rect.width() * self._split_ratio)
+            painter.setPen(QPen(QColor(255, 255, 255, 230), 2))
+            painter.drawLine(split_wx, rect.y(), split_wx, rect.y() + rect.height())
+            pill_bg = QColor(16, 18, 22, 185)
+            painter.fillRect(QRect(rect.x() + 10, rect.y() + 10, 74, 24), pill_bg)
+            painter.fillRect(QRect(rect.x() + rect.width() - 84, rect.y() + 10, 74, 24), pill_bg)
+            painter.setPen(QColor(235, 238, 245))
+            painter.drawText(QRect(rect.x() + 10, rect.y() + 10, 74, 24), Qt.AlignmentFlag.AlignCenter, "BEFORE")
+            painter.drawText(
+                QRect(rect.x() + rect.width() - 84, rect.y() + 10, 74, 24), Qt.AlignmentFlag.AlignCenter, "AFTER"
+            )
+        elif self._badge_text and not self._editing:
+            pill_bg = QColor(16, 18, 22, 195)
+            painter.fillRect(QRect(rect.x() + 10, rect.y() + 10, 140, 26), pill_bg)
+            painter.setPen(QColor(255, 215, 110))
+            painter.drawText(
+                QRect(rect.x() + 10, rect.y() + 10, 140, 26), Qt.AlignmentFlag.AlignCenter, self._badge_text
+            )
+
         shown = self.active_crop
         if self._editing and shown.enabled:
             overlay = self._crop_to_widget_rect(shown)
@@ -263,6 +303,15 @@ class PreviewWidget(QWidget):
             ):
                 painter.fillRect(QRect(hx - 3, hy - 3, 6, 6), accent)
 
+    def _update_split_from_x(self, wx: float) -> None:
+        rect = self._image_rect()
+        if rect.width() <= 1:
+            return
+        ratio = (wx - rect.x()) / float(rect.width())
+        self._split_ratio = max(0.08, min(0.92, ratio))
+        self.split_ratio_changed.emit(self._split_ratio)
+        self.update()
+
     def mousePressEvent(self, event) -> None:
         if self._editing and event.button() == Qt.MouseButton.LeftButton and self._pixmap is not None:
             self.setFocus()
@@ -277,9 +326,22 @@ class PreviewWidget(QWidget):
             self._draft_crop = None
             event.accept()
             return
+        if self._split_enabled and not self._editing and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging_split = True
+            self._update_split_from_x(float(event.position().x()))
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        if self._split_enabled and not self._editing:
+            if self._dragging_split:
+                self._update_split_from_x(float(event.position().x()))
+                event.accept()
+                return
+            self.setCursor(Qt.CursorShape.SplitHCursor)
+            super().mouseMoveEvent(event)
+            return
         if not self._editing or self._pixmap is None:
             super().mouseMoveEvent(event)
             return
@@ -293,6 +355,10 @@ class PreviewWidget(QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._dragging_split and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging_split = False
+            event.accept()
+            return
         if (
             not self._editing
             or self._drag_mode is None
