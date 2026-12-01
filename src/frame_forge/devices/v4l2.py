@@ -74,19 +74,40 @@ class CameraDeviceInfo:
     name: str
 
 
-def list_capture_cameras() -> list[CameraDeviceInfo]:
+def _is_loopback_or_virtual(label: str, entry_name: str = "") -> bool:
+    haystack = f"{label} {entry_name}".lower()
+    return any(tok in haystack for tok in ("frame forge", "frame_forge", "loopback", "dummy"))
+
+
+def list_capture_cameras(exclude_devices: tuple[str, ...] = ()) -> list[CameraDeviceInfo]:
     """Discover physical USB/V4L2 capture cameras, preferring /dev/v4l/by-id/*-video-index0."""
     devices: list[CameraDeviceInfo] = []
     seen_real: set[str] = set()
+    excluded_real: set[str] = set()
+    for ex in exclude_devices:
+        if not ex:
+            continue
+        excluded_real.add(ex)
+        try:
+            excluded_real.add(str(Path(ex).resolve()))
+        except OSError:
+            pass
 
     by_id_dir = Path("/dev/v4l/by-id")
     if by_id_dir.is_dir():
         for entry in sorted(by_id_dir.iterdir()):
             if not entry.name.endswith("-video-index0"):
                 continue
-            real_path = str(entry.resolve())
+            try:
+                real_path = str(entry.resolve())
+            except OSError:
+                continue
+            if str(entry) in excluded_real or real_path in excluded_real:
+                continue
             sys_name_file = Path("/sys/class/video4linux") / Path(real_path).name / "name"
             label = sys_name_file.read_text(encoding="utf-8").strip() if sys_name_file.is_file() else entry.name
+            if _is_loopback_or_virtual(label, entry.name):
+                continue
             seen_real.add(real_path)
             devices.append(CameraDeviceInfo(path=str(entry), real_device=real_path, name=label))
 
@@ -94,12 +115,11 @@ def list_capture_cameras() -> list[CameraDeviceInfo]:
     if sys_v4l.is_dir():
         for node in sorted(sys_v4l.iterdir()):
             dev_path = f"/dev/{node.name}"
-            if dev_path in seen_real:
+            if dev_path in seen_real or dev_path in excluded_real:
                 continue
             name_file = node / "name"
             label = name_file.read_text(encoding="utf-8").strip() if name_file.is_file() else node.name
-            # Skip loopback and metadata nodes (index != 0 when index file is present)
-            if "frame forge" in label.lower() or "loopback" in label.lower() or "dummy" in label.lower():
+            if _is_loopback_or_virtual(label, node.name):
                 continue
             index_file = node / "index"
             if index_file.is_file() and index_file.read_text(encoding="utf-8").strip() != "0":
@@ -109,24 +129,22 @@ def list_capture_cameras() -> list[CameraDeviceInfo]:
     return devices
 
 
-def resolve_camera_path(preferred: str = DEFAULT_CAMERA_BY_ID) -> str:
-    """Resolve stable camera device path, falling back to discovered USB video-index0 device."""
-    if preferred and Path(preferred).exists():
-        return preferred
+def resolve_camera_path(preferred: str = DEFAULT_CAMERA_BY_ID, exclude_devices: tuple[str, ...] = ()) -> str:
+    """Resolve camera device path: 'auto' discovers the first physical USB/V4L2 capture camera."""
+    cleaned = (preferred or "").strip()
+    if cleaned.lower() not in {"", "auto"}:
+        return cleaned
 
-    cameras = list_capture_cameras()
-    for cam in cameras:
-        if "terra" in cam.name.lower() or "terra" in cam.path.lower():
-            log.info("Resolved Terra camera via discovery: %s -> %s", cam.path, cam.real_device)
-            return cam.path
+    cameras = list_capture_cameras(exclude_devices=exclude_devices)
     if cameras:
-        log.info("Preferred camera %s absent; falling back to %s", preferred, cameras[0].path)
-        return cameras[0].path
-    return preferred
+        cam = cameras[0]
+        log.info("Auto-detected V4L2 camera: %s -> %s (%s)", cam.path, cam.real_device, cam.name)
+        return cam.path
+    return "/dev/video0"
 
 
 class V4L2Controller:
-    """Reads and writes V4L2 camera controls with Terra HD1080PC hardware safety guards."""
+    """Reads and writes V4L2 camera controls with UVC focus overcurrent safety guards."""
 
     def __init__(self, device: str = DEFAULT_CAMERA_BY_ID) -> None:
         self.device = device

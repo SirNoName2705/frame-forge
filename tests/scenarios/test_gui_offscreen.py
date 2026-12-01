@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QPushButton
 
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
+from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
 from frame_forge.ui.main_window import MainWindow
 
@@ -531,6 +532,16 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
     )
     applied_hooks: list[object] = []
     monkeypatch.setattr("frame_forge.ui.main_window.apply_audio_hooks", lambda h: applied_hooks.append(h))
+    monkeypatch.setattr(
+        "frame_forge.ui.main_window.list_capture_cameras",
+        lambda **_kw: [
+            CameraDeviceInfo(
+                path="/dev/v4l/by-id/usb-External_Cam-video-index0",
+                real_device="/dev/video4",
+                name="External Cam",
+            )
+        ],
+    )
 
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(local_dir_override=tmp_path / "local")
@@ -555,12 +566,19 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         relighting_available=True,
     )
 
-    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=1920, height=1080, fps=30)
+    config = RuntimeConfig(paths=paths, camera_device="auto", width=1920, height=1080, fps=30)
     window = MainWindow(config, store, preset, controller=controller)
     try:
         app.processEvents()
         window._refresh_status()
         assert "Relight ready" in window.status.text()
+
+        # Camera device dropdown starts on "auto" and switches live camera via controller.set_camera_device
+        assert window.camera_device_combo.currentData() == "auto"
+        ext_cam_idx = window.camera_device_combo.findData("/dev/v4l/by-id/usb-External_Cam-video-index0")
+        assert ext_cam_idx >= 1
+        window.camera_device_combo.setCurrentIndex(ext_cam_idx)
+        controller.set_camera_device.assert_called_once_with("/dev/v4l/by-id/usb-External_Cam-video-index0")
 
         # EasyEffects and PipeWire combos contain clean names (no '1\t' or '226: ' noise)
         ee_in_items = [window.ee_input.itemText(i) for i in range(window.ee_input.count())]

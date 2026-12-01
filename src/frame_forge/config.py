@@ -8,9 +8,8 @@ from pathlib import Path
 
 from frame_forge.logger import configure_logging, get_logger
 
-DEFAULT_CAMERA_BY_ID = (
-    "/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._Terra_HD1080PC_Camera_SN0001-video-index0"
-)
+DEFAULT_CAMERA_DEVICE = "auto"
+DEFAULT_CAMERA_BY_ID = DEFAULT_CAMERA_DEVICE
 DEFAULT_VCAM_DEVICE = "/dev/video10"
 DEFAULT_VCAM_LABEL = "Frame Forge Camera"
 DEFAULT_GPU_ID = 0

@@ -103,6 +103,9 @@ uv sync
 # 3. Optional: local NVIDIA runtime for Eye Contact + VideoFX (AIGS / Blur / Relighting)
 cp .env.example .env          # then put your NGC_API_KEY into .env
 ./scripts/setup_nvidia_local.sh
+
+# 4. Optional: install Start Menu / application launcher & icon (~/.local/share/, no sudo)
+./scripts/install_desktop.sh  # (--uninstall removes it again)
 ```
 
 `setup_nvidia_local.sh` is idempotent and writes everything to the git-ignored `./local/nvidia/` folder:
@@ -118,9 +121,10 @@ cp .env.example .env          # then put your NGC_API_KEY into .env
 
 ```bash
 uv run frame-forge                       # desktop GUI (click "Activate" to publish /dev/video10)
-uv run frame-forge --preset "Fancy Eyes" --source sample_loop
+uv run frame-forge --preset "Studio Relight" --source sample_loop
 uv run frame-forge --headless --activate --preset "Fancy Eyes"
 uv run frame-forge --record-sample 10    # record a reference clip into local/samples/ and exit
+uv run frame-forge --install-desktop     # install ~/.local/share/applications/frame-forge.desktop + icon
 uv run frame-forge --list-presets
 uv run frame-forge --help                # all options
 ```
@@ -135,7 +139,7 @@ When Frame Forge runs from a checkout, all runtime data stays inside the project
 
 ```text
 local/
-├── presets/   # YAML presets (Normal Meeting, Fancy Eyes, Kaputt, ...)
+├── presets/   # YAML presets (Normal Meeting, Fancy Eyes, Studio Relight, Kaputt, ...)
 ├── samples/   # reference clips for the sample loop
 └── nvidia/    # user-supplied SDK libraries, models, TensorRT engines
 logs/          # per-run session logs
@@ -147,7 +151,7 @@ An installed (non-checkout) copy falls back to the XDG directories (`~/.config/f
 | --- | --- |
 | `FRAME_FORGE_LOCAL_DIR` | `./local` (checkout) or XDG |
 | `FRAME_FORGE_LOGS_DIR` | `./logs` or XDG state |
-| `FRAME_FORGE_CAMERA_DEVICE` | developer's webcam `/dev/v4l/by-id/...` path; **set this to your camera** |
+| `FRAME_FORGE_CAMERA_DEVICE` | `auto` (discovers `/dev/v4l/by-id/*-video-index0` or `/dev/video*`; also selectable in the GUI) |
 | `FRAME_FORGE_VCAM_DEVICE` | `/dev/video10` |
 | `FRAME_FORGE_GPU_ID` | `0` |
 | `FRAME_FORGE_WIDTH` / `_HEIGHT` / `_FPS` | `1920` / `1080` / `30` |
