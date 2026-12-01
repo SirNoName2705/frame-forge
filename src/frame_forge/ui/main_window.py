@@ -347,7 +347,7 @@ class MainWindow(QMainWindow):
         self.audio_source.currentTextChanged.connect(self._on_audio_hooks_edited)
         form.addRow("Output device", self.audio_sink)
         form.addRow("Input device", self.audio_source)
-        self.tabs.addTab(tab, "Audio & Device Hooks")
+        self.tabs.addTab(tab, "Audio && Device Hooks")
 
     def _refresh_audio_choices(self) -> None:
         output, input_ = list_easyeffects_presets()
