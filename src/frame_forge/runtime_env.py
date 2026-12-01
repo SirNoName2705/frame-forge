@@ -42,23 +42,34 @@ def ensure_osrelease_shim(paths: AppPaths) -> Path | None:
 
 
 def compute_required_env_updates(paths: AppPaths) -> dict[str, str]:
-    """Compute environment variables required before dynamic linker loads AR SDK."""
+    """Compute environment variables required before dynamic linker loads AR/VFX SDKs."""
     updates: dict[str, str] = {}
-    if not paths.arsdk_dir.is_dir():
+    has_arsdk = paths.arsdk_dir.is_dir()
+    has_vfxsdk = paths.vfxsdk_dir.is_dir()
+    if not has_arsdk and not has_vfxsdk:
         return updates
 
-    if os.environ.get("LC_ALL") != "C":
-        updates["LC_ALL"] = "C"
+    # C.UTF-8 preserves '.' decimal separator for TensorRT/NvCV while keeping Qt6 & child tools UTF-8 clean.
+    if os.environ.get("LC_ALL") != "C.UTF-8":
+        updates["LC_ALL"] = "C.UTF-8"
 
-    required_lib_dirs = [str(paths.arsdk_dir)]
-    deps_dir = paths.arsdk_dir / "deps"
-    if deps_dir.is_dir():
-        required_lib_dirs.append(str(deps_dir))
+    required_lib_dirs: list[str] = []
+    if has_arsdk:
+        required_lib_dirs.append(str(paths.arsdk_dir))
+        deps_dir = paths.arsdk_dir / "deps"
+        if deps_dir.is_dir():
+            required_lib_dirs.append(str(deps_dir))
+    if has_vfxsdk:
+        required_lib_dirs.append(str(paths.vfxsdk_dir))
+        vfx_deps_dir = paths.vfxsdk_dir / "deps"
+        if vfx_deps_dir.is_dir():
+            required_lib_dirs.append(str(vfx_deps_dir))
 
     current_ld = [p for p in os.environ.get("LD_LIBRARY_PATH", "").split(":") if p]
     missing_ld = [d for d in required_lib_dirs if d not in current_ld]
     if missing_ld:
-        updates["LD_LIBRARY_PATH"] = ":".join([*required_lib_dirs, *current_ld])
+        deduped_existing = [p for p in current_ld if p not in required_lib_dirs]
+        updates["LD_LIBRARY_PATH"] = ":".join([*required_lib_dirs, *deduped_existing])
 
     shim_so = ensure_osrelease_shim(paths)
     if shim_so is not None:

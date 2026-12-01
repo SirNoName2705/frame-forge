@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -13,6 +14,19 @@ from frame_forge.presets import AudioHookSettings
 log = get_logger("devices.audio_hooks")
 
 FLATPAK_EASYEFFECTS_ID = "com.github.wwmm.easyeffects"
+_INDEXED_PRESET_RE = re.compile(r"^\d+\t+(.*)$")
+_NODE_PREFIX_RE = re.compile(r"^(\d+)\s*:\s*(.+)$")
+_DIAGNOSTIC_PREFIXES = (
+    "detected locale ",
+    "which is not utf-8",
+    "qt depends on a utf-8 locale",
+    "and has switched to ",
+    "if this causes problems",
+    "reconfigure your locale",
+    "for more information",
+    "warning:",
+    "** (",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +36,35 @@ class AudioNode:
     node_id: int
     name: str
     is_default: bool
+
+
+def utf8_subprocess_env() -> dict[str, str]:
+    """Return a UTF-8 clean environment for Qt/GLib/PipeWire child CLI processes."""
+    env = os.environ.copy()
+    for key in ("LC_ALL", "LANG"):
+        if env.get(key) in {"C", "POSIX"}:
+            env[key] = "C.UTF-8"
+    if "LC_ALL" not in env and "LANG" not in env:
+        env["LC_ALL"] = "C.UTF-8"
+    return env
+
+
+def clean_easyeffects_preset_name(raw: str) -> str:
+    """Strip EasyEffects 8.x numeric '<N>\\t' list prefixes from a preset name."""
+    stripped = raw.strip()
+    match = _INDEXED_PRESET_RE.match(stripped)
+    if match:
+        return match.group(1).strip()
+    return stripped
+
+
+def clean_pipewire_device_label(raw: str) -> str:
+    """Strip legacy '<node_id>: ' UI prefix from a saved PipeWire device label if present."""
+    stripped = raw.strip()
+    match = _NODE_PREFIX_RE.match(stripped)
+    if match:
+        return match.group(2).strip()
+    return stripped
 
 
 def resolve_easyeffects_cmd() -> list[str] | None:
@@ -39,6 +82,7 @@ def resolve_easyeffects_cmd() -> list[str] | None:
             [flatpak, "info", FLATPAK_EASYEFFECTS_ID],
             capture_output=True,
             text=True,
+            env=utf8_subprocess_env(),
             timeout=3.0,
             check=False,
         )
@@ -49,8 +93,60 @@ def resolve_easyeffects_cmd() -> list[str] | None:
     return None
 
 
+def _is_diagnostic_line(line: str) -> bool:
+    lower = line.strip().lower()
+    return any(lower.startswith(prefix) for prefix in _DIAGNOSTIC_PREFIXES)
+
+
+def parse_easyeffects_presets_output(stdout: str) -> tuple[list[str], list[str]]:
+    """Parse EasyEffects `-p` stdout (both 8.x `<N>\\tName` lines and legacy comma lists)."""
+    output_presets: list[str] = []
+    input_presets: list[str] = []
+    section: str | None = None
+
+    def _append_items(target: list[str], raw_chunk: str) -> None:
+        stripped = raw_chunk.strip()
+        if not stripped or _is_diagnostic_line(stripped):
+            return
+        # EasyEffects 8.x outputs one `<index>\t<preset_name>` per line (name itself may contain commas)
+        idx_match = _INDEXED_PRESET_RE.match(stripped)
+        if idx_match:
+            name = idx_match.group(1).strip()
+            if name and not _is_diagnostic_line(name) and name not in target:
+                target.append(name)
+            return
+        for part in stripped.split(","):
+            cleaned = clean_easyeffects_preset_name(part)
+            if cleaned and not _is_diagnostic_line(cleaned) and cleaned not in target:
+                target.append(cleaned)
+
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line or _is_diagnostic_line(line):
+            continue
+        lower = line.lower()
+        if lower.startswith("output presets"):
+            section = "output"
+            after = line.split(":", 1)[1].strip() if ":" in line else ""
+            if after:
+                _append_items(output_presets, after)
+            continue
+        if lower.startswith("input presets"):
+            section = "input"
+            after = line.split(":", 1)[1].strip() if ":" in line else ""
+            if after:
+                _append_items(input_presets, after)
+            continue
+        if section == "output":
+            _append_items(output_presets, line)
+        elif section == "input":
+            _append_items(input_presets, line)
+
+    return (output_presets, input_presets)
+
+
 def list_easyeffects_presets() -> tuple[list[str], list[str]]:
-    """Return (output_presets, input_presets) discovered from EasyEffects."""
+    """Return (output_presets, input_presets) discovered from EasyEffects stdout."""
     base_cmd = resolve_easyeffects_cmd()
     if base_cmd is None:
         return ([], [])
@@ -60,6 +156,7 @@ def list_easyeffects_presets() -> tuple[list[str], list[str]]:
             [*base_cmd, "-p"],
             capture_output=True,
             text=True,
+            env=utf8_subprocess_env(),
             timeout=5.0,
             check=False,
         )
@@ -67,39 +164,13 @@ def list_easyeffects_presets() -> tuple[list[str], list[str]]:
         log.warning("Failed to list EasyEffects presets: %s", exc)
         return ([], [])
 
-    output_presets: list[str] = []
-    input_presets: list[str] = []
-    section: str | None = None
-
-    for raw_line in (res.stdout + "\n" + res.stderr).splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        lower = line.lower()
-        if lower.startswith("output presets"):
-            section = "output"
-            after = line.split(":", 1)[1].strip() if ":" in line else ""
-            if after:
-                output_presets.extend(p.strip() for p in after.split(",") if p.strip())
-            continue
-        if lower.startswith("input presets"):
-            section = "input"
-            after = line.split(":", 1)[1].strip() if ":" in line else ""
-            if after:
-                input_presets.extend(p.strip() for p in after.split(",") if p.strip())
-            continue
-        if section == "output":
-            output_presets.extend(p.strip() for p in line.split(",") if p.strip())
-        elif section == "input":
-            input_presets.extend(p.strip() for p in line.split(",") if p.strip())
-
-    return (output_presets, input_presets)
+    return parse_easyeffects_presets_output(res.stdout)
 
 
 def load_easyeffects_preset(preset_name: str) -> bool:
     """Activate an EasyEffects preset by name."""
-    clean = preset_name.strip()
-    if not clean:
+    clean = clean_easyeffects_preset_name(preset_name)
+    if not clean or _is_diagnostic_line(clean):
         return False
     base_cmd = resolve_easyeffects_cmd()
     if base_cmd is None:
@@ -111,6 +182,7 @@ def load_easyeffects_preset(preset_name: str) -> bool:
             [*base_cmd, "-l", clean],
             capture_output=True,
             text=True,
+            env=utf8_subprocess_env(),
             timeout=5.0,
             check=False,
         )
@@ -123,31 +195,15 @@ def load_easyeffects_preset(preset_name: str) -> bool:
     return False
 
 
-def list_pipewire_devices() -> tuple[list[AudioNode], list[AudioNode]]:
-    """Parse `wpctl status` and return (sinks, sources)."""
-    wpctl = shutil.which("wpctl")
-    if not wpctl:
-        return ([], [])
-
-    try:
-        res = subprocess.run(
-            [wpctl, "status"],
-            capture_output=True,
-            text=True,
-            timeout=3.0,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        log.warning("wpctl status failed: %s", exc)
-        return ([], [])
-
+def parse_wpctl_status_output(stdout: str) -> tuple[list[AudioNode], list[AudioNode]]:
+    """Parse `wpctl status` output into (sinks, sources)."""
     sinks: list[AudioNode] = []
     sources: list[AudioNode] = []
     in_audio = False
     subsection: str | None = None
-    node_pattern = re.compile(r"^(\*?)\s*(\d+)\.\s+(.+?)(?:\s+\[vol:.*\])?$")
+    node_pattern = re.compile(r"^(\*?)\s*(\d+)\.\s+(.+?)(?:\s+\[vol:[^\]]*\])?$")
 
-    for raw_line in res.stdout.splitlines():
+    for raw_line in stdout.splitlines():
         stripped = raw_line.strip()
         if stripped.startswith("Audio"):
             in_audio = True
@@ -184,27 +240,82 @@ def list_pipewire_devices() -> tuple[list[AudioNode], list[AudioNode]]:
     return (sinks, sources)
 
 
+def list_pipewire_devices() -> tuple[list[AudioNode], list[AudioNode]]:
+    """Run `wpctl status` and return (sinks, sources)."""
+    wpctl = shutil.which("wpctl")
+    if not wpctl:
+        return ([], [])
+
+    try:
+        res = subprocess.run(
+            [wpctl, "status"],
+            capture_output=True,
+            text=True,
+            env=utf8_subprocess_env(),
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("wpctl status failed: %s", exc)
+        return ([], [])
+
+    return parse_wpctl_status_output(res.stdout)
+
+
+def resolve_pipewire_node_id(
+    target: str | int,
+    kind: str = "source",
+    candidates: list[AudioNode] | None = None,
+) -> int | None:
+    """Resolve a PipeWire sink/source target (ID, 'ID: Name', or Name) to its live node_id."""
+    if isinstance(target, int):
+        return target
+
+    raw = str(target).strip()
+    if not raw:
+        return None
+    if raw.isdigit():
+        return int(raw)
+
+    if candidates is None:
+        sinks, sources = list_pipewire_devices()
+        candidates = sinks if kind == "sink" else sources
+
+    prefix_id: int | None = None
+    name_part = raw
+    pref_match = _NODE_PREFIX_RE.match(raw)
+    if pref_match:
+        prefix_id = int(pref_match.group(1))
+        name_part = pref_match.group(2).strip()
+
+    needle = name_part.lower()
+    if needle:
+        # 1. Exact device name match (survives PipeWire node_id renumbering across USB replugs/reboots)
+        for node in candidates:
+            if node.name.lower() == needle:
+                return node.node_id
+        # 2. Substring device name match
+        for node in candidates:
+            if needle in node.name.lower():
+                return node.node_id
+
+    # 3. Fallback to numeric prefix ID if still present in current PipeWire graph
+    if prefix_id is not None:
+        for node in candidates:
+            if node.node_id == prefix_id:
+                return node.node_id
+
+    return None
+
+
 def set_default_pipewire_device(target: str | int, kind: str = "source") -> bool:
-    """Set PipeWire default source or sink by numeric ID or case-insensitive name substring."""
+    """Set PipeWire default source or sink by numeric ID, 'ID: Name', or name substring."""
     wpctl = shutil.which("wpctl")
     if not wpctl:
         log.warning("wpctl not found; cannot set default %s '%s'", kind, target)
         return False
 
-    node_id: int | None = None
-    if isinstance(target, int) or str(target).strip().isdigit():
-        node_id = int(str(target).strip())
-    else:
-        needle = str(target).strip().lower()
-        if not needle:
-            return False
-        sinks, sources = list_pipewire_devices()
-        candidates = sinks if kind == "sink" else sources
-        for node in candidates:
-            if needle in node.name.lower():
-                node_id = node.node_id
-                break
-
+    node_id = resolve_pipewire_node_id(target, kind=kind)
     if node_id is None:
         log.warning("No matching PipeWire %s found for '%s'", kind, target)
         return False
@@ -214,6 +325,7 @@ def set_default_pipewire_device(target: str | int, kind: str = "source") -> bool
             [wpctl, "set-default", str(node_id)],
             capture_output=True,
             text=True,
+            env=utf8_subprocess_env(),
             timeout=3.0,
             check=False,
         )

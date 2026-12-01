@@ -146,9 +146,15 @@ class _NvARGazeSession:
         self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_GazeRedirect", 1), "GazeRedirect")
         self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_MultiPerson", 0), "MultiPerson")
         self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_EnableLookAway", 1), "EnableLookAway")
-        self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_LookAwayOffsetMax", 5), "LookAwayMax")
-        self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_LookAwayIntervalRange", 8), "LookAwayRange")
-        self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_LookAwayIntervalMin", 3), "LookAwayMin")
+        # LookAwayIntervalMin / LookAwayIntervalRange are measured in frames (1..600), not seconds (BL-0017):
+        # 120 + [0..210] frames @ 30 FPS -> natural micro-break every ~4.0..11.0 seconds with subtle <=4 deg offset.
+        self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_LookAwayOffsetMax", 4), "LookAwayMax")
+        self._check(
+            self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_LookAwayIntervalRange", 210), "LookAwayRange"
+        )
+        self._check(
+            self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_LookAwayIntervalMin", 120), "LookAwayMin"
+        )
         self._check(self.nvar.NvAR_SetCudaStream(self.handle, b"NvAR_Parameter_Config_CUDAStream", self.stream), "CUDAStream")
         self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_UseCudaGraph", 1), "UseCudaGraph")
         self._check(

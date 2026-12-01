@@ -9,6 +9,7 @@ import subprocess
 import threading
 from collections.abc import Callable
 
+from frame_forge.devices.audio_hooks import resolve_pipewire_node_id, utf8_subprocess_env
 from frame_forge.logger import get_logger
 
 log = get_logger("devices.mic_monitor")
@@ -43,11 +44,14 @@ class SpeakingGate:
 
 
 class MicMonitor:
-    """Capture raw PCM from the default source without changing PipeWire routing."""
+    """Capture raw PCM from the default or selected PipeWire source without altering system routing."""
 
-    def __init__(self, callback: Callable[[float], None]) -> None:
+    def __init__(self, callback: Callable[[float], None], target_source: str = "") -> None:
         self.callback = callback
+        self._target_lock = threading.Lock()
+        self._target_source = target_source.strip()
         self._stop = threading.Event()
+        self._reload_target = threading.Event()
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen[bytes] | None = None
 
@@ -55,10 +59,30 @@ class MicMonitor:
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
-    def start(self) -> None:
+    @property
+    def target_source(self) -> str:
+        with self._target_lock:
+            return self._target_source
+
+    def set_target_source(self, target_source: str) -> None:
+        """Select a specific PipeWire input source (or '' for system default) with live hot-swap."""
+        clean = target_source.strip()
+        with self._target_lock:
+            if clean == self._target_source:
+                return
+            self._target_source = clean
+            self._reload_target.set()
+            proc = self._process
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+
+    def start(self, target_source: str | None = None) -> None:
+        if target_source is not None:
+            self.set_target_source(target_source)
         if self.running:
             return
         self._stop.clear()
+        self._reload_target.clear()
         self._thread = threading.Thread(target=self._run, name="ff-mic-monitor", daemon=True)
         self._thread.start()
 
@@ -72,25 +96,68 @@ class MicMonitor:
             thread.join(timeout=2.0)
         self._thread = None
 
-    def _run(self) -> None:
+    def _build_commands(self, target_spec: str) -> list[list[str]]:
         commands: list[list[str]] = []
         pw_cat = shutil.which("pw-cat")
         parec = shutil.which("parec")
+
+        target_args_pw: list[str] = []
+        if target_spec:
+            node_id = resolve_pipewire_node_id(target_spec, kind="source")
+            if node_id is None:
+                log.debug("Selected Mic Gate source '%s' not currently present in PipeWire", target_spec)
+                return []
+            target_args_pw = ["--target", str(node_id)]
+
         if pw_cat:
-            commands.append([pw_cat, "--record", "--raw", "--rate", "16000", "--channels", "1", "--format", "s16", "-"])
-        if parec:
+            commands.append(
+                [
+                    pw_cat,
+                    "--record",
+                    *target_args_pw,
+                    "--raw",
+                    "--rate",
+                    "16000",
+                    "--channels",
+                    "1",
+                    "--format",
+                    "s16",
+                    "-",
+                ]
+            )
+        if parec and not target_spec:
             commands.append([parec, "--raw", "--rate=16000", "--channels=1", "--format=s16le"])
-        if not commands:
+        return commands
+
+    def _run(self) -> None:
+        if not shutil.which("pw-cat") and not shutil.which("parec"):
             log.warning("Neither pw-cat nor parec is available; microphone gate remains silent")
             return
+
         while not self._stop.is_set():
+            self._reload_target.clear()
+            target_spec = self.target_source
+            commands = self._build_commands(target_spec)
+            if not commands:
+                self._stop.wait(0.5)
+                continue
+
             for command in commands:
-                if self._stop.is_set():
-                    return
+                if self._stop.is_set() or self._reload_target.is_set():
+                    break
                 try:
-                    self._process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    self._process = subprocess.Popen(
+                        command,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        env=utf8_subprocess_env(),
+                    )
                     assert self._process.stdout is not None
-                    while not self._stop.is_set():
+                    log.info(
+                        "MicMonitor listening on %s",
+                        f"'{target_spec}'" if target_spec else "system default microphone",
+                    )
+                    while not self._stop.is_set() and not self._reload_target.is_set():
                         chunk = self._process.stdout.read(3200)
                         if not chunk:
                             break
@@ -107,4 +174,5 @@ class MicMonitor:
                 except (OSError, subprocess.SubprocessError) as exc:
                     log.debug("Microphone monitor command failed (%s): %s", command[0], exc)
                     self._process = None
-            self._stop.wait(0.25)
+            if not self._reload_target.is_set():
+                self._stop.wait(0.25)

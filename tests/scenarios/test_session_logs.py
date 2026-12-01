@@ -42,10 +42,10 @@ def _base_subproc_env(local_dir: Path, logs_dir: Path, *, trigger_reexec: bool =
     env["FRAME_FORGE_LOGS_DIR"] = str(logs_dir)
     env["QT_QPA_PLATFORM"] = "offscreen"
     if trigger_reexec:
-        env["LC_ALL"] = "C.UTF-8"
+        env["LC_ALL"] = "C"
         env.pop("LD_LIBRARY_PATH", None)
     else:
-        env["LC_ALL"] = "C"
+        env["LC_ALL"] = "C.UTF-8"
     return env
 
 
