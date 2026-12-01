@@ -160,4 +160,4 @@ The test suite runs headless: it covers scenario tests for the pipeline, the GUI
 
 This repository contains only original application code. **No proprietary NVIDIA files** (SDK libraries, TensorRT engines, models, archives) are included or redistributed. You download them yourself into the git-ignored `./local/nvidia/` folder, and they are subject to NVIDIA's own license terms. The MODNet portrait-matting model is licensed Apache-2.0 and is also downloaded locally.
 
-No open-source license has been chosen for this repository yet. Until a `LICENSE` file is added, all rights are reserved.
+Copyright © 2026 Tobias Dudziak. **All rights reserved**; see [`LICENSE`](LICENSE).

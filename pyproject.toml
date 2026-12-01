@@ -23,7 +23,7 @@ build-backend = "hatchling.build"
 packages = ["src/frame_forge"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/frame_forge", "tests", "README.md", "pyproject.toml"]
+include = ["src/frame_forge", "tests", "README.md", "LICENSE", "pyproject.toml"]
 
 [dependency-groups]
 dev = [
