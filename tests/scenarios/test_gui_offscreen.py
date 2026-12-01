@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QPushButton, QSpinBox
 
 from frame_forge.config import RuntimeConfig, resolve_paths
-from frame_forge.presets import Preset, PresetStore
+from frame_forge.devices.audio_hooks import AudioNode
+from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
 from frame_forge.ui.main_window import MainWindow
+
+
+def _find_button(window: MainWindow, label: str) -> QPushButton:
+    return next(btn for btn in window.findChildren(QPushButton) if btn.text() == label)
 
 
 def test_main_window_offscreen_construct_apply_close(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -20,10 +27,488 @@ def test_main_window_offscreen_construct_apply_close(tmp_path: Path, monkeypatch
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(local_dir_override=tmp_path / "local")
     paths.ensure_dirs()
-    config = RuntimeConfig(paths=paths, width=640, height=360, fps=30)
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=640, height=360, fps=30)
     store = PresetStore(paths.presets_dir)
     preset = Preset()
     window = MainWindow(config, store, preset)
     window._load_preset(preset.name)
     window.close()
     app.processEvents()
+
+
+def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(
+        "frame_forge.ui.main_window.list_easyeffects_presets",
+        lambda: (["1\tOutput_safe"], ["1\tSTT_clean_input"]),
+    )
+    monkeypatch.setattr(
+        "frame_forge.ui.main_window.list_pipewire_devices",
+        lambda: (
+            [AudioNode(node_id=69, name="[G533 Wireless Headset Dongle] Analog Stereo", is_default=True)],
+            [AudioNode(node_id=59, name="Terra HD1080PC Camera Analog Stereo", is_default=True)],
+        ),
+    )
+
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    store = PresetStore(paths.presets_dir)
+    store.ensure_defaults()
+    fancy = store.load("Fancy Eyes")
+
+    controller = Mock()
+    controller.is_active = False
+    controller.v4l2_controller = Mock()
+    controller.get_metrics.return_value = Mock(
+        capture_fps=30.0,
+        process_ms=1.5,
+        active=False,
+        mic_level_db=-60.0,
+        mic_speaking=False,
+    )
+    controller.capabilities = Mock(eye_contact_available=False, blur_available=False)
+
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=1920, height=1080, fps=30)
+    window = MainWindow(config, store, fancy, controller=controller)
+    try:
+        app.processEvents()
+        # Startup applies initial preset once and triggers zero accidental V4L2 widget-sync writes
+        controller.apply_preset.assert_called_once_with(fancy)
+        controller.update_v4l2.assert_not_called()
+        assert not window._v4l2_timer.isActive()
+
+        exposure_combo = window.v4l2_controls["auto_exposure"]
+        assert isinstance(exposure_combo, QComboBox)
+        assert exposure_combo.currentData() == 1
+        assert window._get_v4l2_control_value("saturation") == 84
+        assert window._get_v4l2_control_value("gamma") == 179
+        assert window._get_v4l2_control_value("contrast") == 52
+        assert window._get_v4l2_control_value("brightness") == -23
+        assert window.eye_enabled.isChecked() is True
+        assert window.ee_output.currentText() == ""
+        assert window.audio_source.currentText() == ""
+
+        # Start -> immediate Save As without touching controls preserves every single setting
+        controller.apply_preset.reset_mock()
+        monkeypatch.setattr(QInputDialog, "getText", lambda *_a, **_kw: ("Fancy Eyes test", True))
+        _find_button(window, "Save As…").click()
+        app.processEvents()
+
+        controller.apply_preset.assert_not_called()
+        controller.update_v4l2.assert_not_called()
+
+        reloaded = store.load("Fancy Eyes test")
+        expected = replace(fancy, name="Fancy Eyes test")
+        assert reloaded.to_dict() == expected.to_dict()
+
+        # Verify Aperture Priority mode (auto_exposure=3) also round-trips cleanly
+        aperture_preset = replace(
+            fancy,
+            name="Aperture Mode",
+            v4l2=replace(fancy.v4l2, auto_exposure=3),
+            effects=EffectsSettings(eye_contact_enabled=True, blur_enabled=False),
+        )
+        store.save(aperture_preset)
+        window._reload_presets("Aperture Mode")
+        window._load_preset("Aperture Mode")
+        assert exposure_combo.currentData() == 3
+        window._save_as("Aperture Copy")
+        assert store.load("Aperture Copy").v4l2.auto_exposure == 3
+
+        # Reload Fancy Eyes test, modify ONLY saturation, click Save immediately (flushes debounce once)
+        window._load_preset("Fancy Eyes test")
+        controller.update_v4l2.reset_mock()
+        sat_spin = window.v4l2_controls["saturation"]
+        assert isinstance(sat_spin, QSpinBox)
+        sat_spin.setValue(96)
+        assert window._v4l2_timer.isActive()
+        _find_button(window, "Save").click()
+        app.processEvents()
+
+        controller.update_v4l2.assert_called_once()
+        saved_single = store.load("Fancy Eyes test")
+        assert saved_single.to_dict() == replace(
+            expected, v4l2=replace(expected.v4l2, saturation=96)
+        ).to_dict()
+
+        # 30 FPS profile button updates only exposure fields on hardware and keeps other V4L2 fields intact
+        window._load_preset("Aperture Copy")
+        controller.update_v4l2.reset_mock()
+        window.profile_30fps_button.click()
+        controller.v4l2_controller.apply_30fps_profile.assert_called_once()
+        controller.update_v4l2.assert_not_called()
+        assert exposure_combo.currentData() == 1
+        assert window._get_v4l2_control_value("exposure_time_absolute") == 175
+        assert window._get_v4l2_control_value("saturation") == 84
+        assert isinstance(V4L2Settings(), V4L2Settings)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_preview_raw_vs_processed_switch_coalescing_and_crop_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    import cv2
+    import numpy as np
+
+    from frame_forge.pipeline import PipelineController, sources
+    from frame_forge.presets import CropRect
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.main_window.list_easyeffects_presets", lambda: ([], []))
+    monkeypatch.setattr("frame_forge.ui.main_window.list_pipewire_devices", lambda: ([], []))
+
+    def make_bordered_frame(center_bgr: tuple[int, int, int]) -> np.ndarray:
+        frame = np.zeros((180, 320, 3), dtype=np.uint8)
+        frame[:, :] = (0, 0, 240)  # pure red outer border
+        frame[30:150, 60:260] = center_bgr
+        return frame
+
+    class BorderedCamera:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def open(self) -> None:
+            pass
+
+        def read(self) -> np.ndarray:
+            time.sleep(0.004)
+            return make_bordered_frame((0, 200, 0))  # green center
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(sources, "LiveCameraSource", BorderedCamera)
+    monkeypatch.setattr("frame_forge.pipeline.controller.LiveCameraSource", BorderedCamera)
+
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+
+    # Create sample_loop clip with blue center and red outer border
+    clip_path = paths.samples_dir / "sample.mp4"
+    writer = cv2.VideoWriter(str(clip_path), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (320, 180))
+    assert writer.isOpened()
+    for _ in range(12):
+        writer.write(make_bordered_frame((210, 0, 0)))
+    writer.release()
+
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=320, height=180, fps=30)
+    store = PresetStore(paths.presets_dir)
+    initial = Preset(
+        name="Preview Check",
+        crop=CropRect(enabled=True, x=60, y=30, width=200, height=120),
+        effects=EffectsSettings(eye_contact_enabled=False, blur_enabled=False, fault_sim_enabled=False),
+    )
+    controller = PipelineController(config=config, initial_preset=initial)
+    window = MainWindow(config, store, initial, controller=controller)
+
+    try:
+        def wait_preview(predicate, timeout: float = 3.0) -> None:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                app.processEvents()
+                cur = window._preview.current_frame
+                if cur is not None and predicate(cur):
+                    return
+                time.sleep(0.01)
+            raise AssertionError("Preview predicate did not become true within timeout")
+
+        # 1. Before Activate: Live Camera defaults to Effect Preview (pre-cropped 200x120, green corner, no red border)
+        assert not controller.is_active
+        assert window.preview_mode == "processed"
+        wait_preview(lambda f: f.shape == (120, 200, 3) and int(f[5, 5, 1]) > 150 and int(f[5, 5, 2]) < 40)
+
+        # Switch to Raw Source on Live Camera -> uncropped 320x180 with red border at (5, 5), pipeline output stays cropped!
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("raw"))
+        app.processEvents()
+        assert window.preview_mode == "raw"
+        wait_preview(lambda f: f.shape == (180, 320, 3) and int(f[5, 5, 2]) > 180)
+        vcam_buf, _ = controller.frame_buffer.latest()
+        assert vcam_buf.shape == (120, 200, 3)
+
+        # 2. Switch back to Effect Preview, toggle Kaputt ON -> visible difference in Effect Preview while Raw stays clean
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("processed"))
+        app.processEvents()
+        clean_crop = window._preview.current_frame.copy()
+        window.fault_enabled.setChecked(True)
+        wait_preview(lambda f: f.shape == (120, 200, 3) and not np.array_equal(f, clean_crop))
+
+        # Switching preview mode during a running raw recording leaves recorded raw frames & active effects untouched
+        import threading
+
+        rec_out: list[Path] = []
+        rec_thread = threading.Thread(
+            target=lambda: rec_out.append(controller.record_sample(duration_seconds=0.2, filename="live_rec.mp4")),
+            daemon=True,
+        )
+        rec_thread.start()
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("raw"))
+        app.processEvents()
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("processed"))
+        app.processEvents()
+        rec_thread.join(timeout=3.0)
+        assert len(rec_out) == 1 and rec_out[0].is_file()
+        rec_cap = cv2.VideoCapture(str(rec_out[0]))
+        ok_rec, rec_frame = rec_cap.read()
+        rec_cap.release()
+        assert ok_rec and rec_frame.shape == (180, 320, 3) and int(rec_frame[5, 5, 2]) > 150
+
+        # 3. Crop Edit forces Raw Source and restores prior mode ("processed", then "raw") upon exit
+        window.edit_crop_button.setChecked(True)
+        app.processEvents()
+        assert window.effective_preview_mode == "raw"
+        assert not window.preview_mode_combo.isEnabled()
+        wait_preview(lambda f: f.shape == (180, 320, 3))
+
+        window.edit_crop_button.setChecked(False)
+        app.processEvents()
+        assert window.preview_mode == "processed"
+        assert window.effective_preview_mode == "processed"
+        assert window.preview_mode_combo.isEnabled()
+        wait_preview(lambda f: f.shape == (120, 200, 3))
+
+        # Also verify Crop Edit restores "raw" when user had chosen "raw" beforehand
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("raw"))
+        app.processEvents()
+        window.edit_crop_button.setChecked(True)
+        app.processEvents()
+        window.edit_crop_button.setChecked(False)
+        app.processEvents()
+        assert window.preview_mode == "raw"
+        assert window.preview_mode_combo.currentData() == "raw"
+
+        # 4. Sample Loop also supports Raw vs Effect Preview without disturbing effects or pipeline buffer
+        window.fault_enabled.setChecked(False)
+        window.source_combo.setCurrentIndex(window.source_combo.findData("sample_loop"))
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("processed"))
+        wait_preview(lambda f: f.shape == (120, 200, 3) and int(f[5, 5, 0]) > 140 and int(f[5, 5, 2]) < 50)
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("raw"))
+        wait_preview(lambda f: f.shape == (180, 320, 3) and int(f[5, 5, 2]) > 150)
+
+        # 5. Single-slot coalescing: burst of 25 frames while GUI has not painted emits frame_ready only ONCE
+        controller.stop_preview()
+        app.processEvents()
+        emits: list[int] = []
+        window.frame_ready.connect(lambda: emits.append(1))
+        window.set_preview_mode("processed")
+        emits.clear()
+        with window._frame_lock:
+            window._frame_dispatch_pending = False
+        for marker in range(1, 26):
+            window._on_processed_preview_frame(np.full((60, 80, 3), marker, dtype=np.uint8))
+        assert len(emits) == 1
+        app.processEvents()
+        assert int(window._preview.current_frame[0, 0, 0]) == 25
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    import numpy as np
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from frame_forge.pipeline import PipelineController, sources
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.main_window.list_easyeffects_presets", lambda: ([], []))
+    monkeypatch.setattr("frame_forge.ui.main_window.list_pipewire_devices", lambda: ([], []))
+
+    class FullHdSyntheticCamera:
+        def __init__(self, **_kwargs: object) -> None:
+            self._frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            self._frame[:, :] = (0, 0, 220)  # red exterior
+            self._frame[200:880, 360:1560] = (0, 190, 0)  # green target center
+
+        def open(self) -> None:
+            pass
+
+        def read(self) -> np.ndarray:
+            time.sleep(0.005)
+            return self._frame.copy()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(sources, "LiveCameraSource", FullHdSyntheticCamera)
+    monkeypatch.setattr("frame_forge.pipeline.controller.LiveCameraSource", FullHdSyntheticCamera)
+
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=1920, height=1080, fps=30)
+    store = PresetStore(paths.presets_dir)
+    initial = Preset(name="Crop Interactive", effects=EffectsSettings())
+    controller = PipelineController(config=config, initial_preset=initial)
+    window = MainWindow(config, store, initial, controller=controller)
+    window.show()
+    preview = window._preview
+    # Force a 4:3 widget size (800x600) so 1920x1080 is scaled to 800x450 with 75px top/bottom letterboxing
+    preview.setFixedSize(800, 600)
+    app.processEvents()
+
+    try:
+        # Confirm parent inside layout is a generic QWidget (not MainWindow) -> own signal required!
+        assert preview.parent() is not window
+
+        deadline = time.monotonic() + 3.0
+        while preview.current_frame is None and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert preview.current_frame is not None
+
+        window.edit_crop_button.setChecked(True)
+        app.processEvents()
+        img_rect = preview._image_rect()
+        assert img_rect.width() == 800 and img_rect.height() == 450
+        assert img_rect.y() == 75
+
+        # Map desired source rectangle (480, 240) .. (1440, 840) -> widget coordinates inside letterboxed rect
+        def src_to_pt(sx: int, sy: int) -> QPoint:
+            wx = img_rect.x() + round(sx * img_rect.width() / 1920)
+            wy = img_rect.y() + round(sy * img_rect.height() / 1080)
+            return QPoint(wx, wy)
+
+        # 1. Live drawing: rectangle updates continuously DURING mouseMoveEvent before release
+        p_start = src_to_pt(480, 240)
+        p_mid = src_to_pt(960, 540)
+        p_end = src_to_pt(1440, 840)
+
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p_start)
+        QTest.mouseMove(preview, p_mid)
+        app.processEvents()
+        assert preview.is_dragging
+        assert preview.active_crop.enabled is True
+        assert abs(preview.active_crop.width - 480) <= 6
+
+        # Verify green border pixel is actually painted on widget during drag
+        grabbed = preview.grab().toImage()
+        overlay_mid = preview._crop_to_widget_rect(preview.active_crop)
+        border_color = grabbed.pixelColor(overlay_mid.x(), overlay_mid.y() + overlay_mid.height() // 2)
+        assert border_color.green() > 200 and border_color.red() < 80
+
+        QTest.mouseMove(preview, p_end)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p_end)
+        app.processEvents()
+
+        crop = window.preset.crop
+        assert crop.enabled is True
+        assert abs(crop.x - 480) <= 4 and abs(crop.y - 240) <= 4
+        assert abs(crop.width - 960) <= 6 and abs(crop.height - 600) <= 6
+        w_drawn, h_drawn = crop.width, crop.height
+
+        # 2. Interior drag moves crop without changing width/height
+        overlay = preview._crop_to_widget_rect(crop)
+        center = QPoint(overlay.x() + overlay.width() // 2, overlay.y() + overlay.height() // 2)
+        moved_pt = QPoint(center.x() + 40, center.y() + 25)  # +96 px, +60 px in source coords
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+        QTest.mouseMove(preview, moved_pt)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, moved_pt)
+        app.processEvents()
+        moved = window.preset.crop
+        assert moved.width == w_drawn and moved.height == h_drawn
+        assert moved.x > crop.x + 80 and moved.y > crop.y + 45
+
+        # Dragging deep into letterbox / outside frame clamps cleanly to [0, 1920-w] x [0, 1080-h]
+        overlay = preview._crop_to_widget_rect(moved)
+        c2 = QPoint(overlay.x() + overlay.width() // 2, overlay.y() + overlay.height() // 2)
+        far_tl = QPoint(-100, 10)  # inside top black letterbox & outside left
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, c2)
+        QTest.mouseMove(preview, far_tl)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, far_tl)
+        app.processEvents()
+        assert window.preset.crop.x == 0 and window.preset.crop.y == 0
+        assert window.preset.crop.width == w_drawn and window.preset.crop.height == h_drawn
+
+        # Move back into green region (420, 240) so we can test edge & corner resizing
+        overlay = preview._crop_to_widget_rect(window.preset.crop)
+        c3 = QPoint(overlay.x() + overlay.width() // 2, overlay.y() + overlay.height() // 2)
+        target_c3 = QPoint(c3.x() + round(420 * 800 / 1920), c3.y() + round(240 * 450 / 1080))
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, c3)
+        QTest.mouseMove(preview, target_c3)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, target_c3)
+        app.processEvents()
+        base = window.preset.crop
+
+        # 3. East edge resize changes width while keeping x, y, height anchored
+        overlay = preview._crop_to_widget_rect(base)
+        east_mid = QPoint(overlay.x() + overlay.width(), overlay.y() + overlay.height() // 2)
+        east_shrunk = QPoint(east_mid.x() - 50, east_mid.y())
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, east_mid)
+        QTest.mouseMove(preview, east_shrunk)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, east_shrunk)
+        app.processEvents()
+        after_east = window.preset.crop
+        assert after_east.x == base.x and after_east.y == base.y and after_east.height == base.height
+        assert after_east.width < base.width - 100 and after_east.width % 2 == 0
+
+        # 4. North-West corner resize changes (x, y, width, height) while anchoring bottom-right corner
+        right_anchor = after_east.x + after_east.width
+        bottom_anchor = after_east.y + after_east.height
+        overlay = preview._crop_to_widget_rect(after_east)
+        nw_corner = QPoint(overlay.x(), overlay.y())
+        nw_inward = QPoint(nw_corner.x() + 20, nw_corner.y() + 15)
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, nw_corner)
+        QTest.mouseMove(preview, nw_inward)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, nw_inward)
+        app.processEvents()
+        after_nw = window.preset.crop
+        assert after_nw.x > after_east.x and after_nw.y > after_east.y
+        assert abs((after_nw.x + after_nw.width) - right_anchor) <= 2
+        assert abs((after_nw.y + after_nw.height) - bottom_anchor) <= 2
+
+        # 5. Arrow keys nudge finely when focused
+        preview.setFocus()
+        x_before, y_before = after_nw.x, after_nw.y
+        QTest.keyClick(preview, Qt.Key.Key_Right)
+        QTest.keyClick(preview, Qt.Key.Key_Down)
+        QTest.keyClick(preview, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+        app.processEvents()
+        nudged = window.preset.crop
+        assert nudged.x == x_before + 2 - 10
+        assert nudged.y == y_before + 2
+
+        # 6. Exit Edit Crop -> Effect Preview and pipeline output contain ONLY green cropped interior (no red border!)
+        window.edit_crop_button.setChecked(False)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            cur = window._preview.current_frame
+            if cur is not None and cur.shape == (nudged.height, nudged.width, 3):
+                break
+            time.sleep(0.01)
+        assert window._preview.current_frame.shape == (nudged.height, nudged.width, 3)
+        assert int(window._preview.current_frame[5, 5, 1]) > 150 and int(window._preview.current_frame[5, 5, 2]) < 40
+        buf_frame, _ = controller.frame_buffer.latest()
+        assert buf_frame.shape == (nudged.height, nudged.width, 3)
+
+        # 7. Reset Crop restores full 1920x1080 frame immediately
+        window.reset_crop_button.click()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            cur = window._preview.current_frame
+            if cur is not None and cur.shape == (1080, 1920, 3):
+                break
+            time.sleep(0.01)
+        assert window.preset.crop.enabled is False
+        assert window.preset.crop.width == 1920 and window.preset.crop.height == 1080
+        assert window._preview.current_frame.shape == (1080, 1920, 3)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+
