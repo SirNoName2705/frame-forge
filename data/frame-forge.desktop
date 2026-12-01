@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Frame Forge
+Comment=Local webcam studio with real-time video effects
+Exec=uv run --directory /home/tobias/Tools/frame-forge frame-forge
+Icon=/home/tobias/Tools/frame-forge/docs/images/frame-forge-icon.png
+Terminal=false
+Categories=AudioVideo;Video;Qt;
+StartupNotify=true

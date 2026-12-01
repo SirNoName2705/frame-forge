@@ -22,6 +22,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/frame_forge"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"data/frame-forge.png" = "frame_forge/assets/frame-forge.png"
+
 [tool.hatch.build.targets.sdist]
 include = ["src/frame_forge", "tests", "README.md", "LICENSE", "pyproject.toml"]
 

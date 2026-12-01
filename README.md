@@ -2,6 +2,8 @@
 
 **Local Linux desktop webcam studio with real-time RTX video effects — "EasyEffects, but for video".**
 
+![Frame Forge — real-time webcam effects studio](docs/images/frame-forge-github-banner.jpg)
+
 Frame Forge sits between your physical webcam and every video-call app. You set up the image once (crop, camera controls, effects) in a native Qt window, click **Activate**, and pick *Frame Forge Camera* in Zoom, Teams, Discord or the browser. Switching presets or toggling effects happens per frame, so the virtual camera never disconnects.
 
 ![Frame Forge main window (offscreen render with a synthetic test card)](docs/images/frame-forge-gui.png)
