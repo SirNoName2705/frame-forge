@@ -197,7 +197,7 @@ class PipelineController:
                         self._source_mode,
                         self._source_detail_unlocked(),
                     )
-                self._pending_source_reload.set()
+                    self._pending_source_reload.set()
                 return
 
             self._capture_stop.clear()

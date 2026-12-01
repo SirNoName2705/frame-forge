@@ -296,3 +296,95 @@ def test_gui_sample_loop_startup_and_transition_logging(
     assert "Applied preset 'Kaputt' (previous='Normal Meeting'" in log_text
     assert "Source changed: 'sample_loop' -> 'sample_loop'" in log_text
     assert str(clip_b) in log_text
+
+
+def test_live_test_helper_with_temporary_local_data_and_sample(tmp_path: Path) -> None:
+    """Verify BL-0012: scripts/live_test.sh prints the 5-step guide + manual notes, binds to 1 session log, and keeps data intact."""
+    repo_root = Path(__file__).resolve().parents[2]
+    script = repo_root / "scripts" / "live_test.sh"
+    local_dir = tmp_path / "local"
+    logs_dir = tmp_path / "logs"
+
+    sample_clip = _write_sample_mp4(local_dir / "samples" / "sample.mp4", frames=24)
+    sample_bytes_before = sample_clip.read_bytes()
+
+    store = PresetStore(local_dir / "presets")
+    store.ensure_defaults()
+    custom_preset = store.load("Normal Meeting")
+    custom_preset.name = "User Custom Keep"
+    custom_preset_path = store.save(custom_preset)
+    custom_preset_before = custom_preset_path.read_text(encoding="utf-8")
+
+    env = _base_subproc_env(local_dir, logs_dir, trigger_reexec=False)
+    # Point camera device to a bogus path to guarantee GUI never opens physical camera in Sample Loop startup
+    env["FRAME_FORGE_CAMERA_DEVICE"] = "/dev/v4l/by-id/must-never-be-opened-in-sample-guide"
+
+    # 1. Verify --print-guide exits cleanly without creating session logs and lists all 5 steps + 3 manual steps
+    printed = subprocess.run(
+        [str(script), "--print-guide"],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    guide_out = printed.stdout
+    for expected_token in (
+        "[1/5] SAMPLE",
+        "[2/5] KAPUTT",
+        "[3/5] CROP",
+        "[4/5] EYE CONTACT",
+        "[5/5] VCAM",
+        "[Manuell A] Live-V4L2",
+        "[Manuell B] Mic-Gate",
+        "[Manuell C] Physischer USB-Abziehtest",
+        "source=sample_loop | preset='Normal Meeting'",
+    ):
+        assert expected_token in guide_out
+    assert not list_session_logs(logs_dir)
+
+    # 2. Launch actual guided GUI helper (offscreen) with temporary data & sample
+    proc = subprocess.Popen(
+        [str(script)],
+        cwd=repo_root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        active_log: Path | None = None
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            sessions = list_session_logs(logs_dir)
+            if sessions:
+                candidate = sessions[-1]
+                txt = candidate.read_text(encoding="utf-8")
+                if "Opened sample loop" in txt:
+                    active_log = candidate
+                    break
+            time.sleep(0.05)
+        assert active_log is not None, f"Guided GUI helper did not open sample loop within timeout (rc={proc.poll()})"
+    finally:
+        proc.send_signal(signal.SIGTERM)
+        out, _err = proc.communicate(timeout=10)
+
+    sessions = list_session_logs(logs_dir)
+    assert len(sessions) == 1
+    session_file = sessions[0]
+    assert f"Sitzungslog (dieser Lauf): {session_file}" in out
+    assert guide_out.count("[1/5] SAMPLE") == 1
+    assert out.count(str(session_file)) >= 7, "Every step in the printed guide must point to this run's session log"
+
+    session_text = session_file.read_text(encoding="utf-8")
+    assert "Session started:" in session_text
+    assert "mode=gui source=sample_loop preset='Normal Meeting' usb_watchdog=off" in session_text
+    assert f"Opened sample loop {sample_clip.resolve()}" in session_text
+    assert "must-never-be-opened-in-sample-guide" not in session_text
+    assert "PipelineController shut down cleanly" in session_text
+
+    # Existing clip & user preset must remain untouched
+    assert sample_clip.read_bytes() == sample_bytes_before
+    assert custom_preset_path.read_text(encoding="utf-8") == custom_preset_before
+

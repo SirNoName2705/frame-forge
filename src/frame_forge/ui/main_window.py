@@ -641,10 +641,12 @@ class MainWindow(QMainWindow):
         try:
             if active:
                 mode = self.source_combo.currentData()
-                self.controller.activate(
-                    source_mode=mode,
-                    sample_path=self._sample_paths if mode == "sample_loop" and self._sample_paths else None,
+                sample_arg = (
+                    self._sample_paths
+                    if mode == "sample_loop" and self._sample_paths and not self.controller.is_running
+                    else None
                 )
+                self.controller.activate(source_mode=mode, sample_path=sample_arg)
             else:
                 self.controller.deactivate(stop_preview=False)
             self._refresh_status()
@@ -732,6 +734,8 @@ def run_gui(
     initial_source: str = "camera",
     initial_sample_path: Path | None = None,
 ) -> int:
+    import signal
+
     app = QApplication.instance() or QApplication([])
     window = MainWindow(
         config,
@@ -741,5 +745,12 @@ def run_gui(
         initial_source=initial_source,
         initial_sample_path=initial_sample_path,
     )
+
+    def _request_close(_signum: int, _frame: object) -> None:
+        window.close()
+        app.quit()
+
+    signal.signal(signal.SIGINT, _request_close)
+    signal.signal(signal.SIGTERM, _request_close)
     window.show()
     return app.exec()
