@@ -96,6 +96,20 @@ class CropRect:
         return (x, y, w, h)
 
 
+BLUR_MODE_CHOICES: tuple[tuple[str, str], ...] = (
+    ("bokeh", "Bokeh Blur"),
+    ("studio_dim", "Studio Dim (Dark + Blur)"),
+)
+
+RELIGHT_HDR_CHOICES: dict[str, tuple[str, str]] = {
+    "wooden_studio": ("Warm Studio (Wooden)", "wooden_studio_13_4k.hdr"),
+    "glasshouse": ("Daylight (Glasshouse)", "glasshouse_interior_4k.hdr"),
+    "aft_lounge": ("Soft Lounge (Indoor)", "aft_lounge_4k.hdr"),
+    "eiffel_tower": ("Outdoor Golden Sky", "little_paris_eiffel_tower_4k.hdr"),
+    "street_night": ("Warm Night Street", "cobblestone_street_night_4k.hdr"),
+}
+
+
 @dataclass(slots=True)
 class EffectsSettings:
     """Real-time GPU & software effect parameters (0 ms hot-swappable)."""
@@ -104,31 +118,58 @@ class EffectsSettings:
     eye_contact_alpha: float = 1.0
     eye_contact_lookaway: bool = True
     eye_contact_mic_gate: bool = False
+    eye_contact_mic_source: str = ""
     eye_contact_mic_threshold_db: float = -38.0
     eye_contact_mic_hold_ms: int = 2000
     eye_contact_mic_ramp_ms: int = 200
     eye_size_sensitivity: int = 3
     blur_enabled: bool = False
+    blur_mode: str = "bokeh"
     blur_strength: float = 0.65
+    studio_dim_darkness: float = 0.45
+    relight_enabled: bool = False
+    relight_alpha: float = 0.65
+    relight_hdr: str = "wooden_studio"
+    relight_pan_deg: int = 0
+    relight_brightness: float = 1.0
+    image_tune_enabled: bool = False
+    shadow_lift: float = 0.0
+    color_temp: float = 0.0
+    sharpen_amount: float = 0.0
     fault_sim_enabled: bool = False
     fault_sim_mode: str = "artifact_storm"
     fault_sim_intensity: float = 0.85
     fault_sim_fps_cap: float = 5.0
 
     def sanitized(self) -> EffectsSettings:
+        valid_blur_modes = {slug for slug, _ in BLUR_MODE_CHOICES}
         return EffectsSettings(
             eye_contact_enabled=bool(self.eye_contact_enabled),
             eye_contact_alpha=clamp_float(self.eye_contact_alpha, 0.0, 1.0),
             eye_contact_lookaway=bool(self.eye_contact_lookaway),
             eye_contact_mic_gate=bool(self.eye_contact_mic_gate),
+            eye_contact_mic_source=str(self.eye_contact_mic_source).strip(),
             eye_contact_mic_threshold_db=clamp_float(self.eye_contact_mic_threshold_db, -80.0, 0.0),
             eye_contact_mic_hold_ms=clamp_int(self.eye_contact_mic_hold_ms, 0, 10000),
             eye_contact_mic_ramp_ms=clamp_int(self.eye_contact_mic_ramp_ms, 0, 5000),
             eye_size_sensitivity=clamp_int(self.eye_size_sensitivity, 2, 6),
             blur_enabled=bool(self.blur_enabled),
+            blur_mode=self.blur_mode if self.blur_mode in valid_blur_modes else "bokeh",
             blur_strength=clamp_float(self.blur_strength, 0.0, 1.0),
+            studio_dim_darkness=clamp_float(self.studio_dim_darkness, 0.0, 0.85),
+            relight_enabled=bool(self.relight_enabled),
+            relight_alpha=clamp_float(self.relight_alpha, 0.0, 1.0),
+            relight_hdr=self.relight_hdr if self.relight_hdr in RELIGHT_HDR_CHOICES else "wooden_studio",
+            relight_pan_deg=clamp_int(self.relight_pan_deg, -180, 180),
+            relight_brightness=clamp_float(self.relight_brightness, 0.5, 2.0),
+            image_tune_enabled=bool(self.image_tune_enabled),
+            shadow_lift=clamp_float(self.shadow_lift, 0.0, 1.0),
+            color_temp=clamp_float(self.color_temp, -1.0, 1.0),
+            sharpen_amount=clamp_float(self.sharpen_amount, 0.0, 1.0),
             fault_sim_enabled=bool(self.fault_sim_enabled),
-            fault_sim_mode=self.fault_sim_mode if self.fault_sim_mode in {"freeze_glitch", "heavy_pixelation", "artifact_storm"} else "artifact_storm",
+            fault_sim_mode=self.fault_sim_mode
+            if self.fault_sim_mode in {"freeze_glitch", "heavy_pixelation", "artifact_storm"}
+            else "artifact_storm",
             fault_sim_intensity=clamp_float(self.fault_sim_intensity, 0.0, 1.0),
             fault_sim_fps_cap=clamp_float(self.fault_sim_fps_cap, 1.0, 30.0),
         )

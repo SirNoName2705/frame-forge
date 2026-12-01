@@ -60,6 +60,7 @@ class PipelineMetrics:
     blur_available: bool
     mic_level_db: float
     mic_speaking: bool
+    relighting_available: bool = False
 
 
 class LastGoodFrameBuffer:
@@ -114,7 +115,10 @@ class PipelineController:
         self._crop: CropRect = self._preset.crop
         self._v4l2_settings: V4L2Settings = self._preset.v4l2
         self._usb_watchdog_enabled: bool = config.usb_watchdog_enabled
-        self._mic_monitor = MicMonitor(self._set_mic_level)
+        self._mic_monitor = MicMonitor(
+            self._set_mic_level,
+            target_source=self._preset.effects.eye_contact_mic_source,
+        )
         self._mic_gate = SpeakingGate()
         self._mic_lock = threading.Lock()
         self._mic_level_db = -100.0
@@ -294,6 +298,7 @@ class PipelineController:
     def update_effects(self, effects: EffectsSettings) -> None:
         """Atomically update GPU & fault-sim effect settings (0 ms interruption)."""
         self.effect_chain.update_settings(effects)
+        self._mic_monitor.set_target_source(effects.eye_contact_mic_source)
 
     def update_v4l2(self, v4l2: V4L2Settings) -> bool:
         """Apply V4L2 hardware controls immediately if live camera is active (else store for next open)."""
@@ -311,8 +316,9 @@ class PipelineController:
         self._preset = clean
         effective_watchdog = clean.usb_auto_reconnect or self.config.usb_watchdog_enabled
         self.set_usb_watchdog(effective_watchdog, reason=f"preset:{clean.name}")
+        self._mic_monitor.set_target_source(clean.effects.eye_contact_mic_source)
         if clean.effects.eye_contact_enabled and clean.effects.eye_contact_mic_gate:
-            self._mic_monitor.start()
+            self._mic_monitor.start(clean.effects.eye_contact_mic_source)
         else:
             self._mic_monitor.stop()
         self.update_crop(clean.crop)
@@ -324,7 +330,7 @@ class PipelineController:
         if run_audio_hooks:
             apply_audio_hooks(clean.audio_hooks)
         log.info(
-            "Applied preset '%s' (previous='%s', source=%s, usb_watchdog=%s, crop=%s, eye_contact=%s, blur=%s, kaputt=%s)",
+            "Applied preset '%s' (previous='%s', source=%s, usb_watchdog=%s, crop=%s, eye_contact=%s, blur=%s[%s], relight=%s, tune=%s, kaputt=%s)",
             clean.name,
             prev_name,
             self._source_mode,
@@ -332,6 +338,9 @@ class PipelineController:
             "on" if clean.crop.enabled else "off",
             "on" if clean.effects.eye_contact_enabled else "off",
             "on" if clean.effects.blur_enabled else "off",
+            clean.effects.blur_mode,
+            "on" if clean.effects.relight_enabled else "off",
+            "on" if clean.effects.image_tune_enabled else "off",
             "on" if clean.effects.fault_sim_enabled else "off",
         )
 
@@ -394,6 +403,7 @@ class PipelineController:
             blur_available=caps.blur_available,
             mic_level_db=mic_level_db,
             mic_speaking=mic_speaking,
+            relighting_available=caps.relighting_available,
         )
 
     def _set_mic_level(self, level_db: float) -> None:

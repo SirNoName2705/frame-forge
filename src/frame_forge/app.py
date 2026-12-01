@@ -12,6 +12,7 @@ from pathlib import Path
 
 from frame_forge.config import load_runtime_config
 from frame_forge.effects.eye_contact import preload_eye_contact_session
+from frame_forge.effects.vfx_studio import preload_vfx_studio_session
 from frame_forge.logger import get_log_file_path, get_logger
 from frame_forge.runtime_env import ensure_nvidia_runtime_env
 
@@ -72,6 +73,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--eye-alpha", type=float, default=None, help="Eye Contact blend alpha (0.0..1.0)")
     parser.add_argument("--blur", action="store_true", help="Enable GPU Background Blur override")
     parser.add_argument("--blur-strength", type=float, default=None, help="Blur strength (0.0..1.0)")
+    parser.add_argument("--studio-dim", action="store_true", help="Enable Studio Dim background mode override")
+    parser.add_argument("--relight", action="store_true", help="Enable AI Video Relighting override")
+    parser.add_argument("--relight-alpha", type=float, default=None, help="AI Relighting blend strength (0.0..1.0)")
+    parser.add_argument("--relight-hdr", type=str, default=None, help="AI Relighting HDRI environment slug")
     parser.add_argument("--kaputt", action="store_true", help="Enable Fault Simulation ('Kaputt') override")
     parser.add_argument("--usb-watchdog", action="store_true", help="Enable USB camera hot-reconnect watchdog")
     return parser
@@ -81,13 +86,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    # 1. Bootstrap linker environment & preload native AR SDK BEFORE importing cv2/numpy
+    # 1. Bootstrap linker environment & preload native AR/VFX SDKs BEFORE importing cv2/numpy/PySide6
     ensure_nvidia_runtime_env(allow_reexec=True)
     cfg = load_runtime_config()
     if args.usb_watchdog:
         cfg = replace(cfg, usb_watchdog_enabled=True)
 
     preload_eye_contact_session(arsdk_dir=cfg.paths.arsdk_dir, gpu_id=cfg.gpu_id)
+    preload_vfx_studio_session(
+        arsdk_dir=cfg.paths.arsdk_dir,
+        vfxsdk_dir=cfg.paths.vfxsdk_dir,
+        gpu_id=cfg.gpu_id,
+    )
     log = get_logger("app")
 
     # 2. Now safe to import modules using numpy / cv2 / yaml
@@ -113,6 +123,15 @@ def main(argv: list[str] | None = None) -> int:
         fx.blur_enabled = True
     if args.blur_strength is not None:
         fx.blur_strength = args.blur_strength
+    if args.studio_dim:
+        fx.blur_enabled = True
+        fx.blur_mode = "studio_dim"
+    if args.relight:
+        fx.relight_enabled = True
+    if args.relight_alpha is not None:
+        fx.relight_alpha = args.relight_alpha
+    if args.relight_hdr is not None:
+        fx.relight_hdr = args.relight_hdr
     if args.kaputt:
         fx.fault_sim_enabled = True
     if cfg.usb_watchdog_enabled:
@@ -204,13 +223,14 @@ def main(argv: list[str] | None = None) -> int:
 
         metrics = controller.get_metrics()
         log.info(
-            "Headless run finished: captured=%d written=%d fps=%.1f proc=%.2fms (eye_sdk=%s blur_gpu=%s)",
+            "Headless run finished: captured=%d written=%d fps=%.1f proc=%.2fms (eye_sdk=%s blur_gpu=%s relight_gpu=%s)",
             metrics.frames_captured,
             metrics.frames_written,
             metrics.capture_fps,
             metrics.process_ms,
             metrics.eye_contact_available,
             metrics.blur_available,
+            metrics.relighting_available,
         )
     finally:
         controller.shutdown()

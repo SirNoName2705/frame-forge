@@ -1,4 +1,4 @@
-"""Atomic 0 ms hot-swappable effect chain combining Eye Contact, Background Blur, and Fault Sim."""
+"""Atomic 0 ms hot-swappable effect chain: Eye Contact -> VFX Relighting/Blur/StudioDim -> Image Tune -> Fault Sim."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import numpy as np
 from frame_forge.effects.blur import BackgroundBlurEffect
 from frame_forge.effects.eye_contact import EyeContactEffect
 from frame_forge.effects.fault_sim import FaultSimEffect
+from frame_forge.effects.image_tune import ImageTuneEffect
+from frame_forge.effects.vfx_studio import VFXStudioEngine
 from frame_forge.presets import EffectsSettings
 
 
@@ -20,6 +22,8 @@ class EffectCapabilities:
 
     eye_contact_available: bool
     blur_available: bool
+    relighting_available: bool = False
+    vfx_blur_available: bool = False
 
 
 class EffectChain:
@@ -35,14 +39,22 @@ class EffectChain:
         self._settings_lock = threading.Lock()
 
         self.eye_contact = EyeContactEffect(arsdk_dir=nvidia_dir / "arsdk", gpu_id=gpu_id)
-        self.blur = BackgroundBlurEffect(nvidia_dir=nvidia_dir, gpu_id=gpu_id)
+        self.vfx_studio = VFXStudioEngine(nvidia_dir=nvidia_dir, gpu_id=gpu_id)
+        # Only load MODNet TensorRT fallback when native VFX AIGS + GPU Blur is not provisioned
+        self.blur: BackgroundBlurEffect | None = (
+            None if self.vfx_studio.blur_available else BackgroundBlurEffect(nvidia_dir=nvidia_dir, gpu_id=gpu_id)
+        )
+        self.image_tune = ImageTuneEffect()
         self.fault_sim = FaultSimEffect()
 
     @property
     def capabilities(self) -> EffectCapabilities:
+        modnet_ok = self.blur.is_available if self.blur is not None else False
         return EffectCapabilities(
             eye_contact_available=self.eye_contact.is_available,
-            blur_available=self.blur.is_available,
+            blur_available=bool(self.vfx_studio.blur_available or modnet_ok),
+            relighting_available=self.vfx_studio.relighting_available,
+            vfx_blur_available=self.vfx_studio.blur_available,
         )
 
     def get_settings(self) -> EffectsSettings:
@@ -62,7 +74,6 @@ class EffectChain:
 
     def process_with_settings(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
         """Process one frame using an immutable per-frame settings snapshot."""
-
         # When Fault Sim ('Kaputt') is active, skip GPU AI models to save power and maximize alibi look
         if cfg.fault_sim_enabled and cfg.fault_sim_intensity > 0.01:
             return self.fault_sim.apply(
@@ -72,7 +83,6 @@ class EffectChain:
                 fps_cap=cfg.fault_sim_fps_cap,
                 mode=cfg.fault_sim_mode,
             )
-        # Clear any held fault frame immediately when fault_sim is off
         self.fault_sim.apply(frame, enabled=False)
 
         out = frame
@@ -84,15 +94,41 @@ class EffectChain:
                 lookaway=cfg.eye_contact_lookaway,
             )
 
-        if cfg.blur_enabled and cfg.blur_strength > 0.01:
+        if self.vfx_studio.blur_available:
+            out = self.vfx_studio.apply(
+                out,
+                blur_enabled=cfg.blur_enabled,
+                blur_mode=cfg.blur_mode,
+                blur_strength=cfg.blur_strength,
+                studio_dim_darkness=cfg.studio_dim_darkness,
+                relight_enabled=cfg.relight_enabled,
+                relight_alpha=cfg.relight_alpha,
+                relight_hdr=cfg.relight_hdr,
+                relight_pan_deg=cfg.relight_pan_deg,
+                relight_brightness=cfg.relight_brightness,
+            )
+        elif self.blur is not None and cfg.blur_enabled:
             out = self.blur.apply(
                 out,
                 enabled=True,
                 strength=cfg.blur_strength,
+                mode=cfg.blur_mode,
+                studio_dim_darkness=cfg.studio_dim_darkness,
+            )
+
+        if cfg.image_tune_enabled:
+            out = self.image_tune.apply(
+                out,
+                enabled=True,
+                shadow_lift=cfg.shadow_lift,
+                color_temp=cfg.color_temp,
+                sharpen_amount=cfg.sharpen_amount,
             )
 
         return out
 
     def close(self) -> None:
-        self.blur.close()
+        if self.blur is not None:
+            self.blur.close()
+        self.vfx_studio.close()
         self.eye_contact.close()

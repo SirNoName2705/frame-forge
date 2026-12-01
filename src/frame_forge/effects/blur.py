@@ -182,9 +182,16 @@ class BackgroundBlurEffect:
     def is_available(self) -> bool:
         return self._ready
 
-    def apply(self, bgr_frame: np.ndarray, enabled: bool = True, strength: float = 0.65) -> np.ndarray:
-        """Segment foreground person on GPU 0 and composite over strength-adjusted bokeh background."""
-        if not enabled or strength <= 0.01 or not self._ready:
+    def apply(
+        self,
+        bgr_frame: np.ndarray,
+        enabled: bool = True,
+        strength: float = 0.65,
+        mode: str = "bokeh",
+        studio_dim_darkness: float = 0.45,
+    ) -> np.ndarray:
+        """Segment foreground person on GPU 0 and composite over bokeh or Studio Dim background."""
+        if not enabled or (strength <= 0.01 and mode != "studio_dim") or not self._ready:
             return bgr_frame
 
         with self._lock:
@@ -229,10 +236,16 @@ class BackgroundBlurEffect:
 
                 down_w = max(32, w // 4)
                 down_h = max(32, h // 4)
-                ksize = max(3, round(float(strength) * 28.0) * 2 + 1)
                 bg_small = cv2.resize(bgr_frame, (down_w, down_h), interpolation=cv2.INTER_LINEAR)
-                bg_small = cv2.blur(bg_small, (ksize, ksize), borderType=cv2.BORDER_REPLICATE)
-                bg_small = cv2.blur(bg_small, (ksize, ksize), borderType=cv2.BORDER_REPLICATE)
+                if strength > 0.01:
+                    ksize = max(3, round(float(strength) * 28.0) * 2 + 1)
+                    bg_small = cv2.blur(bg_small, (ksize, ksize), borderType=cv2.BORDER_REPLICATE)
+                    bg_small = cv2.blur(bg_small, (ksize, ksize), borderType=cv2.BORDER_REPLICATE)
+                if mode == "studio_dim" and studio_dim_darkness > 0.01:
+                    gain = max(0.15, 1.0 - float(studio_dim_darkness))
+                    gray = cv2.cvtColor(bg_small, cv2.COLOR_BGR2GRAY)
+                    desat = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+                    bg_small = cv2.addWeighted(bg_small, 0.65 * gain, desat, 0.35 * gain, 0.0)
                 bg_blur = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
 
                 return cv2.blendLinear(bgr_frame, bg_blur, fg_weight, bg_weight)
