@@ -7,11 +7,12 @@ import signal
 import threading
 import time
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 from frame_forge.config import load_runtime_config
 from frame_forge.effects.eye_contact import preload_eye_contact_session
-from frame_forge.logger import get_logger
+from frame_forge.logger import get_log_file_path, get_logger
 from frame_forge.runtime_env import ensure_nvidia_runtime_env
 
 
@@ -96,23 +97,6 @@ def main(argv: list[str] | None = None) -> int:
     store = PresetStore(cfg.paths.presets_dir)
     presets = store.ensure_defaults()
 
-    if args.list_presets:
-        for p in presets:
-            log.info("Preset: %s (eye=%s, blur=%s, kaputt=%s)", p.name, p.effects.eye_contact_enabled, p.effects.blur_enabled, p.effects.fault_sim_enabled)
-        return 0
-
-    if args.record_sample is not None:
-        out_file = args.sample_file or (cfg.paths.samples_dir / "sample.mp4")
-        record_standalone_sample_clip(
-            output_path=out_file,
-            camera_device=cfg.camera_device,
-            duration_seconds=max(1.0, float(args.record_sample)),
-            width=cfg.width,
-            height=cfg.height,
-            fps=cfg.fps,
-        )
-        return 0
-
     selected_preset: Preset
     if args.preset:
         selected_preset = store.load(args.preset)
@@ -131,7 +115,48 @@ def main(argv: list[str] | None = None) -> int:
         fx.blur_strength = args.blur_strength
     if args.kaputt:
         fx.fault_sim_enabled = True
+    if cfg.usb_watchdog_enabled:
+        selected_preset.usb_auto_reconnect = True
     selected_preset = selected_preset.sanitized()
+
+    if args.list_presets:
+        run_mode = "list_presets"
+    elif args.record_sample is not None:
+        run_mode = "record_sample"
+    elif args.headless:
+        run_mode = "headless"
+    else:
+        run_mode = "gui"
+
+    effective_watchdog = bool(selected_preset.usb_auto_reconnect or cfg.usb_watchdog_enabled)
+    initial_source_name = "camera" if args.record_sample is not None else args.source
+    started_at = datetime.now().astimezone().isoformat(timespec="milliseconds")
+    log.info(
+        "Session started: started_at=%s mode=%s source=%s preset='%s' usb_watchdog=%s log=%s",
+        started_at,
+        run_mode,
+        initial_source_name,
+        selected_preset.name,
+        "on" if effective_watchdog else "off",
+        get_log_file_path(),
+    )
+
+    if args.list_presets:
+        for p in presets:
+            log.info("Preset: %s (eye=%s, blur=%s, kaputt=%s)", p.name, p.effects.eye_contact_enabled, p.effects.blur_enabled, p.effects.fault_sim_enabled)
+        return 0
+
+    if args.record_sample is not None:
+        out_file = args.sample_file or (cfg.paths.samples_dir / "sample.mp4")
+        record_standalone_sample_clip(
+            output_path=out_file,
+            camera_device=cfg.camera_device,
+            duration_seconds=max(1.0, float(args.record_sample)),
+            width=cfg.width,
+            height=cfg.height,
+            fps=cfg.fps,
+        )
+        return 0
 
     if not args.headless:
         try:
@@ -142,7 +167,16 @@ def main(argv: list[str] | None = None) -> int:
                 "Use `frame-forge --headless --activate` to run the video pipeline from CLI."
             )
             return 2
-        return int(run_gui(config=cfg, preset_store=store, initial_preset=selected_preset, auto_activate=args.activate))
+        return int(
+            run_gui(
+                config=cfg,
+                preset_store=store,
+                initial_preset=selected_preset,
+                auto_activate=args.activate,
+                initial_source=args.source,
+                initial_sample_path=args.sample_file,
+            )
+        )
 
     controller = PipelineController(config=cfg, initial_preset=selected_preset)
     stop_event = threading.Event()
@@ -155,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         sample_path = args.sample_file or (cfg.paths.samples_dir / "sample.mp4")
+        controller._source_mode = args.source
         controller.apply_preset(selected_preset, run_audio_hooks=True)
         if args.activate:
             controller.activate(source_mode=args.source, sample_path=sample_path)

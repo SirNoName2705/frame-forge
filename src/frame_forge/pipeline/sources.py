@@ -157,6 +157,10 @@ class LiveCameraSource:
             # Once a previously live stream fails, release the stale descriptor immediately.
             # The virtual camera continues emitting LastGoodFrameBuffer independently.
             if self.usb_watchdog_enabled and self._has_received_frame and self._cap is not None:
+                log.warning(
+                    "USB watchdog: live camera read failed on %s; releasing capture handle immediately while VCam holds last good frame",
+                    self._resolved_device,
+                )
                 self._close_unlocked(quiet=True)
                 self._has_received_frame = False
             now = time.monotonic()
