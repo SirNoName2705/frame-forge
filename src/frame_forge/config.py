@@ -133,6 +133,10 @@ def resolve_paths(local_dir_override: str | Path | None = None) -> AppPaths:
         samples_dir = local_dir / "samples"
         logs_dir = (xdg_state / "frame-forge" / "logs").resolve()
 
+    env_logs = os.environ.get("FRAME_FORGE_LOGS_DIR")
+    if env_logs:
+        logs_dir = Path(env_logs).expanduser().resolve()
+
     return AppPaths(
         portable_root=portable_root,
         local_dir=local_dir,

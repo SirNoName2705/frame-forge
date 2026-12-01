@@ -44,8 +44,16 @@ class MainWindow(QMainWindow):
     record_finished = Signal(str)
     crop_changed = Signal(object)
 
-    def __init__(self, config: RuntimeConfig, preset_store: PresetStore, initial_preset: Preset,
-                 auto_activate: bool = False, controller: PipelineController | None = None) -> None:
+    def __init__(
+        self,
+        config: RuntimeConfig,
+        preset_store: PresetStore,
+        initial_preset: Preset,
+        auto_activate: bool = False,
+        controller: PipelineController | None = None,
+        initial_source: str = "camera",
+        initial_sample_path: Path | None = None,
+    ) -> None:
         super().__init__()
         self.setWindowTitle("Frame Forge")
         self.resize(1280, 820)
@@ -69,8 +77,34 @@ class MainWindow(QMainWindow):
         self.controller.register_preview_callback(self._on_processed_preview_frame, raw=False)
         self._build_ui()
         self._sync_ui(refresh_audio=True)
+
+        start_mode = "camera"
+        if initial_source == "sample_loop":
+            if initial_sample_path is not None and initial_sample_path.is_file():
+                self._sample_paths = (initial_sample_path.resolve(),)
+            else:
+                available = self._library()
+                legacy = self.config.paths.samples_dir / "sample.mp4"
+                if available:
+                    self._sample_paths = (legacy,) if legacy in available else (available[0],)
+            if self._sample_paths:
+                start_mode = "sample_loop"
+                blocker = QSignalBlocker(self.source_combo)
+                self.source_combo.setCurrentIndex(max(self.source_combo.findData("sample_loop"), 0))
+                del blocker
+            else:
+                log.warning(
+                    "Sample loop requested at startup, but no clips found in %s; falling back to Live Camera",
+                    self.config.paths.samples_dir,
+                )
+                self.record_status.setText("Sample folder is empty. Record a sample first.")
+
+        self.controller._source_mode = start_mode
         self.controller.apply_preset(self.preset)
-        self.controller.start_preview()
+        self.controller.start_preview(
+            source_mode=start_mode,
+            sample_path=self._sample_paths if start_mode == "sample_loop" else None,
+        )
         if auto_activate:
             self._toggle_active(True)
         self._timer = QTimer(self)
@@ -516,8 +550,13 @@ class MainWindow(QMainWindow):
         self.preset.audio_hooks = self._collect_audio_hooks()
 
     def _set_watchdog(self, enabled: bool) -> None:
+        from dataclasses import replace
+
         self.preset.usb_auto_reconnect = enabled
-        self.controller.set_usb_watchdog(enabled)
+        if not enabled and self.config.usb_watchdog_enabled:
+            self.config = replace(self.config, usb_watchdog_enabled=False)
+            self.controller.config = self.config
+        self.controller.set_usb_watchdog(enabled, reason="ui_checkbox")
 
     def _library(self) -> tuple[Path, ...]:
         return tuple(sorted(path for path in self.config.paths.samples_dir.iterdir()
@@ -601,7 +640,11 @@ class MainWindow(QMainWindow):
     def _toggle_active(self, active: bool) -> None:
         try:
             if active:
-                self.controller.activate(source_mode=self.source_combo.currentData())
+                mode = self.source_combo.currentData()
+                self.controller.activate(
+                    source_mode=mode,
+                    sample_path=self._sample_paths if mode == "sample_loop" and self._sample_paths else None,
+                )
             else:
                 self.controller.deactivate(stop_preview=False)
             self._refresh_status()
@@ -648,9 +691,11 @@ class MainWindow(QMainWindow):
         return True
 
     def _delete_preset(self) -> None:
-        path = self.store.path_for(self.preset.name)
+        deleted_name = self.preset.name
+        path = self.store.path_for(deleted_name)
         if path.is_file():
             path.unlink()
+            log.info("Deleted preset '%s' (%s)", deleted_name, path)
         remaining = self.store.list_presets()
         self.preset = remaining[0] if remaining else Preset()
         if not remaining:
@@ -679,9 +724,22 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
-def run_gui(config: RuntimeConfig, preset_store: PresetStore, initial_preset: Preset,
-            auto_activate: bool = False) -> int:
+def run_gui(
+    config: RuntimeConfig,
+    preset_store: PresetStore,
+    initial_preset: Preset,
+    auto_activate: bool = False,
+    initial_source: str = "camera",
+    initial_sample_path: Path | None = None,
+) -> int:
     app = QApplication.instance() or QApplication([])
-    window = MainWindow(config, preset_store, initial_preset, auto_activate=auto_activate)
+    window = MainWindow(
+        config,
+        preset_store,
+        initial_preset,
+        auto_activate=auto_activate,
+        initial_source=initial_source,
+        initial_sample_path=initial_sample_path,
+    )
     window.show()
     return app.exec()

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from frame_forge.config import AppPaths, resolve_paths
-from frame_forge.logger import configure_logging, get_logger
+from frame_forge.logger import SESSION_LOG_ENV, configure_logging, get_logger
 
 _BOOTSTRAP_GUARD_ENV = "_FRAME_FORGE_ENV_BOOTSTRAPPED"
 
@@ -73,7 +73,7 @@ def ensure_nvidia_runtime_env(allow_reexec: bool = True) -> AppPaths:
     """Ensure dynamic-linker env vars for ./local/nvidia/arsdk are active via one-shot execve."""
     paths = resolve_paths()
     paths.ensure_dirs()
-    configure_logging(logs_dir=paths.logs_dir)
+    session_log = configure_logging(logs_dir=paths.logs_dir)
     log = get_logger("runtime_env")
 
     updates = compute_required_env_updates(paths)
@@ -89,6 +89,7 @@ def ensure_nvidia_runtime_env(allow_reexec: bool = True) -> AppPaths:
     new_env = os.environ.copy()
     new_env.update(updates)
     new_env[_BOOTSTRAP_GUARD_ENV] = "1"
-    log.info("Re-execing process once to activate local NVIDIA runtime linker paths")
+    new_env[SESSION_LOG_ENV] = str(session_log)
+    log.info("Re-execing process once to activate local NVIDIA runtime linker paths (session_log=%s)", session_log)
     os.execve(sys.executable, [sys.executable, *sys.argv], new_env)
     return paths

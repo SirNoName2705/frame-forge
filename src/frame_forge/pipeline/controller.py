@@ -40,6 +40,12 @@ def apply_pre_crop(frame: np.ndarray, crop: CropRect) -> np.ndarray:
     return np.ascontiguousarray(frame[y : y + ch, x : x + cw])
 
 
+def _describe_sample_path(sample_path: Path | tuple[Path, ...]) -> str:
+    if isinstance(sample_path, Path):
+        return str(sample_path)
+    return ", ".join(str(p) for p in sample_path)
+
+
 @dataclass(frozen=True, slots=True)
 class PipelineMetrics:
     """Live telemetry snapshot for GUI status bars and diagnostics."""
@@ -169,14 +175,28 @@ class PipelineController:
             target = self._raw_preview_callbacks if raw else self._preview_callbacks
             target.append(callback)
 
+    def _source_detail_unlocked(self) -> str:
+        if self._source_mode == "sample_loop":
+            return _describe_sample_path(self._sample_path)
+        return self.config.camera_device
+
     def start_preview(self, source_mode: str | None = None, sample_path: Path | tuple[Path, ...] | None = None) -> None:
         """Start capture + effect processing loop (local preview) without opening /dev/video10 yet."""
         with self._state_lock:
+            prev_mode = self._source_mode
+            prev_sample = self._sample_path
             if source_mode is not None:
                 self._source_mode = source_mode
             if sample_path is not None:
                 self._sample_path = sample_path
             if self.is_running:
+                if self._source_mode != prev_mode or self._sample_path != prev_sample:
+                    log.info(
+                        "Source changed: '%s' -> '%s' (target=%s)",
+                        prev_mode,
+                        self._source_mode,
+                        self._source_detail_unlocked(),
+                    )
                 self._pending_source_reload.set()
                 return
 
@@ -185,7 +205,13 @@ class PipelineController:
             thread = threading.Thread(target=self._capture_loop, name="ff-capture-pipeline", daemon=True)
             self._capture_thread = thread
             thread.start()
-            log.info("Started capture pipeline (source=%s)", self._source_mode)
+            log.info(
+                "Started capture pipeline (source=%s, target=%s, preset='%s', usb_watchdog=%s)",
+                self._source_mode,
+                self._source_detail_unlocked(),
+                self._preset.name,
+                "on" if self._usb_watchdog_enabled else "off",
+            )
 
     def activate(self, source_mode: str | None = None, sample_path: Path | tuple[Path, ...] | None = None) -> None:
         """Activate /dev/video10 virtual camera output (opens once, 0 ms interruption until deactivate)."""
@@ -238,17 +264,28 @@ class PipelineController:
         if source_mode not in {"camera", "sample_loop"}:
             raise ValueError(f"Unsupported source_mode: {source_mode}")
         with self._state_lock:
+            prev_mode = self._source_mode
             self._source_mode = source_mode
             if sample_path is not None:
                 self._sample_path = sample_path
+            target_detail = self._source_detail_unlocked()
             self._pending_source_reload.set()
-        log.info("Requested hot source switch to '%s'", source_mode)
+        log.info("Source changed: '%s' -> '%s' (target=%s)", prev_mode, source_mode, target_detail)
 
-    def set_usb_watchdog(self, enabled: bool) -> None:
+    def set_usb_watchdog(self, enabled: bool, *, reason: str = "update") -> None:
+        new_state = bool(enabled)
         with self._state_lock:
-            self._usb_watchdog_enabled = bool(enabled)
+            prev_state = self._usb_watchdog_enabled
+            self._usb_watchdog_enabled = new_state
             if isinstance(self._active_source, LiveCameraSource):
-                self._active_source.usb_watchdog_enabled = bool(enabled)
+                self._active_source.usb_watchdog_enabled = new_state
+        if new_state != prev_state:
+            log.info(
+                "USB watchdog state changed: %s -> %s (reason=%s)",
+                "on" if prev_state else "off",
+                "on" if new_state else "off",
+                reason,
+            )
 
     def update_crop(self, crop: CropRect) -> None:
         """Atomically update Stage-1 Pre-Crop rectangle (0 ms interruption)."""
@@ -270,8 +307,10 @@ class PipelineController:
     def apply_preset(self, preset: Preset, run_audio_hooks: bool = True) -> None:
         """Apply a complete Preset (Pre-Crop + Effects + V4L2 + optional Audio hooks) in 0 ms."""
         clean = preset.sanitized()
+        prev_name = self._preset.name
         self._preset = clean
-        self.set_usb_watchdog(clean.usb_auto_reconnect or self.config.usb_watchdog_enabled)
+        effective_watchdog = clean.usb_auto_reconnect or self.config.usb_watchdog_enabled
+        self.set_usb_watchdog(effective_watchdog, reason=f"preset:{clean.name}")
         if clean.effects.eye_contact_enabled and clean.effects.eye_contact_mic_gate:
             self._mic_monitor.start()
         else:
@@ -284,7 +323,17 @@ class PipelineController:
             self._v4l2_settings = clean.v4l2
         if run_audio_hooks:
             apply_audio_hooks(clean.audio_hooks)
-        log.info("Applied preset '%s'", clean.name)
+        log.info(
+            "Applied preset '%s' (previous='%s', source=%s, usb_watchdog=%s, crop=%s, eye_contact=%s, blur=%s, kaputt=%s)",
+            clean.name,
+            prev_name,
+            self._source_mode,
+            "on" if self._usb_watchdog_enabled else "off",
+            "on" if clean.crop.enabled else "off",
+            "on" if clean.effects.eye_contact_enabled else "off",
+            "on" if clean.effects.blur_enabled else "off",
+            "on" if clean.effects.fault_sim_enabled else "off",
+        )
 
     def record_sample(self, duration_seconds: float = 10.0, filename: str = "sample.mp4",
                       progress: Callable[[int], None] | None = None,
