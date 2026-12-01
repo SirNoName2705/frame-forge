@@ -61,21 +61,29 @@ def main(out: Path) -> None:
         paths.ensure_dirs()
         store = PresetStore(paths.presets_dir)
         store.ensure_defaults()
-        preset = store.load("Fancy Eyes")
+        preset = store.load("Studio Relight")
         controller = Mock()
         controller.is_active = False
         controller.get_metrics.return_value = Mock(
             capture_fps=30.0, process_ms=9.8, active=False, mic_level_db=-60.0, mic_speaking=False,
         )
-        controller.capabilities = Mock(eye_contact_available=True, blur_available=True)
+        controller.capabilities = Mock(
+            eye_contact_available=True, blur_available=True, relighting_available=True,
+        )
         config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=1920,
                                height=1080, fps=30)
         window = MainWindow(config, store, preset, controller=controller)
         window.resize(1440, 900)
         window.show()
+        window.tabs.setCurrentIndex(1)  # Lighting & Color tab
+        window._refresh_status()
         for _ in range(5):
             app.processEvents()
-        window._preview.set_frame(test_card())
+        card = test_card()
+        raw_card = cv2.addWeighted(card, 0.78, np.zeros_like(card), 0.22, -12)
+        window._on_raw_preview_frame(raw_card)
+        window._on_processed_preview_frame(card)
+        window.set_preview_mode("split")
         for _ in range(5):
             app.processEvents()
         window.grab().save(str(out))

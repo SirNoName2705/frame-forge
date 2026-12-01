@@ -511,4 +511,239 @@ def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
         app.processEvents()
 
 
+def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(
+        "frame_forge.ui.main_window.list_easyeffects_presets",
+        lambda: (["1\tOutput_safe"], ["1\tSTT_clean_input"]),
+    )
+    monkeypatch.setattr(
+        "frame_forge.ui.main_window.list_pipewire_devices",
+        lambda: (
+            [AudioNode(node_id=69, name="[G533 Wireless Headset Dongle] Analog Stereo", is_default=True)],
+            [
+                AudioNode(node_id=70, name="Rode Wireless Mic Analog Mono", is_default=True),
+                AudioNode(node_id=226, name="Terra HD1080PC Camera Analog Stereo", is_default=False),
+            ],
+        ),
+    )
+    applied_hooks: list[object] = []
+    monkeypatch.setattr("frame_forge.ui.main_window.apply_audio_hooks", lambda h: applied_hooks.append(h))
+
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    store = PresetStore(paths.presets_dir)
+    store.ensure_defaults()
+    preset = store.load("Fancy Eyes")
+
+    controller = Mock()
+    controller.is_active = False
+    controller.v4l2_controller = Mock()
+    controller.get_metrics.return_value = Mock(
+        capture_fps=30.0,
+        process_ms=8.4,
+        active=True,
+        mic_level_db=-32.0,
+        mic_speaking=True,
+    )
+    controller.capabilities = Mock(
+        eye_contact_available=True,
+        blur_available=True,
+        relighting_available=True,
+    )
+
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=1920, height=1080, fps=30)
+    window = MainWindow(config, store, preset, controller=controller)
+    try:
+        app.processEvents()
+        window._refresh_status()
+        assert "Relight ready" in window.status.text()
+
+        # EasyEffects and PipeWire combos contain clean names (no '1\t' or '226: ' noise)
+        ee_in_items = [window.ee_input.itemText(i) for i in range(window.ee_input.count())]
+        assert ee_in_items == ["", "STT_clean_input"]
+        src_items = [window.audio_source.itemText(i) for i in range(window.audio_source.count())]
+        assert "Terra HD1080PC Camera Analog Stereo" in src_items
+
+        # Select Terra camera mic specifically for the Eye Contact Mic Gate
+        terra_idx = window.mic_source_combo.findData("Terra HD1080PC Camera Analog Stereo")
+        assert terra_idx >= 1
+        controller.apply_preset.reset_mock()
+        window.mic_source_combo.setCurrentIndex(terra_idx)
+        assert window.preset.effects.eye_contact_mic_source == "Terra HD1080PC Camera Analog Stereo"
+        controller.apply_preset.assert_called_once_with(window.preset, run_audio_hooks=False)
+
+        # Configure Studio Dim + AI Video Relighting + Image Tune
+        window.blur_mode_combo.setCurrentIndex(window.blur_mode_combo.findData("studio_dim"))
+        window.studio_dim_darkness.setValue(55)
+        window.relight_enabled.setChecked(True)
+        window.relight_hdr_combo.setCurrentIndex(window.relight_hdr_combo.findData("glasshouse"))
+        window.relight_alpha.setValue(48)
+        window.relight_pan.setValue(-60)
+        window.relight_brightness.setValue(120)
+        window.image_tune_enabled.setChecked(True)
+        window.shadow_lift.setValue(40)
+        window.color_temp.setValue(35)
+        window.sharpen_amount.setValue(50)
+
+        assert window.relight_alpha_label.text() == "48%"
+        assert window.relight_pan_label.text() == "-60°"
+        assert window.relight_brightness_label.text() == "120%"
+        assert window.shadow_lift_label.text() == "40%"
+        assert window.color_temp_label.text() == "35"
+        assert window.sharpen_amount_label.text() == "50%"
+
+        # Live audio hook switching with Terra HD1080PC Camera mic
+        window.audio_source.setCurrentText("Terra HD1080PC Camera Analog Stereo")
+        assert len(applied_hooks) == 0  # checkbox still off
+        window.devices_enabled.setChecked(True)
+        assert len(applied_hooks) == 1
+        assert applied_hooks[-1].default_audio_source == "Terra HD1080PC Camera Analog Stereo"
+
+        window.ee_input.setCurrentText("STT_clean_input")
+        window.apply_audio_button.click()
+        assert applied_hooks[-1].switch_easyeffects is True
+        assert applied_hooks[-1].easyeffects_input_preset == "STT_clean_input"
+
+        # Save & reload full preset roundtrip
+        _find_button(window, "Save").click()
+        reloaded = store.load("Fancy Eyes")
+        fx = reloaded.effects
+        assert fx.eye_contact_mic_source == "Terra HD1080PC Camera Analog Stereo"
+        assert fx.blur_mode == "studio_dim"
+        assert fx.studio_dim_darkness == pytest.approx(0.55)
+        assert fx.relight_enabled is True
+        assert fx.relight_hdr == "glasshouse"
+        assert fx.relight_alpha == pytest.approx(0.48)
+        assert fx.relight_pan_deg == -60
+        assert fx.relight_brightness == pytest.approx(1.20)
+        assert fx.image_tune_enabled is True
+        assert fx.shadow_lift == pytest.approx(0.40)
+        assert fx.color_temp == pytest.approx(0.35)
+        assert fx.sharpen_amount == pytest.approx(0.50)
+
+        # Reset Lighting & Image Tune button restores clean defaults without touching blur/mic
+        window.reset_lighting_button.click()
+        assert window.preset.effects.relight_enabled is False
+        assert window.preset.effects.image_tune_enabled is False
+        assert window.preset.effects.blur_mode == "studio_dim"
+        assert window.preset.effects.eye_contact_mic_source == "Terra HD1080PC Camera Analog Stereo"
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_split_before_after_drag_and_hold_before_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    import numpy as np
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from frame_forge.pipeline import PipelineController, sources
+    from frame_forge.presets import CropRect
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.main_window.list_easyeffects_presets", lambda: ([], []))
+    monkeypatch.setattr("frame_forge.ui.main_window.list_pipewire_devices", lambda: ([], []))
+
+    class NeutralGrayCamera:
+        def __init__(self, **_kwargs: object) -> None:
+            self._frame = np.full((180, 320, 3), 128, dtype=np.uint8)
+            self._frame[:20, :] = (0, 0, 240)  # outer border cropped away by pre-crop
+
+        def open(self) -> None:
+            pass
+
+        def read(self) -> np.ndarray:
+            time.sleep(0.004)
+            return self._frame.copy()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(sources, "LiveCameraSource", NeutralGrayCamera)
+    monkeypatch.setattr("frame_forge.pipeline.controller.LiveCameraSource", NeutralGrayCamera)
+
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=320, height=180, fps=30)
+    store = PresetStore(paths.presets_dir)
+    initial = Preset(
+        name="Before After Check",
+        crop=CropRect(enabled=True, x=60, y=30, width=200, height=120),
+        effects=EffectsSettings(
+            eye_contact_enabled=False,
+            blur_enabled=False,
+            relight_enabled=False,
+            image_tune_enabled=True,
+            color_temp=1.0,  # warm shift: boosts Red channel, lowers Blue channel
+        ),
+    )
+    controller = PipelineController(config=config, initial_preset=initial)
+    window = MainWindow(config, store, initial, controller=controller)
+    window.show()
+    preview = window._preview
+    preview.setFixedSize(400, 240)
+    app.processEvents()
+
+    try:
+        def wait_preview(predicate, timeout: float = 3.0) -> None:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                app.processEvents()
+                cur = preview.current_frame
+                if cur is not None and predicate(cur):
+                    return
+                time.sleep(0.01)
+            raise AssertionError("Preview predicate did not become true within timeout")
+
+        # 1. Processed mode: entire 200x120 pre-cropped frame has warm shift (R > 140, B < 115)
+        wait_preview(lambda f: f.shape == (120, 200, 3) and int(f[60, 20, 2]) > 140 and int(f[60, 20, 0]) < 115)
+
+        # 2. Split Before / After: left side is neutral gray (128,128,128), right side is warm processed!
+        window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("split"))
+        app.processEvents()
+        assert window.preview_mode == "split"
+        wait_preview(
+            lambda f: f.shape == (120, 200, 3)
+            and abs(int(f[60, 20, 2]) - 128) <= 2
+            and int(f[60, 180, 2]) > 140
+        )
+
+        # Meanwhile virtual camera buffer stays 100% processed (even on the left side!)
+        vcam_buf, _ = controller.frame_buffer.latest()
+        assert int(vcam_buf[60, 20, 2]) > 140
+
+        # 3. Dragging split wipe line to ~25% moves the boundary left so x=80 becomes processed
+        rect = preview._image_rect()
+        p_quarter = QPoint(rect.x() + rect.width() // 4, rect.y() + rect.height() // 2)
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p_quarter)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p_quarter)
+        app.processEvents()
+        assert 0.20 <= preview.split_ratio <= 0.30
+        assert int(preview.current_frame[60, 80, 2]) > 140
+
+        # 4. Press & Hold "Hold: Before" shows full raw pre-cropped frame; release restores Split mode
+        window.before_hold_button.pressed.emit()
+        app.processEvents()
+        assert window.effective_preview_mode == "before_hold"
+        assert abs(int(preview.current_frame[60, 180, 2]) - 128) <= 2
+
+        window.before_hold_button.released.emit()
+        app.processEvents()
+        assert window.effective_preview_mode == "split"
+        assert int(preview.current_frame[60, 180, 2]) > 140
+    finally:
+        window.close()
+        app.processEvents()
+
+
+
 

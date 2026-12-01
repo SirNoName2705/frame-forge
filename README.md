@@ -11,15 +11,17 @@ Frame Forge sits between your physical webcam and every video-call app. You set 
 ## Features
 
 - **Native Qt6 desktop GUI (PySide6):** No web UI, no localhost server, and OBS isn't needed. One **Activate / Deactivate** switch publishes the processed stream to a `v4l2loopback` device (`/dev/video10`).
-- **Live preview with Effect/Raw toggle:** Compare the processed image against the raw source at any time without touching the virtual camera.
+- **Live Before / After comparison:** Switch between **Effect Preview**, **Split Before / After** (interactive draggable wipe line), **Hold: Before** (instant 1:1 press-and-hold raw comparison), and **Raw Source** without affecting `/dev/video10`.
 - **Stage-1 pre-crop:** Drag the crop on the raw frame (move, resize, arrow-key nudge). It is applied *before* any AI effect, so the edges of the room never reach the effects and the GPU does less work.
 - **V4L2 hardware controls:** Exposure, focus, white balance, gain, gamma and more are saved per preset. The camera is bound through a stable `/dev/v4l/by-id/...` path. Saving a preset writes only the controls you actually changed.
 - **Real-time GPU effects on the RTX card. Everything runs in one process: no Docker at runtime, no MP4 round-trip:**
-  - **Eye Contact:** gaze redirection through NVIDIA's native Linux AR SDK (`libnvARPose`, ctypes), with optional *natural look-away*. An optional **Mic Gate** turns it on only while you speak (read-only PipeWire level monitor, hold time and alpha ramp).
-  - **Background Blur:** MODNet portrait matting (Apache-2.0) as a TensorRT 10.9 FP16 engine, plus a bokeh composite.
+  - **Eye Contact:** gaze redirection through NVIDIA's native Linux AR SDK (`libnvARPose`, ctypes), with tuned *natural look-away* (`4–11 s` intervals). An optional **Mic Gate** turns it on only while you speak, targeting either the system default microphone or any specific PipeWire input (e.g. webcam mic vs. headset mic).
+  - **Background Blur & Studio Dim:** NVIDIA VideoFX AI Green Screen (`AIGS Mode 2`) + GPU `BackgroundBlur` (`libnvVFXBackgroundBlur`) or **Studio Dim** (desaturated, dimmed ambient background on the same GPU matte), with automatic fallback to Apache-2.0 MODNet TensorRT FP16 if VideoFX is absent.
+  - **AI Video Relighting:** NVIDIA VideoFX `Relighting` (`libnvVFXRelighting`) with 5 local GPU-cached HDRI studio/ambient environments, rotatable light angle (`-180°..+180°`), subject brightness, and subtle `0–100 %` alpha mix.
+  - **Image Tune:** low-latency backlight/shadow lift (`CLAHE`), `Cool ↔ Warm` midtone color temperature, and post-crop unsharp mask.
   - **Fault simulation ("Kaputt"):** a believable broken-webcam look in three modes (`artifact_storm`, `heavy_pixelation`, `freeze_glitch`). The camera hardware is never touched.
 - **Sample loop / dry run:** Record a 10-second reference clip from inside the app, then loop one clip, a selection or a whole playlist through the exact same pipeline. This lets you tune crop and effects without sitting in front of the camera.
-- **Presets (YAML):** One click switches camera controls, crop and effects. Optionally it also switches **EasyEffects** presets and the default PipeWire speaker and microphone.
+- **Presets (YAML):** One click switches camera controls, crop, lighting and effects. Optionally it also switches **EasyEffects** presets and the default PipeWire speaker and microphone live.
 - **USB watchdog:** If the camera disappears, its file descriptor is released immediately and the same USB device is reattached when it comes back. Meanwhile the virtual camera keeps serving the last good frame, so calls never see a dead device.
 - **Per-run session logs:** One log file per launch, the last five are kept, and `logs/latest.log` points to the current run. Log files you rename by hand are never deleted.
 
@@ -28,8 +30,9 @@ Frame Forge sits between your physical webcam and every video-call app. You set 
 | Stage | p50 | p95 |
 | --- | ---: | ---: |
 | Eye Contact (active gaze warp, CUDA graph) | 2.67 ms | 2.76 ms |
-| Background Blur (TensorRT matte 1.14 ms + bokeh) | 6.53 ms | 6.94 ms |
-| Eye Contact + Background Blur combined | 10.07 ms | 10.58 ms |
+| VFX AI Green Screen (`Mode 2`) + GPU Background Blur | 1.66 ms | 2.62 ms |
+| VFX AI Video Relighting (shared AIGS matte + HDRI) | 6.53 ms | 7.12 ms |
+| Full Studio Stack (Eye Contact + AIGS + Blur + Relighting) | 12.9 ms | 14.2 ms |
 
 The prototype this replaces used a containerised NIM, an MP4 stream and OBS. It ran at **233–367 ms** per frame and froze for **7–8 s** whenever a setting changed. Frame Forge switches in 0 ms (atomic per-frame settings snapshots).
 
@@ -44,9 +47,9 @@ flowchart LR
     CAM --> CAP
     SMP --> CAP
     CAP["Capture thread<br/>(USB watchdog)"] --> CROP["Stage 1<br/>pre-crop"]
-    CROP --> FX["Effect chain<br/>Kaputt | Eye Contact -> Blur"]
-    MIC["Mic monitor<br/>(PipeWire, read-only)"] -. "speaking gate" .-> FX
-    FX --> PREV["Qt preview<br/>(Effect / Raw)"]
+    CROP --> FX["Effect chain<br/>Kaputt | Eye Contact -> VFX (AIGS/Blur/Relight) -> Image Tune"]
+    MIC["Mic monitor<br/>(PipeWire, selectable source)"] -. "speaking gate" .-> FX
+    FX --> PREV["Qt preview<br/>(Effect / Split / Hold Before / Raw)"]
     FX --> BUF["Last-good-frame<br/>buffer"]
     BUF --> VW["VCam writer thread<br/>BGR -> YUYV"]
     VW --> LOOP["/dev/video10<br/>Frame Forge Camera"]
@@ -58,19 +61,19 @@ flowchart LR
 
 | Module | Responsibility |
 | --- | --- |
-| [`ui/`](src/frame_forge/ui) | Main window, preview widget with interactive crop editor |
+| [`ui/`](src/frame_forge/ui) | Main window (`Effects`, `Lighting & Color`, `Camera`, `Audio`), preview widget with crop editor & Before/After split |
 | [`pipeline/controller.py`](src/frame_forge/pipeline/controller.py) | Owns the pipeline: capture and VCam threads, hot-swapping of source, crop, preset and effects, metrics |
 | [`pipeline/sources.py`](src/frame_forge/pipeline/sources.py) | Camera source with USB watchdog, sample loop/playlist, raw-frame sample recorder |
-| [`effects/`](src/frame_forge/effects) | `EffectChain`, Eye Contact (AR SDK via ctypes), Background Blur (TensorRT), fault simulation |
-| [`devices/`](src/frame_forge/devices) | V4L2 controls and loopback sink, PipeWire mic monitor, EasyEffects/`wpctl` hooks |
-| [`runtime_env.py`](src/frame_forge/runtime_env.py) | One-time NVIDIA runtime bootstrap (`LD_LIBRARY_PATH`, preload shim, re-exec before `cv2` is imported) |
+| [`effects/`](src/frame_forge/effects) | `EffectChain`, Eye Contact (AR SDK), VFX Studio (AIGS + BackgroundBlur + Studio Dim + Relighting), MODNet fallback, Image Tune, fault simulation |
+| [`devices/`](src/frame_forge/devices) | V4L2 controls and loopback sink, targetable PipeWire mic monitor, EasyEffects/`wpctl` hooks |
+| [`runtime_env.py`](src/frame_forge/runtime_env.py) | One-time NVIDIA runtime bootstrap (`LD_LIBRARY_PATH` for `arsdk` + `vfxsdk`, `C.UTF-8` locale, preload shim, re-exec) |
 | [`presets.py`](src/frame_forge/presets.py) / [`config.py`](src/frame_forge/config.py) | Preset schema with sanitising, portable-first path resolution |
 
 ### Notable engineering details
 
-- **No vendor wrapper code:** The AR SDK C ABI (`NvCVImage`, `NvAR_*`) is bound directly with `ctypes`.
+- **No vendor wrapper code:** Both the AR SDK (`NvCVImage`, `NvAR_*`) and VideoFX (`NvVFX_*`) C ABIs are bound directly with `ctypes`, sharing one GPU person-segmentation matte (`AIGS Mode 2`) across Background Blur / Studio Dim and AI Relighting.
 - **Kubuntu 26.04 support:** The AR SDK libraries refuse to load on Ubuntu releases newer than 24.04. A 45-line `LD_PRELOAD` shim ([`scripts/osrelease_shim.c`](scripts/osrelease_shim.c)) answers only the library's `/etc/os-release` lookup, so no root access or system changes are needed.
-- **No symbol conflicts:** `onnxruntime-gpu` crashed (SIGSEGV) next to the AR SDK. The blur effect therefore uses the 1.1 MiB `tensorrt-cu12-bindings` wheel, which binds to the *same* `libnvinfer` the AR SDK already loads.
+- **No symbol conflicts:** `libVideoFXLocal` is isolated via `RTLD_LOCAL` prior to Qt6/OpenCV imports, and the fallback MODNet blur uses the 1.1 MiB `tensorrt-cu12-bindings` wheel against the same `libnvinfer` instance.
 - **Dual-GPU aware:** Compute runs on GPU 0 (`FRAME_FORGE_GPU_ID`), so the display GPU running KDE Plasma/Wayland stays free.
 
 ## Requirements
@@ -84,7 +87,7 @@ Built for (and tested on) one specific setup. This is a personal tool, not a mul
 - For the one-time NVIDIA setup: Docker with the NVIDIA Container Toolkit, `gcc`, `curl`, and a personal [NGC API key](https://org.ngc.nvidia.com/setup/api-keys)
 - Optional: EasyEffects, `wpctl`, `pw-cat`/`parec` (audio hooks and Mic Gate), `ffplay` (VCam viewer in the test helper)
 
-Frame Forge still runs without the NVIDIA runtime. Preview, crop, V4L2 controls, presets, sample loop and fault simulation all work, and the GPU effects show as unavailable.
+Frame Forge still runs without the NVIDIA runtime. Preview, crop, V4L2 controls, presets, sample loop, Image Tune and fault simulation all work, and the GPU SDK effects show as unavailable.
 
 ## Setup
 
@@ -95,7 +98,7 @@ uv sync
 # 2. Virtual camera /dev/video10 ("Frame Forge Camera"), persistent and user-accessible (asks for sudo once)
 ./scripts/setup_v4l2loopback.sh
 
-# 3. Optional: local NVIDIA runtime for Eye Contact + Background Blur
+# 3. Optional: local NVIDIA runtime for Eye Contact + VideoFX (AIGS / Blur / Relighting)
 cp .env.example .env          # then put your NGC_API_KEY into .env
 ./scripts/setup_nvidia_local.sh
 ```
@@ -106,7 +109,8 @@ cp .env.example .env          # then put your NGC_API_KEY into .env
 2. Copies the native Linux AR SDK libraries and their CUDA 12.8 / cuDNN / TensorRT 10.9 runtime out of the `maxine-eye-contact` NIM image.
 3. Downloads the gaze-redirection TensorRT models that match your GPU.
 4. Downloads the Apache-2.0 MODNet ONNX model.
-5. Builds a TensorRT FP16 engine on the configured GPU.
+5. Builds a TensorRT FP16 fallback engine on the configured GPU.
+6. Copies the native Linux VideoFX SDK (`AIGS`, `BackgroundBlur`, `Relighting` + 5 HDRIs + `sm89` TensorRT models) out of the `maxine-video-effects` NIM image into `./local/nvidia/vfxsdk/`.
 
 ## Usage
 

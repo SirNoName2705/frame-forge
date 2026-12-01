@@ -193,9 +193,15 @@ print_gui_guide() {
                     'Eye Contact strength' 0% <-> 100% vergleichen.
    - Erwartet:      Status 'Eye SDK ready' (~2-13 ms GPU); Pupillen richten sich bei 100% sichtbar zur
                     Kamera aus und kehren bei 0% / 'Raw Source' zum Originalblick zurueck.
-   - Beobachtung:   GUI-Vorschaufenster + Statuszeile oben ('Eye SDK ready').
+   - Beobachtung:   GUI-Vorschaufenster + Statuszeile oben ('Eye ready · Blur ready · Relight ready').
    - Log-Nachweis:  ${SESSION_LOG}
                     -> "Loaded native NVIDIA AR SDK GazeRedirection on GPU 0"
+
+ [4b] STUDIO DIM, AI RELIGHTING & VORHER/NACHHER (RTX VideoFX + Image Tune)
+   - Aktion:        Tab 'Effects' -> 'Background mode = Studio Dim'; Tab 'Lighting & Color' ->
+                    'Enable AI Video Relighting' (HDRI, Relight mix, Light angle) + 'Image Tune' testen;
+                    oben 'Preview = Split Before / After' (Trennlinie ziehen) oder 'Hold: Before' halten.
+   - Erwartet:      Direkter 1:1 Vorher/Nachher-Vergleich in der GUI ohne Unterbrechung auf ${VCAM_DEV}.
 
  [5/5] VCAM ('Activate' auf ${VCAM_DEV} & externer Consumer)
    - Aktion:        Oben links 'Activate' klicken; in zweitem Terminal pruefen:

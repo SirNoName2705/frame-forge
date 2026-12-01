@@ -333,6 +333,24 @@ class PresetStore:
                 ),
             ),
             Preset(
+                name="Studio Relight",
+                effects=EffectsSettings(
+                    eye_contact_enabled=True,
+                    eye_contact_alpha=0.95,
+                    eye_contact_lookaway=True,
+                    blur_enabled=True,
+                    blur_strength=0.60,
+                    blur_mode="studio_dim",
+                    studio_dim_darkness=0.45,
+                    relight_enabled=True,
+                    relight_alpha=0.55,
+                    relight_hdr="wooden_studio",
+                    relight_pan_deg=-25,
+                    relight_brightness=1.05,
+                    fault_sim_enabled=False,
+                ),
+            ),
+            Preset(
                 name="Kaputt",
                 effects=EffectsSettings(
                     eye_contact_enabled=False,

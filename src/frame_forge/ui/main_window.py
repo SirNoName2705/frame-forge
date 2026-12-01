@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -15,12 +17,15 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -29,10 +34,25 @@ from PySide6.QtWidgets import (
 )
 
 from frame_forge.config import RuntimeConfig
-from frame_forge.devices.audio_hooks import list_easyeffects_presets, list_pipewire_devices
+from frame_forge.devices.audio_hooks import (
+    apply_audio_hooks,
+    clean_easyeffects_preset_name,
+    clean_pipewire_device_label,
+    list_easyeffects_presets,
+    list_pipewire_devices,
+)
 from frame_forge.logger import get_logger
 from frame_forge.pipeline import PipelineController
-from frame_forge.presets import CropRect, Preset, PresetStore, V4L2Settings
+from frame_forge.pipeline.controller import apply_pre_crop
+from frame_forge.presets import (
+    BLUR_MODE_CHOICES,
+    RELIGHT_HDR_CHOICES,
+    AudioHookSettings,
+    CropRect,
+    Preset,
+    PresetStore,
+    V4L2Settings,
+)
 from frame_forge.ui.preview_widget import PreviewWidget
 
 log = get_logger("ui.main_window")
@@ -56,13 +76,14 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle("Frame Forge")
-        self.resize(1280, 820)
+        self.resize(1360, 860)
         self.config = config
         self.store = preset_store
         self.preset = initial_preset.sanitized()
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
         self._sample_paths: tuple[Path, ...] = ()
         self._editing_crop = False
+        self._holding_before = False
         self._preview_mode = "processed"
         self._frame_lock = threading.Lock()
         self._latest_raw_frame: np.ndarray | None = None
@@ -73,6 +94,7 @@ class MainWindow(QMainWindow):
         self._preview.setParent(self)
         self.frame_ready.connect(self._consume_latest_frame, Qt.ConnectionType.QueuedConnection)
         self._preview.crop_changed.connect(self._on_crop_changed)
+        self._preview.split_ratio_changed.connect(lambda _r: self._consume_latest_frame())
         self.controller.register_preview_callback(self._on_raw_preview_frame, raw=True)
         self.controller.register_preview_callback(self._on_processed_preview_frame, raw=False)
         self._build_ui()
@@ -117,17 +139,24 @@ class MainWindow(QMainWindow):
 
     @property
     def effective_preview_mode(self) -> str:
-        return "raw" if self._editing_crop else self._preview_mode
+        if self._editing_crop:
+            return "raw"
+        if self._holding_before:
+            return "before_hold"
+        return self._preview_mode
 
-    def _effective_preview_raw(self) -> bool:
-        return self._editing_crop or self._preview_mode == "raw"
+    def _needs_raw_dispatch(self) -> bool:
+        return self._editing_crop or self._holding_before or self._preview_mode in {"raw", "split"}
+
+    def _needs_processed_dispatch(self) -> bool:
+        return not self._editing_crop and not self._holding_before and self._preview_mode in {"processed", "split"}
 
     def _on_raw_preview_frame(self, frame: np.ndarray) -> None:
         emit = False
         snap = frame.copy()
         with self._frame_lock:
             self._latest_raw_frame = snap
-            if self._effective_preview_raw() and not self._frame_dispatch_pending:
+            if self._needs_raw_dispatch() and not self._frame_dispatch_pending:
                 self._frame_dispatch_pending = True
                 emit = True
         if emit:
@@ -138,18 +167,63 @@ class MainWindow(QMainWindow):
         snap = frame.copy()
         with self._frame_lock:
             self._latest_processed_frame = snap
-            if not self._effective_preview_raw() and not self._frame_dispatch_pending:
+            if self._needs_processed_dispatch() and not self._frame_dispatch_pending:
                 self._frame_dispatch_pending = True
                 emit = True
         if emit:
             self.frame_ready.emit()
 
+    def _compose_before_frame(self, raw_frame: np.ndarray, target_shape: tuple[int, int] | None = None) -> np.ndarray:
+        before = apply_pre_crop(raw_frame, self.preset.crop)
+        if target_shape is not None and before.shape[:2] != target_shape:
+            th, tw = target_shape
+            before = cv2.resize(before, (tw, th), interpolation=cv2.INTER_LINEAR)
+        return before
+
     def _consume_latest_frame(self) -> None:
         with self._frame_lock:
             self._frame_dispatch_pending = False
-            frame = self._latest_raw_frame if self._effective_preview_raw() else self._latest_processed_frame
-        if frame is not None:
-            self._preview.set_frame(frame)
+            raw = self._latest_raw_frame
+            proc = self._latest_processed_frame
+
+        mode = self.effective_preview_mode
+        if mode == "raw":
+            self._preview.set_split_mode(False)
+            if raw is not None:
+                self._preview.set_frame(raw)
+            return
+
+        if mode == "before_hold":
+            self._preview.set_split_mode(False, badge_text="BEFORE (RAW)")
+            if raw is not None:
+                target_hw = proc.shape[:2] if proc is not None else None
+                self._preview.set_frame(self._compose_before_frame(raw, target_hw))
+            return
+
+        if mode == "split":
+            self._preview.set_split_mode(True)
+            if proc is not None and raw is not None:
+                h, w = proc.shape[:2]
+                before = self._compose_before_frame(raw, (h, w))
+                split_x = max(1, min(w - 1, round(w * self._preview.split_ratio)))
+                combined = proc.copy()
+                combined[:, :split_x] = before[:, :split_x]
+                self._preview.set_frame(combined)
+            elif proc is not None:
+                self._preview.set_frame(proc)
+            return
+
+        self._preview.set_split_mode(False)
+        if proc is not None:
+            self._preview.set_frame(proc)
+
+    @staticmethod
+    def _wrap_scroll(content: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(content)
+        return scroll
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -199,9 +273,15 @@ class MainWindow(QMainWindow):
         source_row.addWidget(QLabel("Preview"))
         self.preview_mode_combo = QComboBox()
         self.preview_mode_combo.addItem("Effect Preview", "processed")
+        self.preview_mode_combo.addItem("Split Before / After", "split")
         self.preview_mode_combo.addItem("Raw Source", "raw")
         self.preview_mode_combo.currentIndexChanged.connect(self._on_preview_mode_changed)
         source_row.addWidget(self.preview_mode_combo)
+        self.before_hold_button = QPushButton("Hold: Before")
+        self.before_hold_button.setToolTip("Press and hold to compare raw (Before) vs processed (After)")
+        self.before_hold_button.pressed.connect(lambda: self._set_before_hold(True))
+        self.before_hold_button.released.connect(lambda: self._set_before_hold(False))
+        source_row.addWidget(self.before_hold_button)
         self.edit_crop_button = QPushButton("Edit Crop")
         self.edit_crop_button.setCheckable(True)
         self.edit_crop_button.toggled.connect(self._set_crop_editing)
@@ -214,9 +294,10 @@ class MainWindow(QMainWindow):
         layout.addLayout(body, 1)
         body.addWidget(self._preview, 3)
         self.tabs = QTabWidget()
-        self.tabs.setMinimumWidth(390)
+        self.tabs.setMinimumWidth(420)
         body.addWidget(self.tabs, 2)
         self._build_effects_tab()
+        self._build_lighting_tab()
         self._build_camera_tab()
         self._build_audio_tab()
 
@@ -228,6 +309,7 @@ class MainWindow(QMainWindow):
         form.addRow(self.crop_enabled)
         self.crop_text = QLabel()
         form.addRow("Crop rectangle", self.crop_text)
+
         self.eye_enabled = QCheckBox("Eye Contact")
         self.eye_enabled.toggled.connect(lambda value: self._update_effect(eye_contact_enabled=value))
         form.addRow(self.eye_enabled)
@@ -239,9 +321,23 @@ class MainWindow(QMainWindow):
         self.mic_gate = QCheckBox("Only while I am speaking (Mic Gate)")
         self.mic_gate.toggled.connect(lambda value: self._update_effect(eye_contact_mic_gate=value))
         form.addRow(self.mic_gate)
+
+        mic_row = QHBoxLayout()
+        self.mic_source_combo = QComboBox()
+        self.mic_source_combo.currentIndexChanged.connect(self._on_mic_source_changed)
+        mic_row.addWidget(self.mic_source_combo, 1)
+        mic_refresh = QPushButton("↻")
+        mic_refresh.setFixedWidth(34)
+        mic_refresh.setToolTip("Refresh PipeWire microphones")
+        mic_refresh.clicked.connect(self._refresh_audio_choices)
+        mic_row.addWidget(mic_refresh)
+        form.addRow("Mic Gate device", mic_row)
+
         self.mic_level = QLabel("Mic: —")
         form.addRow("Microphone", self.mic_level)
-        self.mic_threshold = self._slider(-70, -10, -38, lambda v: self._update_effect(eye_contact_mic_threshold_db=float(v)))
+        self.mic_threshold = self._slider(
+            -70, -10, -38, lambda v: self._update_effect(eye_contact_mic_threshold_db=float(v))
+        )
         form.addRow("Mic threshold (dB)", self.mic_threshold)
         self.mic_hold = QSpinBox()
         self.mic_hold.setRange(0, 10000)
@@ -253,11 +349,22 @@ class MainWindow(QMainWindow):
         self.mic_ramp.setSuffix(" ms")
         self.mic_ramp.valueChanged.connect(lambda value: self._update_effect(eye_contact_mic_ramp_ms=value))
         form.addRow("Alpha ramp", self.mic_ramp)
-        self.blur_enabled = QCheckBox("Background Blur")
+
+        self.blur_enabled = QCheckBox("Background Effect (Blur / Studio Dim)")
         self.blur_enabled.toggled.connect(lambda value: self._update_effect(blur_enabled=value))
         form.addRow(self.blur_enabled)
+        self.blur_mode_combo = QComboBox()
+        for slug, label in BLUR_MODE_CHOICES:
+            self.blur_mode_combo.addItem(label, slug)
+        self.blur_mode_combo.currentIndexChanged.connect(self._on_blur_mode_changed)
+        form.addRow("Background mode", self.blur_mode_combo)
         self.blur_strength = self._slider(0, 100, 65, lambda v: self._update_effect(blur_strength=v / 100))
         form.addRow("Blur strength", self.blur_strength)
+        self.studio_dim_darkness = self._slider(
+            0, 85, 45, lambda v: self._update_effect(studio_dim_darkness=v / 100)
+        )
+        form.addRow("Studio Dim darkness", self.studio_dim_darkness)
+
         self.fault_enabled = QCheckBox("Fault simulation (Kaputt)")
         self.fault_enabled.toggled.connect(lambda value: self._update_effect(fault_sim_enabled=value))
         form.addRow(self.fault_enabled)
@@ -267,7 +374,67 @@ class MainWindow(QMainWindow):
         form.addRow("Fault mode", self.fault_mode)
         self.fault_intensity = self._slider(0, 100, 85, lambda v: self._update_effect(fault_sim_intensity=v / 100))
         form.addRow("Fault intensity", self.fault_intensity)
-        self.tabs.addTab(tab, "Effects")
+        self.tabs.addTab(self._wrap_scroll(tab), "Effects")
+
+    def _build_lighting_tab(self) -> None:
+        tab = QWidget()
+        vbox = QVBoxLayout(tab)
+
+        relight_box = QGroupBox("NVIDIA AI Video Relighting (RTX VideoFX)")
+        r_form = QFormLayout(relight_box)
+        self.relight_enabled = QCheckBox("Enable AI Video Relighting")
+        self.relight_enabled.toggled.connect(lambda value: self._update_effect(relight_enabled=value))
+        r_form.addRow(self.relight_enabled)
+
+        self.relight_hdr_combo = QComboBox()
+        for slug, (label, _filename) in RELIGHT_HDR_CHOICES.items():
+            self.relight_hdr_combo.addItem(label, slug)
+        self.relight_hdr_combo.currentIndexChanged.connect(self._on_relight_hdr_changed)
+        r_form.addRow("Environment HDRI", self.relight_hdr_combo)
+
+        self.relight_alpha, self.relight_alpha_label = self._slider_with_readout(
+            0, 100, 65, "%", lambda v: self._update_effect(relight_alpha=v / 100)
+        )
+        r_form.addRow("Relight mix", self._pair_row(self.relight_alpha, self.relight_alpha_label))
+
+        self.relight_pan, self.relight_pan_label = self._slider_with_readout(
+            -180, 180, 0, "°", lambda v: self._update_effect(relight_pan_deg=int(v))
+        )
+        r_form.addRow("Light angle (pan)", self._pair_row(self.relight_pan, self.relight_pan_label))
+
+        self.relight_brightness, self.relight_brightness_label = self._slider_with_readout(
+            50, 200, 100, "%", lambda v: self._update_effect(relight_brightness=v / 100)
+        )
+        r_form.addRow("Subject brightness", self._pair_row(self.relight_brightness, self.relight_brightness_label))
+        vbox.addWidget(relight_box)
+
+        tune_box = QGroupBox("Image Tune (Backlight, Color && Sharpness)")
+        t_form = QFormLayout(tune_box)
+        self.image_tune_enabled = QCheckBox("Enable Image Tune")
+        self.image_tune_enabled.toggled.connect(lambda value: self._update_effect(image_tune_enabled=value))
+        t_form.addRow(self.image_tune_enabled)
+
+        self.shadow_lift, self.shadow_lift_label = self._slider_with_readout(
+            0, 100, 0, "%", lambda v: self._update_effect(shadow_lift=v / 100)
+        )
+        t_form.addRow("Shadow / Backlight lift", self._pair_row(self.shadow_lift, self.shadow_lift_label))
+
+        self.color_temp, self.color_temp_label = self._slider_with_readout(
+            -100, 100, 0, "", lambda v: self._update_effect(color_temp=v / 100)
+        )
+        t_form.addRow("Color temp (Cool↔Warm)", self._pair_row(self.color_temp, self.color_temp_label))
+
+        self.sharpen_amount, self.sharpen_amount_label = self._slider_with_readout(
+            0, 100, 0, "%", lambda v: self._update_effect(sharpen_amount=v / 100)
+        )
+        t_form.addRow("Post-crop sharpen", self._pair_row(self.sharpen_amount, self.sharpen_amount_label))
+        vbox.addWidget(tune_box)
+
+        self.reset_lighting_button = QPushButton("Reset Lighting && Image Tune")
+        self.reset_lighting_button.clicked.connect(self._reset_lighting_and_tune)
+        vbox.addWidget(self.reset_lighting_button)
+        vbox.addStretch(1)
+        self.tabs.addTab(self._wrap_scroll(tab), "Lighting && Color")
 
     @staticmethod
     def _slider(low: int, high: int, value: int, changed) -> QSlider:
@@ -276,6 +443,31 @@ class MainWindow(QMainWindow):
         slider.setValue(value)
         slider.valueChanged.connect(changed)
         return slider
+
+    @staticmethod
+    def _slider_with_readout(low: int, high: int, value: int, suffix: str, changed) -> tuple[QSlider, QLabel]:
+        label = QLabel(f"{value}{suffix}")
+        label.setMinimumWidth(46)
+        label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(low, high)
+        slider.setValue(value)
+
+        def _on_val(v: int) -> None:
+            label.setText(f"{v}{suffix}")
+            changed(v)
+
+        slider.valueChanged.connect(_on_val)
+        return slider, label
+
+    @staticmethod
+    def _pair_row(slider: QSlider, readout: QLabel) -> QWidget:
+        box = QWidget()
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(slider, 1)
+        row.addWidget(readout)
+        return box
 
     def _build_camera_tab(self) -> None:
         tab = QWidget()
@@ -321,7 +513,7 @@ class MainWindow(QMainWindow):
         self.profile_30fps_button = QPushButton("Apply 30 FPS Profile")
         self.profile_30fps_button.clicked.connect(self._apply_30fps_profile)
         form.addRow(self.profile_30fps_button)
-        self.tabs.addTab(tab, "Camera (V4L2)")
+        self.tabs.addTab(self._wrap_scroll(tab), "Camera (V4L2)")
 
     def _build_audio_tab(self) -> None:
         tab = QWidget()
@@ -333,11 +525,9 @@ class MainWindow(QMainWindow):
         self.ee_output.currentTextChanged.connect(self._on_audio_hooks_edited)
         self.ee_input = QComboBox()
         self.ee_input.currentTextChanged.connect(self._on_audio_hooks_edited)
-        refresh = QPushButton("Refresh audio choices")
-        refresh.clicked.connect(self._refresh_audio_choices)
         form.addRow("Output preset", self.ee_output)
         form.addRow("Input preset", self.ee_input)
-        form.addRow(refresh)
+
         self.devices_enabled = QCheckBox("Switch default audio devices")
         self.devices_enabled.toggled.connect(self._on_audio_hooks_edited)
         form.addRow(self.devices_enabled)
@@ -347,16 +537,71 @@ class MainWindow(QMainWindow):
         self.audio_source.currentTextChanged.connect(self._on_audio_hooks_edited)
         form.addRow("Output device", self.audio_sink)
         form.addRow("Input device", self.audio_source)
-        self.tabs.addTab(tab, "Audio && Device Hooks")
+
+        btn_row = QHBoxLayout()
+        refresh = QPushButton("Refresh audio choices")
+        refresh.clicked.connect(self._refresh_audio_choices)
+        btn_row.addWidget(refresh)
+        self.apply_audio_button = QPushButton("Apply audio hooks now")
+        self.apply_audio_button.clicked.connect(self._apply_audio_hooks_now)
+        btn_row.addWidget(self.apply_audio_button)
+        form.addRow(btn_row)
+        self.tabs.addTab(self._wrap_scroll(tab), "Audio && Device Hooks")
 
     def _refresh_audio_choices(self) -> None:
-        output, input_ = list_easyeffects_presets()
+        raw_out, raw_in = list_easyeffects_presets()
+        output = [clean_easyeffects_preset_name(p) for p in raw_out if clean_easyeffects_preset_name(p)]
+        input_ = [clean_easyeffects_preset_name(p) for p in raw_in if clean_easyeffects_preset_name(p)]
         sinks, sources = list_pipewire_devices()
         hooks = self.preset.audio_hooks
-        self._fill_combo(self.ee_output, output, hooks.easyeffects_output_preset, allow_empty=True)
-        self._fill_combo(self.ee_input, input_, hooks.easyeffects_input_preset, allow_empty=True)
-        self._fill_combo(self.audio_sink, [f"{n.node_id}: {n.name}" for n in sinks], hooks.default_audio_sink, allow_empty=True)
-        self._fill_combo(self.audio_source, [f"{n.node_id}: {n.name}" for n in sources], hooks.default_audio_source, allow_empty=True)
+
+        sink_names = [n.name for n in sinks]
+        source_names = [n.name for n in sources]
+        cur_sink = clean_pipewire_device_label(hooks.default_audio_sink) if hooks.default_audio_sink else ""
+        cur_source = clean_pipewire_device_label(hooks.default_audio_source) if hooks.default_audio_source else ""
+
+        self._fill_combo(
+            self.ee_output,
+            output,
+            clean_easyeffects_preset_name(hooks.easyeffects_output_preset),
+            allow_empty=True,
+        )
+        self._fill_combo(
+            self.ee_input,
+            input_,
+            clean_easyeffects_preset_name(hooks.easyeffects_input_preset),
+            allow_empty=True,
+        )
+        self._fill_combo(
+            self.audio_sink,
+            sink_names,
+            cur_sink if cur_sink in sink_names else hooks.default_audio_sink,
+            allow_empty=True,
+        )
+        self._fill_combo(
+            self.audio_source,
+            source_names,
+            cur_source if cur_source in source_names else hooks.default_audio_source,
+            allow_empty=True,
+        )
+        self._fill_mic_source_combo(sources, self.preset.effects.eye_contact_mic_source)
+
+    def _fill_mic_source_combo(self, sources, selected_source: str) -> None:
+        blocker = QSignalBlocker(self.mic_source_combo)
+        self.mic_source_combo.clear()
+        self.mic_source_combo.addItem("System Default Microphone", "")
+        clean_selected = clean_pipewire_device_label(selected_source)
+        matched_idx = 0
+        for node in sources:
+            suffix = " (default)" if node.is_default else ""
+            self.mic_source_combo.addItem(f"{node.name}{suffix}", node.name)
+            if clean_selected and node.name.lower() == clean_selected.lower():
+                matched_idx = self.mic_source_combo.count() - 1
+        if clean_selected and matched_idx == 0:
+            self.mic_source_combo.addItem(clean_selected, clean_selected)
+            matched_idx = self.mic_source_combo.count() - 1
+        self.mic_source_combo.setCurrentIndex(matched_idx)
+        del blocker
 
     @staticmethod
     def _fill_combo(combo: QComboBox, values: list[str], current: str = "", allow_empty: bool = False) -> None:
@@ -367,6 +612,14 @@ class MainWindow(QMainWindow):
         if current and combo.findText(current) < 0:
             combo.addItem(current)
         idx = combo.findText(current)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        del blocker
+
+    @staticmethod
+    def _select_combo_data(combo: QComboBox, data_value: object) -> None:
+        blocker = QSignalBlocker(combo)
+        idx = combo.findData(data_value)
         if idx >= 0:
             combo.setCurrentIndex(idx)
         del blocker
@@ -421,38 +674,66 @@ class MainWindow(QMainWindow):
             self._refresh_audio_choices()
             return
         for combo, current in (
-            (self.ee_output, hooks.easyeffects_output_preset),
-            (self.ee_input, hooks.easyeffects_input_preset),
-            (self.audio_sink, hooks.default_audio_sink),
-            (self.audio_source, hooks.default_audio_source),
+            (self.ee_output, clean_easyeffects_preset_name(hooks.easyeffects_output_preset)),
+            (self.ee_input, clean_easyeffects_preset_name(hooks.easyeffects_input_preset)),
+            (self.audio_sink, clean_pipewire_device_label(hooks.default_audio_sink)),
+            (self.audio_source, clean_pipewire_device_label(hooks.default_audio_source)),
         ):
             existing = [combo.itemText(i) for i in range(combo.count())]
             self._fill_combo(combo, existing, current, allow_empty=True)
+        # Sync Mic Gate combo selection without re-querying wpctl
+        blocker = QSignalBlocker(self.mic_source_combo)
+        target_mic = clean_pipewire_device_label(self.preset.effects.eye_contact_mic_source)
+        idx = self.mic_source_combo.findData(target_mic)
+        if idx < 0 and target_mic:
+            self.mic_source_combo.addItem(target_mic, target_mic)
+            idx = self.mic_source_combo.count() - 1
+        self.mic_source_combo.setCurrentIndex(max(idx, 0))
+        del blocker
 
     def _sync_ui(self, refresh_audio: bool = False) -> None:
         preset = self.preset
+        fx = preset.effects
         for widget, value in (
-            (self.eye_enabled, preset.effects.eye_contact_enabled),
-            (self.lookaway, preset.effects.eye_contact_lookaway),
-            (self.mic_gate, preset.effects.eye_contact_mic_gate),
-            (self.blur_enabled, preset.effects.blur_enabled),
-            (self.fault_enabled, preset.effects.fault_sim_enabled),
+            (self.eye_enabled, fx.eye_contact_enabled),
+            (self.lookaway, fx.eye_contact_lookaway),
+            (self.mic_gate, fx.eye_contact_mic_gate),
+            (self.blur_enabled, fx.blur_enabled),
+            (self.relight_enabled, fx.relight_enabled),
+            (self.image_tune_enabled, fx.image_tune_enabled),
+            (self.fault_enabled, fx.fault_sim_enabled),
         ):
             blocker = QSignalBlocker(widget)
             widget.setChecked(value)
             del blocker
         for widget, value in (
-            (self.eye_alpha, round(preset.effects.eye_contact_alpha * 100)),
-            (self.blur_strength, round(preset.effects.blur_strength * 100)),
-            (self.fault_intensity, round(preset.effects.fault_sim_intensity * 100)),
-            (self.mic_threshold, round(preset.effects.eye_contact_mic_threshold_db)),
-            (self.mic_hold, preset.effects.eye_contact_mic_hold_ms),
-            (self.mic_ramp, preset.effects.eye_contact_mic_ramp_ms),
+            (self.eye_alpha, round(fx.eye_contact_alpha * 100)),
+            (self.blur_strength, round(fx.blur_strength * 100)),
+            (self.studio_dim_darkness, round(fx.studio_dim_darkness * 100)),
+            (self.fault_intensity, round(fx.fault_sim_intensity * 100)),
+            (self.mic_threshold, round(fx.eye_contact_mic_threshold_db)),
+            (self.mic_hold, fx.eye_contact_mic_hold_ms),
+            (self.mic_ramp, fx.eye_contact_mic_ramp_ms),
         ):
             blocker = QSignalBlocker(widget)
             widget.setValue(value)
             del blocker
-        self._fill_combo(self.fault_mode, ["freeze_glitch", "heavy_pixelation", "artifact_storm"], preset.effects.fault_sim_mode)
+        for slider, readout, value, suffix in (
+            (self.relight_alpha, self.relight_alpha_label, round(fx.relight_alpha * 100), "%"),
+            (self.relight_pan, self.relight_pan_label, int(fx.relight_pan_deg), "°"),
+            (self.relight_brightness, self.relight_brightness_label, round(fx.relight_brightness * 100), "%"),
+            (self.shadow_lift, self.shadow_lift_label, round(fx.shadow_lift * 100), "%"),
+            (self.color_temp, self.color_temp_label, round(fx.color_temp * 100), ""),
+            (self.sharpen_amount, self.sharpen_amount_label, round(fx.sharpen_amount * 100), "%"),
+        ):
+            blocker = QSignalBlocker(slider)
+            slider.setValue(value)
+            del blocker
+            readout.setText(f"{value}{suffix}")
+
+        self._select_combo_data(self.blur_mode_combo, fx.blur_mode)
+        self._select_combo_data(self.relight_hdr_combo, fx.relight_hdr)
+        self._fill_combo(self.fault_mode, ["freeze_glitch", "heavy_pixelation", "artifact_storm"], fx.fault_sim_mode)
         blocker = QSignalBlocker(self.watchdog)
         self.watchdog.setChecked(preset.usb_auto_reconnect)
         del blocker
@@ -471,19 +752,45 @@ class MainWindow(QMainWindow):
             log.warning("Could not load preset %s: %s", name, exc)
 
     def _update_effect(self, **changes) -> None:
-        from dataclasses import replace
         self.preset.effects = replace(self.preset.effects, **changes).sanitized()
         self.controller.update_effects(self.preset.effects)
-        if "eye_contact_mic_gate" in changes:
+        if "eye_contact_mic_gate" in changes or "eye_contact_mic_source" in changes:
             self.controller.apply_preset(self.preset, run_audio_hooks=False)
+
+    def _on_mic_source_changed(self, _index: int = 0) -> None:
+        data = self.mic_source_combo.currentData()
+        self._update_effect(eye_contact_mic_source=str(data or ""))
+
+    def _on_blur_mode_changed(self, _index: int = 0) -> None:
+        mode = str(self.blur_mode_combo.currentData() or "bokeh")
+        self._update_effect(blur_mode=mode)
+
+    def _on_relight_hdr_changed(self, _index: int = 0) -> None:
+        slug = str(self.relight_hdr_combo.currentData() or "wooden_studio")
+        self._update_effect(relight_hdr=slug)
+
+    def _reset_lighting_and_tune(self) -> None:
+        self._update_effect(
+            relight_enabled=False,
+            relight_alpha=0.65,
+            relight_hdr="wooden_studio",
+            relight_pan_deg=0,
+            relight_brightness=1.0,
+            image_tune_enabled=False,
+            shadow_lift=0.0,
+            color_temp=0.0,
+            sharpen_amount=0.0,
+        )
+        self._sync_ui(refresh_audio=False)
 
     def _crop_toggle(self, enabled: bool) -> None:
         self.preset.crop.enabled = enabled
         self.controller.update_crop(self.preset.crop)
         self._sync_crop_ui()
+        self._consume_latest_frame()
 
     def set_preview_mode(self, mode: str) -> None:
-        if mode not in {"processed", "raw"}:
+        if mode not in {"processed", "raw", "split"}:
             raise ValueError(f"Unsupported preview mode: {mode}")
         self._preview_mode = mode
         if not self._editing_crop:
@@ -494,9 +801,15 @@ class MainWindow(QMainWindow):
 
     def _on_preview_mode_changed(self, _index: int = 0) -> None:
         mode = self.preview_mode_combo.currentData()
-        if mode in {"processed", "raw"}:
+        if mode in {"processed", "raw", "split"}:
             self._preview_mode = mode
             self._consume_latest_frame()
+
+    def _set_before_hold(self, holding: bool) -> None:
+        if self._holding_before == holding:
+            return
+        self._holding_before = holding
+        self._consume_latest_frame()
 
     def _on_crop_changed(self, crop: CropRect) -> None:
         self.preset.crop = crop
@@ -511,6 +824,7 @@ class MainWindow(QMainWindow):
         self.preview_mode_combo.setCurrentIndex(max(self.preview_mode_combo.findData(shown_mode), 0))
         del blocker
         self.preview_mode_combo.setEnabled(not enabled)
+        self.before_hold_button.setEnabled(not enabled)
         self._preview.set_crop(self.preset.crop, enabled)
         if enabled:
             self._preview.setFocus()
@@ -524,6 +838,7 @@ class MainWindow(QMainWindow):
         self.preset.crop = CropRect(enabled=False, x=0, y=0, width=w, height=h)
         self.controller.update_crop(self.preset.crop)
         self._sync_crop_ui()
+        self._consume_latest_frame()
 
     def _on_v4l2_widget_edited(self, *_args: object) -> None:
         self.preset.v4l2 = self._collect_v4l2_settings()
@@ -534,7 +849,6 @@ class MainWindow(QMainWindow):
         self.controller.update_v4l2(self.preset.v4l2)
 
     def _apply_30fps_profile(self) -> None:
-        from dataclasses import replace
         self._v4l2_timer.stop()
         self.preset.v4l2 = replace(
             self.preset.v4l2,
@@ -548,10 +862,23 @@ class MainWindow(QMainWindow):
 
     def _on_audio_hooks_edited(self, *_args: object) -> None:
         self.preset.audio_hooks = self._collect_audio_hooks()
+        if self.preset.audio_hooks.switch_easyeffects or self.preset.audio_hooks.switch_default_devices:
+            apply_audio_hooks(self.preset.audio_hooks)
+
+    def _apply_audio_hooks_now(self) -> None:
+        self.preset.audio_hooks = self._collect_audio_hooks()
+        hooks = replace(
+            self.preset.audio_hooks,
+            switch_easyeffects=bool(
+                self.preset.audio_hooks.easyeffects_output_preset or self.preset.audio_hooks.easyeffects_input_preset
+            ),
+            switch_default_devices=bool(
+                self.preset.audio_hooks.default_audio_sink or self.preset.audio_hooks.default_audio_source
+            ),
+        )
+        apply_audio_hooks(hooks)
 
     def _set_watchdog(self, enabled: bool) -> None:
-        from dataclasses import replace
-
         self.preset.usb_auto_reconnect = enabled
         if not enabled and self.config.usb_watchdog_enabled:
             self.config = replace(self.config, usb_watchdog_enabled=False)
@@ -559,9 +886,15 @@ class MainWindow(QMainWindow):
         self.controller.set_usb_watchdog(enabled, reason="ui_checkbox")
 
     def _library(self) -> tuple[Path, ...]:
-        return tuple(sorted(path for path in self.config.paths.samples_dir.iterdir()
-                            if path.is_file() and path.suffix.lower() in {".mp4", ".avi", ".mkv", ".mov", ".webm"}
-                            and not path.name.startswith(".")))
+        return tuple(
+            sorted(
+                path
+                for path in self.config.paths.samples_dir.iterdir()
+                if path.is_file()
+                and path.suffix.lower() in {".mp4", ".avi", ".mkv", ".mov", ".webm"}
+                and not path.name.startswith(".")
+            )
+        )
 
     def _choose_samples(self) -> None:
         paths = self._library()
@@ -621,10 +954,13 @@ class MainWindow(QMainWindow):
 
         def work() -> None:
             try:
-                path = self.controller.record_sample(10.0, progress=self.record_progress.emit, cancel=self.record_cancel)
+                path = self.controller.record_sample(
+                    10.0, progress=self.record_progress.emit, cancel=self.record_cancel
+                )
                 self.record_finished.emit(f"Saved: {path}")
             except Exception as exc:  # noqa: BLE001
                 self.record_finished.emit(f"Recording failed: {exc}")
+
         self.record_thread = threading.Thread(target=work, name="ff-sample-recorder", daemon=True)
         self.record_thread.start()
 
@@ -653,13 +989,14 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Frame Forge", str(exc))
 
-    def _collect_audio_hooks(self):
-        from frame_forge.presets import AudioHookSettings
+    def _collect_audio_hooks(self) -> AudioHookSettings:
         return AudioHookSettings(
             switch_easyeffects=self.ee_enabled.isChecked(),
-            easyeffects_output_preset=self.ee_output.currentText(), easyeffects_input_preset=self.ee_input.currentText(),
+            easyeffects_output_preset=self.ee_output.currentText(),
+            easyeffects_input_preset=self.ee_input.currentText(),
             switch_default_devices=self.devices_enabled.isChecked(),
-            default_audio_sink=self.audio_sink.currentText(), default_audio_source=self.audio_source.currentText(),
+            default_audio_sink=self.audio_sink.currentText(),
+            default_audio_source=self.audio_source.currentText(),
         )
 
     def _save_preset(self) -> Path:
@@ -675,8 +1012,6 @@ class MainWindow(QMainWindow):
         return saved
 
     def _save_as(self, new_name: str | None = None) -> bool:
-        from dataclasses import replace
-
         from PySide6.QtWidgets import QInputDialog
 
         if new_name is None:
@@ -709,9 +1044,15 @@ class MainWindow(QMainWindow):
     def _refresh_status(self) -> None:
         metrics = self.controller.get_metrics()
         caps = self.controller.capabilities
+        eye_ok = bool(caps.eye_contact_available is True)
+        blur_ok = bool(caps.blur_available is True)
+        relight_ok = bool(getattr(caps, "relighting_available", False) is True)
         self.status.setText(
-            f"{metrics.capture_fps:.1f} FPS · GPU {metrics.process_ms:.1f} ms · Eye SDK {'ready' if caps.eye_contact_available else 'off'} · "
-            f"Blur GPU {'ready' if caps.blur_available else 'off'} · VCam {'ACTIVE' if metrics.active else 'inactive'}"
+            f"{metrics.capture_fps:.1f} FPS · GPU {metrics.process_ms:.1f} ms · "
+            f"Eye {'ready' if eye_ok else 'off'} · "
+            f"Blur {'ready' if blur_ok else 'off'} · "
+            f"Relight {'ready' if relight_ok else 'off'} · "
+            f"VCam {'ACTIVE' if metrics.active else 'inactive'}"
         )
         self.activate_button.setText("Deactivate" if metrics.active else "Activate")
         self.mic_level.setText(f"{metrics.mic_level_db:.1f} dB · {'SPEAKING' if metrics.mic_speaking else 'quiet'}")
