@@ -69,6 +69,22 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="Stop headless execution automatically after N seconds",
     )
+    parser.add_argument(
+        "--camera-device",
+        type=str,
+        default=None,
+        help="Override physical V4L2 camera device path (default: auto-discover /dev/v4l/by-id/*-video-index0)",
+    )
+    parser.add_argument(
+        "--install-desktop",
+        action="store_true",
+        help="Install Frame Forge desktop entry and icon into ~/.local/share/ and exit",
+    )
+    parser.add_argument(
+        "--uninstall-desktop",
+        action="store_true",
+        help="Remove Frame Forge desktop entry and icon from ~/.local/share/ and exit",
+    )
     parser.add_argument("--eye-contact", action="store_true", help="Enable Eye Contact override")
     parser.add_argument("--eye-alpha", type=float, default=None, help="Eye Contact blend alpha (0.0..1.0)")
     parser.add_argument("--blur", action="store_true", help="Enable GPU Background Blur override")
@@ -86,9 +102,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.install_desktop or args.uninstall_desktop:
+        cfg = load_runtime_config()
+        from frame_forge.desktop_entry import install_desktop_entry, uninstall_desktop_entry
+
+        if args.uninstall_desktop:
+            uninstall_desktop_entry()
+        else:
+            install_desktop_entry(portable_root=cfg.paths.portable_root)
+        return 0
+
     # 1. Bootstrap linker environment & preload native AR/VFX SDKs BEFORE importing cv2/numpy/PySide6
     ensure_nvidia_runtime_env(allow_reexec=True)
     cfg = load_runtime_config()
+    if args.camera_device:
+        cfg = replace(cfg, camera_device=args.camera_device)
     if args.usb_watchdog:
         cfg = replace(cfg, usb_watchdog_enabled=True)
 

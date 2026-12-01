@@ -20,7 +20,7 @@ from frame_forge.devices.mic_monitor import MicMonitor
 from frame_forge.runtime_env import compute_required_env_updates
 
 WPCTL_SAMPLE = """\
-PipeWire 'pipewire-0' [1.4.9, tobias@workstation, cookie:12345]
+PipeWire 'pipewire-0' [1.4.9, user@workstation, cookie:12345]
  └─ Clients:
 
 Audio

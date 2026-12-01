@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -42,6 +42,7 @@ from frame_forge.devices.audio_hooks import (
     list_easyeffects_presets,
     list_pipewire_devices,
 )
+from frame_forge.devices.v4l2 import list_capture_cameras
 from frame_forge.logger import get_logger
 from frame_forge.pipeline import PipelineController
 from frame_forge.pipeline.controller import apply_pre_crop
@@ -476,6 +477,17 @@ class MainWindow(QMainWindow):
     def _build_camera_tab(self) -> None:
         tab = QWidget()
         form = QFormLayout(tab)
+        cam_row = QHBoxLayout()
+        self.camera_device_combo = QComboBox()
+        self.camera_device_combo.currentIndexChanged.connect(self._on_camera_device_changed)
+        cam_row.addWidget(self.camera_device_combo, 1)
+        cam_refresh = QPushButton("↻")
+        cam_refresh.setFixedWidth(34)
+        cam_refresh.setToolTip("Refresh physical V4L2 webcams")
+        cam_refresh.clicked.connect(self._refresh_camera_choices)
+        cam_row.addWidget(cam_refresh)
+        form.addRow("Camera device", cam_row)
+
         self.watchdog = QCheckBox("USB Auto-Reconnect Watchdog")
         self.watchdog.toggled.connect(self._set_watchdog)
         form.addRow(self.watchdog)
@@ -742,8 +754,34 @@ class MainWindow(QMainWindow):
         self.watchdog.setChecked(preset.usb_auto_reconnect)
         del blocker
         self._sync_crop_ui()
+        if refresh_audio:
+            self._refresh_camera_choices()
         self._sync_audio_ui(refresh_choices=refresh_audio)
         self._sync_v4l2_ui()
+
+    def _refresh_camera_choices(self) -> None:
+        blocker = QSignalBlocker(self.camera_device_combo)
+        self.camera_device_combo.clear()
+        self.camera_device_combo.addItem("Auto-detect USB webcam", "auto")
+        current = (self.config.camera_device or "auto").strip() or "auto"
+        matched_idx = 0
+        for cam in list_capture_cameras(exclude_devices=(self.config.vcam_device,)):
+            short_node = Path(cam.real_device).name
+            self.camera_device_combo.addItem(f"{cam.name} ({short_node})", cam.path)
+            if current in {cam.path, cam.real_device}:
+                matched_idx = self.camera_device_combo.count() - 1
+        if current.lower() != "auto" and matched_idx == 0:
+            self.camera_device_combo.addItem(current, current)
+            matched_idx = self.camera_device_combo.count() - 1
+        self.camera_device_combo.setCurrentIndex(matched_idx)
+        del blocker
+
+    def _on_camera_device_changed(self, _index: int = 0) -> None:
+        chosen = str(self.camera_device_combo.currentData() or "auto")
+        if chosen == self.config.camera_device:
+            return
+        self.config = replace(self.config, camera_device=chosen)
+        self.controller.set_camera_device(chosen)
 
     def _load_preset(self, name: str) -> None:
         if not name:
@@ -1082,6 +1120,9 @@ def run_gui(
     import signal
 
     app = QApplication.instance() or QApplication([])
+    app.setApplicationName("frame-forge")
+    app.setApplicationDisplayName("Frame Forge")
+    QGuiApplication.setDesktopFileName("frame-forge")
     window = MainWindow(
         config,
         preset_store,

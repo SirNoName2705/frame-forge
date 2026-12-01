@@ -102,3 +102,73 @@ def test_watchdog_releases_capture_on_first_failed_live_read(monkeypatch: pytest
     assert source.read() is None
     capture.release.assert_called_once()
     assert source._cap is None
+
+
+def test_camera_auto_discovery_and_explicit_path_preservation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from frame_forge.config import DEFAULT_CAMERA_BY_ID, DEFAULT_CAMERA_DEVICE
+    from frame_forge.devices import v4l2
+
+    assert DEFAULT_CAMERA_DEVICE == "auto"
+    assert DEFAULT_CAMERA_BY_ID == "auto"
+
+    fake_cams = [
+        v4l2.CameraDeviceInfo(
+            path="/dev/v4l/by-id/usb-Generic_HD_Webcam-video-index0",
+            real_device="/dev/video2",
+            name="Generic HD Webcam",
+        )
+    ]
+    monkeypatch.setattr(v4l2, "list_capture_cameras", lambda exclude_devices=(): fake_cams)
+    assert v4l2.resolve_camera_path("auto") == "/dev/v4l/by-id/usb-Generic_HD_Webcam-video-index0"
+    assert v4l2.resolve_camera_path("") == "/dev/v4l/by-id/usb-Generic_HD_Webcam-video-index0"
+    assert v4l2.resolve_camera_path("/dev/nonexistent") == "/dev/nonexistent"
+
+
+def test_xdg_desktop_entry_template_and_installer_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import shutil
+    import subprocess
+
+    from frame_forge.desktop_entry import install_desktop_entry, uninstall_desktop_entry
+
+    repo_root = Path(__file__).resolve().parents[2]
+    template_text = (repo_root / "data" / "frame-forge.desktop").read_text(encoding="utf-8")
+    assert "/home/" not in template_text
+    assert "StartupWMClass=frame-forge" in template_text
+
+    xdg_data = tmp_path / "xdg_data"
+    res = install_desktop_entry(xdg_data_home=xdg_data, portable_root=repo_root, refresh_caches=False)
+    assert res.desktop_file == xdg_data / "applications" / "frame-forge.desktop"
+    assert res.icon_file == xdg_data / "icons" / "hicolor" / "256x256" / "apps" / "frame-forge.png"
+    assert res.desktop_file.is_file()
+    assert res.icon_file.is_file() and res.icon_file.stat().st_size > 1024
+
+    desktop_content = res.desktop_file.read_text(encoding="utf-8")
+    assert "Name=Frame Forge" in desktop_content
+    assert "Icon=frame-forge" in desktop_content
+    assert "StartupWMClass=frame-forge" in desktop_content
+    assert str(repo_root) in desktop_content
+
+    validator = shutil.which("desktop-file-validate")
+    if validator:
+        chk = subprocess.run([validator, str(res.desktop_file)], capture_output=True, text=True, check=False)
+        assert chk.returncode == 0, chk.stderr or chk.stdout
+
+    removed = uninstall_desktop_entry(xdg_data_home=xdg_data, refresh_caches=False)
+    assert len(removed) == 2
+    assert not res.desktop_file.exists()
+    assert not res.icon_file.exists()
+
+    # Also test scripts/install_desktop.sh + --uninstall end-to-end with isolated XDG_DATA_HOME & logs
+    script = repo_root / "scripts" / "install_desktop.sh"
+    env = os.environ.copy()
+    env["XDG_DATA_HOME"] = str(xdg_data)
+    env["FRAME_FORGE_LOCAL_DIR"] = str(tmp_path / "local")
+    env["FRAME_FORGE_LOGS_DIR"] = str(tmp_path / "logs")
+    subprocess.run(["bash", str(script)], cwd=repo_root, env=env, check=True, capture_output=True, text=True)
+    assert res.desktop_file.is_file()
+    assert res.icon_file.is_file()
+    subprocess.run(["bash", str(script), "--uninstall"], cwd=repo_root, env=env, check=True, capture_output=True, text=True)
+    assert not res.desktop_file.exists()
+    assert not res.icon_file.exists()
+

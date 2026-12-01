@@ -276,6 +276,18 @@ class PipelineController:
             self._pending_source_reload.set()
         log.info("Source changed: '%s' -> '%s' (target=%s)", prev_mode, source_mode, target_detail)
 
+    def set_camera_device(self, camera_device: str) -> None:
+        """Switch physical V4L2 camera device ('auto' or explicit /dev/... path) without closing /dev/video10."""
+        cleaned = (camera_device or "auto").strip() or "auto"
+        with self._state_lock:
+            if cleaned == self.config.camera_device:
+                return
+            self.config = replace(self.config, camera_device=cleaned)
+            self.v4l2_controller.device = cleaned
+            if self._source_mode == "camera":
+                self._pending_source_reload.set()
+        log.info("Camera device changed to '%s'", cleaned)
+
     def set_usb_watchdog(self, enabled: bool, *, reason: str = "update") -> None:
         new_state = bool(enabled)
         with self._state_lock:
