@@ -1121,8 +1121,12 @@ class MainWindow(QMainWindow):
         eye_ok = bool(caps.eye_contact_available is True)
         blur_ok = bool(caps.blur_available is True)
         relight_ok = bool(getattr(caps, "relighting_available", False) is True)
+        capture_status = (
+            "No physical camera detected. Connect a USB camera or select Sample Loop."
+            if metrics.camera_missing else f"{metrics.capture_fps:.1f} FPS · GPU {metrics.process_ms:.1f} ms"
+        )
         self.status.setText(
-            f"{metrics.capture_fps:.1f} FPS · GPU {metrics.process_ms:.1f} ms · "
+            f"{capture_status} · "
             f"Eye {'ready' if eye_ok else 'off'} · "
             f"Blur {'ready' if blur_ok else 'off'} · "
             f"Relight {'ready' if relight_ok else 'off'} · "

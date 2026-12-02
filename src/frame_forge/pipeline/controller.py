@@ -61,6 +61,7 @@ class PipelineMetrics:
     mic_level_db: float
     mic_speaking: bool
     relighting_available: bool = False
+    camera_missing: bool = False
 
 
 class LastGoodFrameBuffer:
@@ -415,6 +416,7 @@ class PipelineController:
             blur_available=caps.blur_available,
             mic_level_db=mic_level_db,
             mic_speaking=mic_speaking,
+            camera_missing=self._source_mode == "camera" and getattr(self._active_source, "camera_missing", False),
             relighting_available=caps.relighting_available,
         )
 
@@ -459,6 +461,8 @@ class PipelineController:
                     if source is not None:
                         source.close()
                         source = None
+                        with self._state_lock:
+                            self._active_source = None
                     try:
                         candidate = self._build_source()
                         candidate.open()

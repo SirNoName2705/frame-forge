@@ -66,6 +66,7 @@ class LiveCameraSource:
         self._resolved_device: str = device
         self._consecutive_failures = 0
         self._has_received_frame = False
+        self.camera_missing = False
         self._busy_warned = False
         self._last_reconnect_attempt = 0.0
         self._lock = threading.Lock()
@@ -84,15 +85,19 @@ class LiveCameraSource:
         self._close_unlocked(quiet=quiet)
         if self.usb_watchdog_enabled and self._preferred_was_numbered:
             resolved = self._resolve_same_usb_camera()
-            if resolved is None:
-                self._last_reconnect_attempt = time.monotonic()
-                return
         else:
             resolved = resolve_camera_path(self.preferred_device)
+        if resolved is None:
+            self._wait_for_camera()
+            return
+        is_free, detail = probe_v4l2_capture_free(resolved)
+        if detail.startswith("ENOENT"):
+            self._wait_for_camera()
+            return
+
+        self.camera_missing = False
         self._resolved_device = resolved
         self.v4l2_controller.device = resolved
-
-        is_free, detail = probe_v4l2_capture_free(resolved)
         if not is_free:
             if detail.startswith("EBUSY"):
                 self._last_reconnect_attempt = time.monotonic()
@@ -134,6 +139,16 @@ class LiveCameraSource:
             self.fps,
         )
 
+    def _wait_for_camera(self) -> None:
+        if not self.camera_missing:
+            log.warning(
+                "No physical V4L2 capture camera detected (%s). Connect a USB camera or select Sample Loop.",
+                self.preferred_device,
+            )
+        self.camera_missing = True
+        self._busy_warned = False
+        self._last_reconnect_attempt = time.monotonic()
+
     def read(self) -> np.ndarray | None:
         with self._lock:
             if self._cap is not None:
@@ -170,7 +185,7 @@ class LiveCameraSource:
             if not self._has_received_frame and self._consecutive_failures >= 5:
                 if (now - self._last_reconnect_attempt) >= 1.0:
                     self._last_reconnect_attempt = now
-                    if not self._busy_warned:
+                    if self._cap is not None and not self._busy_warned:
                         self._busy_warned = True
                         log.warning(
                             "No frames received from %s (camera is likely busy in browser or another app); "
@@ -233,6 +248,8 @@ class LiveCameraSource:
         return None
 
     def _resolve_same_usb_camera(self) -> str | None:
+        if self._preferred_usb_identity is None:
+            self._preferred_usb_identity = self._usb_identity(self.preferred_device)
         identity = self._preferred_usb_identity
         if identity is None:
             return None

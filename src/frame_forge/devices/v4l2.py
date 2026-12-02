@@ -102,7 +102,7 @@ def list_capture_cameras(exclude_devices: tuple[str, ...] = ()) -> list[CameraDe
                 real_path = str(entry.resolve())
             except OSError:
                 continue
-            if str(entry) in excluded_real or real_path in excluded_real:
+            if not Path(real_path).exists() or str(entry) in excluded_real or real_path in excluded_real:
                 continue
             sys_name_file = Path("/sys/class/video4linux") / Path(real_path).name / "name"
             label = sys_name_file.read_text(encoding="utf-8").strip() if sys_name_file.is_file() else entry.name
@@ -115,7 +115,7 @@ def list_capture_cameras(exclude_devices: tuple[str, ...] = ()) -> list[CameraDe
     if sys_v4l.is_dir():
         for node in sorted(sys_v4l.iterdir()):
             dev_path = f"/dev/{node.name}"
-            if dev_path in seen_real or dev_path in excluded_real:
+            if not Path(dev_path).exists() or dev_path in seen_real or dev_path in excluded_real:
                 continue
             name_file = node / "name"
             label = name_file.read_text(encoding="utf-8").strip() if name_file.is_file() else node.name
@@ -129,7 +129,7 @@ def list_capture_cameras(exclude_devices: tuple[str, ...] = ()) -> list[CameraDe
     return devices
 
 
-def resolve_camera_path(preferred: str = DEFAULT_CAMERA_BY_ID, exclude_devices: tuple[str, ...] = ()) -> str:
+def resolve_camera_path(preferred: str = DEFAULT_CAMERA_BY_ID, exclude_devices: tuple[str, ...] = ()) -> str | None:
     """Resolve camera device path: 'auto' discovers the first physical USB/V4L2 capture camera."""
     cleaned = (preferred or "").strip()
     if cleaned.lower() not in {"", "auto"}:
@@ -140,7 +140,7 @@ def resolve_camera_path(preferred: str = DEFAULT_CAMERA_BY_ID, exclude_devices: 
         cam = cameras[0]
         log.info("Auto-detected V4L2 camera: %s -> %s (%s)", cam.path, cam.real_device, cam.name)
         return cam.path
-    return "/dev/video0"
+    return None
 
 
 class V4L2Controller:
@@ -149,14 +149,14 @@ class V4L2Controller:
     def __init__(self, device: str = DEFAULT_CAMERA_BY_ID) -> None:
         self.device = device
 
-    def resolved_device(self) -> str:
+    def resolved_device(self) -> str | None:
         return resolve_camera_path(self.device)
 
     def get_controls(self, names: list[str] | None = None) -> dict[str, int]:
         """Read current integer/bool/menu control values via v4l2-ctl."""
         v4l2_ctl = shutil.which("v4l2-ctl")
         dev = self.resolved_device()
-        if not v4l2_ctl or not Path(dev).exists():
+        if not dev or not v4l2_ctl or not Path(dev).exists():
             return {}
 
         cmd = [v4l2_ctl, "-d", dev]
@@ -194,7 +194,7 @@ class V4L2Controller:
             return True
         v4l2_ctl = shutil.which("v4l2-ctl")
         dev = self.resolved_device()
-        if not v4l2_ctl or not Path(dev).exists():
+        if not dev or not v4l2_ctl or not Path(dev).exists():
             log.warning("Cannot set V4L2 controls; device %s or v4l2-ctl unavailable", dev)
             return False
 

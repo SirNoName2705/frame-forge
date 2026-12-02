@@ -172,3 +172,28 @@ def test_xdg_desktop_entry_template_and_installer_roundtrip(tmp_path: Path, monk
     assert not res.desktop_file.exists()
     assert not res.icon_file.exists()
 
+
+def test_missing_camera_retries_quietly_and_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from frame_forge.devices import v4l2
+    from frame_forge.pipeline import sources
+
+    cameras = []
+    monkeypatch.setattr(v4l2, "list_capture_cameras", lambda **kwargs: cameras)
+    warning = Mock()
+    monkeypatch.setattr(sources.log, "warning", warning)
+    clock = Mock(monotonic=Mock(side_effect=range(100, 200)))
+    monkeypatch.setattr(sources, "time", clock)
+    source = LiveCameraSource()
+    source.open()
+    assert source.camera_missing and v4l2.resolve_camera_path("auto") is None
+    for _ in range(10):
+        assert source.read() is None
+    warning.assert_called_once()
+    cameras.append(v4l2.CameraDeviceInfo("/dev/video2", "/dev/video2", "USB camera"))
+    monkeypatch.setattr(sources, "probe_v4l2_capture_free", lambda device: (True, device))
+    capture = Mock()
+    monkeypatch.setattr(sources.cv2, "VideoCapture", lambda *args: capture)
+    monkeypatch.setattr(source.v4l2_controller, "apply_settings", Mock())
+    source.read()
+    assert source._cap is capture and not source.camera_missing
+    warning.assert_called_once()
