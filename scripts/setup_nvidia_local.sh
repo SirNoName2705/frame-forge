@@ -211,8 +211,13 @@ if ((!verify)); then
     if ! ready "$engine"; then
         prepare
         echo "Building MODNet FP16 engine on GPU $gpu"
+        if [[ -f "$root/pyproject.toml" ]]; then
+            build_env=(--project "$root" --extra rtx)
+        else
+            build_env=(--no-project --with tensorrt-cu12-bindings==10.9.0.34)
+        fi
         LD_LIBRARY_PATH="$dest/arsdk/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-            uv run --project "$root" python - "$gpu" "$dest/$onnx" "$stage/modnet.engine" <<'PY'
+            uv run "${build_env[@]}" python - "$gpu" "$dest/$onnx" "$stage/modnet.engine" <<'PY'
 import ctypes, sys
 import tensorrt_bindings as trt
 

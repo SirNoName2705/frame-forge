@@ -89,6 +89,9 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
         assert window._get_v4l2_control_value("contrast") == 52
         assert window._get_v4l2_control_value("brightness") == -23
         assert window.eye_enabled.isChecked() is True
+        assert not window.eye_enabled.isEnabled() and not window.blur_strength.isEnabled()
+        assert "Models & Setup" in window.eye_group.toolTip()
+        assert window.fault_enabled.isEnabled()
         assert window.ee_output.currentText() == ""
         assert window.audio_source.currentText() == ""
 
@@ -765,3 +768,50 @@ def test_split_before_after_drag_and_hold_before_comparison(
 
 
 
+
+
+def test_models_setup_runs_off_thread_and_preserves_credentials(tmp_path, monkeypatch):
+    import time
+
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QLineEdit
+
+    from frame_forge.effects.base import EffectCapabilities
+    from frame_forge.ui.models_setup import ModelsSetup
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda index: ("Test RTX", (8, 9)))
+    app = QApplication.instance() or QApplication([])
+    paths = replace(resolve_paths(tmp_path / "local"), portable_root=tmp_path)
+    script = tmp_path / "scripts" / "setup_nvidia_local.sh"
+    script.parent.mkdir()
+    script.touch()
+    panel = ModelsSetup(RuntimeConfig(paths))
+    panel.set_capabilities(EffectCapabilities(False, False))
+    assert "NGC" in panel.rows["Eye Contact"].text()
+    assert panel.key.echoMode() == QLineEdit.EchoMode.Password
+    panel.env_file.write_text("KEEP=value\nexport NGC_API_KEY=old\n")
+    panel.script.write_text(
+        'test "$1" = --env-file && test -r "$2" || exit 3\n'
+        'printf "checking %s" "$NGC_API_KEY"; sleep 0.05; echo; sleep 0.3\n'
+    )
+    panel.key.setText("test-secret")
+    loop = QEventLoop()
+    live_lines = []
+    timer = QTimer()
+    timer.timeout.connect(lambda: live_lines.append(panel.log.toPlainText()) if panel.running else None)
+    timer.start(10)
+    panel.process.finished.connect(loop.quit)
+    QTimer.singleShot(5000, loop, loop.quit)
+    before = time.monotonic()
+    panel.start.click()
+    loop.exec()
+    timer.stop()
+    assert time.monotonic() - before < 5
+    assert "checking [redacted]" in live_lines
+    assert "test-secret" not in panel.log.toPlainText()
+    assert "Files verified" in panel.status.text() and panel.start.isEnabled()
+    assert panel.env_file.stat().st_mode & 0o777 == 0o600
+    assert panel.env_file.read_text() == "KEEP=value\nNGC_API_KEY=test-secret\n"
+    panel.close()
+    app.processEvents()

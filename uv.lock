@@ -20,6 +20,10 @@ dependencies = [
     { name = "opencv-python-headless" },
     { name = "pyside6" },
     { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+rtx = [
     { name = "tensorrt-cu12-bindings" },
 ]
 
@@ -35,8 +39,9 @@ requires-dist = [
     { name = "opencv-python-headless", specifier = ">=5.1.0.95" },
     { name = "pyside6", specifier = ">=6.8" },
     { name = "pyyaml", specifier = ">=6.0.4" },
-    { name = "tensorrt-cu12-bindings", specifier = "==10.9.0.34" },
+    { name = "tensorrt-cu12-bindings", marker = "extra == 'rtx'", specifier = "==10.9.0.34" },
 ]
+provides-extras = ["rtx"]
 
 [package.metadata.requires-dev]
 dev = [

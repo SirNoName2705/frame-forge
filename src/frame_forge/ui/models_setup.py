@@ -1,0 +1,248 @@
+"""Model availability and asynchronous NVIDIA provisioning in the desktop app."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import re
+import signal
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, Signal
+from PySide6.QtWidgets import (
+    QFormLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from frame_forge.config import RuntimeConfig
+from frame_forge.effects.base import EffectCapabilities
+from frame_forge.effects.providers import Provider
+
+# Compute capabilities in the two default NIM images' default/model_manifest.yaml.
+_STUDIO_PROFILES = {(7, 5), (8, 6), (8, 9), (12, 0)}
+
+
+def cuda_device(index: int) -> tuple[str, tuple[int, int] | None]:
+    """Resolve the same CUDA ordinal as the installer, including CUDA_VISIBLE_DEVICES."""
+    try:
+        cuda = ctypes.CDLL("libcuda.so.1")
+        device = ctypes.c_int()
+        major, minor = ctypes.c_int(), ctypes.c_int()
+        name = ctypes.create_string_buffer(256)
+        if (cuda.cuInit(0) == 0 and cuda.cuDeviceGet(ctypes.byref(device), index) == 0
+                and cuda.cuDeviceGetName(name, len(name), device) == 0
+                and cuda.cuDeviceComputeCapability(ctypes.byref(major), ctypes.byref(minor), device) == 0):
+            return name.value.decode(errors="replace"), (major.value, minor.value)
+    except (OSError, AttributeError):
+        pass
+    return "", None
+
+
+def save_ngc_key(path: Path, key: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9._+/=~-]+", key):
+        raise ValueError("Enter a key without spaces, quotes or line breaks.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    original = path.read_text() if path.exists() else ""
+    lines = [line for line in original.splitlines(keepends=True)
+             if not re.match(r"^\s*(?:export\s+)?NGC_API_KEY\s*=", line)]
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
+        try:
+            tmp.writelines(lines)
+            if lines and not lines[-1].endswith("\n"):
+                tmp.write("\n")
+            tmp.write(f"NGC_API_KEY={key}\n")
+            tmp.flush()
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+class ModelsSetup(QWidget):
+    setup_stopped = Signal()
+
+    def __init__(self, config: RuntimeConfig):
+        super().__init__()
+        self.config = config
+        paths = config.paths
+        root = paths.portable_root
+        self.env_file = (root or paths.presets_dir.parent) / ".env"
+        packaged = Path(__file__).resolve().parents[1] / "scripts/setup_nvidia_local.sh"
+        checkout_script = root / "scripts/setup_nvidia_local.sh" if root else None
+        self.script = checkout_script if checkout_script and checkout_script.is_file() else packaged
+        self.gpu, self.compute_capability = cuda_device(config.gpu_id)
+        self._secret = ""
+        self._saved_key = ""
+        self._cancel_requested = False
+        self._verified = False
+        self._caps = None
+        self.process = QProcess(self)
+        self.process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
+        self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.process.readyReadStandardOutput.connect(self._read_log)
+        self.process.started.connect(self._on_started)
+        self.process.finished.connect(self._finished)
+        self.process.errorOccurred.connect(self._error)
+
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        layout.addLayout(form)
+        self.rows = {}
+        for title in ("Eye Contact", "VideoFX background", "VideoFX relighting", "TensorRT MODNet",
+                      "Portable ONNX background", "Image Tune / Fault simulation"):
+            label = QLabel()
+            label.setWordWrap(True)
+            form.addRow(title, label)
+            self.rows[title] = label
+        self.key = QLineEdit()
+        self.key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key.setPlaceholderText("Leave blank to use the configured key")
+        form.addRow("NGC API key", self.key)
+        self.start = QPushButton("Download / Verify NVIDIA Studio Models")
+        self.start.clicked.connect(self._start)
+        self.start.setEnabled(bool(self.gpu and self.script.is_file() and self._supports("MAXINE_NIM_IMAGE")))
+        self.key.setEnabled(self.start.isEnabled())
+        layout.addWidget(self.start)
+        self.cancel = QPushButton("Cancel setup")
+        self.cancel.clicked.connect(self.cancel_setup)
+        self.cancel.setVisible(False)
+        layout.addWidget(self.cancel)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        if not self.script.is_file():
+            self.status.setText("Setup script missing from this installation.")
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(500)
+        layout.addWidget(self.log)
+
+    def _supports(self, image_override: str) -> bool:
+        return self.compute_capability in _STUDIO_PROFILES or bool(os.environ.get(image_override))
+
+    def set_capabilities(self, caps: EffectCapabilities) -> None:
+        if caps == self._caps:
+            return
+        self._caps = caps
+        ready = f"Ready on {self.gpu or 'configured GPU'}"
+        missing = "Download / verify with NGC key"
+        if self._verified and self.gpu:
+            missing = "Restart to recheck availability"
+        vfx = caps.vfx_blur_available is True
+        unsupported = f"Unsupported on {self.gpu}" if self.gpu else "Unsupported on this GPU · CUDA device unavailable"
+        ar_status = missing if self.gpu and self._supports("MAXINE_NIM_IMAGE") else unsupported
+        vfx_status = missing if self.gpu and self._supports("RELIGHT_NIM_IMAGE") else unsupported
+        if os.environ.get("SKIP_VFX_SDK") == "1" and self.gpu:
+            vfx_status = "Skipped by SKIP_VFX_SDK"
+        modnet = missing if self.gpu else unsupported
+        if caps.background_provider == Provider.TENSORRT_MODNET:
+            modnet = ready
+        elif vfx:
+            modnet = "Not loaded · VideoFX selected"
+        elif self.gpu and not (find_spec("tensorrt_bindings") or find_spec("tensorrt")):
+            modnet = "Install with uv sync --extra rtx and verify models"
+        for title, status in (
+            ("Eye Contact", ready if caps.eye_contact_available is True else ar_status),
+            ("VideoFX background", ready if vfx else vfx_status),
+            ("VideoFX relighting", ready if caps.relighting_available is True else vfx_status),
+            ("TensorRT MODNet", modnet),
+            ("Portable ONNX background", "Ready on CPU" if caps.background_provider == Provider.PORTABLE_CPU_ONNX
+             else "Unavailable in this version"),
+            ("Image Tune / Fault simulation", "Built-in CPU"),
+        ):
+            self.rows[title].setText(status)
+
+    def _start(self) -> None:
+        if self.running:
+            return
+        env = QProcessEnvironment.systemEnvironment()
+        key = self.key.text().strip()
+        if key:
+            try:
+                save_ngc_key(self.env_file, key)
+            except (OSError, ValueError) as exc:
+                self.status.setText(f"Could not save NGC key: {exc}")
+                return
+            env.insert("NGC_API_KEY", key)
+            self.key.clear()
+            self._saved_key = key
+        elif self._saved_key:
+            env.insert("NGC_API_KEY", self._saved_key)
+        self._secret = env.value("NGC_API_KEY")
+        env.insert("FRAME_FORGE_LOCAL_DIR", str(self.config.paths.local_dir))
+        env.insert("FRAME_FORGE_GPU_ID", str(self.config.gpu_id))
+        self.process.setProcessEnvironment(env)
+        args = [str(self.script)]
+        if self.env_file.is_file():
+            args.extend(["--env-file", str(self.env_file)])
+        self.log.clear()
+        self.start.setEnabled(False)
+        self.cancel.setVisible(True)
+        self.key.setEnabled(False)
+        self.status.setText("Checking local files and installing missing models…")
+        self.process.start("bash", args)
+
+    @property
+    def running(self) -> bool:
+        return self.process.state() != QProcess.ProcessState.NotRunning
+
+    def cancel_setup(self) -> None:
+        if self.process.state() == QProcess.ProcessState.Starting:
+            self._cancel_requested = True
+            return
+        pid = self.process.processId()
+        if pid:
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            self.status.setText("Stopping setup…")
+            QTimer.singleShot(3000, self, lambda: self._kill_if_running(pid))
+
+    def _on_started(self) -> None:
+        if self._cancel_requested:
+            self.cancel_setup()
+
+    def _kill_if_running(self, pid: int) -> None:
+        if self.process.processId() == pid:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def _read_log(self, final: bool = False) -> None:
+        while self.process.canReadLine() or (final and self.process.bytesAvailable()):
+            line = bytes(self.process.readLine()).decode(errors="replace").rstrip()
+            if self._secret:
+                line = line.replace(self._secret, "[redacted]")
+            self.log.appendPlainText(line)
+
+    def _error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._idle("Could not start Bash: " + self.process.errorString())
+
+    def _finished(self, code: int, exit_status: QProcess.ExitStatus) -> None:
+        self._read_log(final=True)
+        self._verified = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
+        caps, self._caps = self._caps, None
+        if caps is not None:
+            self.set_capabilities(caps)
+        if self._verified:
+            self._idle("Files verified. Restart Frame Forge to load newly installed providers.")
+        else:
+            self._idle(f"Setup stopped (exit {code}). See the setup log for details.")
+
+    def _idle(self, status: str) -> None:
+        self._secret = ""
+        self._cancel_requested = False
+        self.status.setText(status)
+        self.start.setEnabled(True)
+        self.cancel.setVisible(False)
+        self.key.setEnabled(True)
+        self.setup_stopped.emit()

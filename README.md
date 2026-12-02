@@ -83,7 +83,7 @@ flowchart LR
 Built for (and tested on) one specific setup. This is a personal tool, not a multi-platform product:
 
 - Linux with PipeWire (developed on **Kubuntu 26.04, KDE Plasma 6 Wayland**)
-- **NVIDIA RTX GPU** (developed on an RTX 4090 / Ada `sm89`) with a recent proprietary driver
+- For NVIDIA Studio effects: **NVIDIA RTX GPU** (developed on an RTX 4090 / Ada `sm89`) with a recent proprietary driver
 - Python ≥ 3.12 and [`uv`](https://docs.astral.sh/uv/)
 - `v4l2loopback-dkms`
 - For the one-time NVIDIA setup: a local Docker daemon, `gcc`, `curl`, and a personal [NGC API key](https://org.ngc.nvidia.com/setup/api-keys)
@@ -101,12 +101,14 @@ uv sync
 ./scripts/setup_v4l2loopback.sh
 
 # 3. Optional: local NVIDIA runtime for Eye Contact + VideoFX (AIGS / Blur / Relighting)
-cp .env.example .env          # then put your NGC_API_KEY into .env
+test -e .env || install -m 600 .env.example .env  # then enter your NGC_API_KEY
 ./scripts/setup_nvidia_local.sh
 
 # 4. Optional: install Start Menu / application launcher & icon (~/.local/share/, no sudo)
 ./scripts/install_desktop.sh  # (--uninstall removes it again)
 ```
+
+Open **Models & Setup** in the desktop app to see which providers loaded. On an RTX system, enter your NGC key there and choose **Download / Verify NVIDIA Studio Models**. The app saves the key in the local `.env` with mode `0600` and shows setup progress. Restart the app to load new native libraries. For the TensorRT MODNet fallback, use `uv sync --extra rtx` and launch with `uv run --extra rtx frame-forge`.
 
 To use a key stored elsewhere, run `./scripts/setup_nvidia_local.sh --env-file /path/to/credentials.env` or export `NGC_API_KEY`. The script signs in to NGC, extracts the Linux runtimes from the Eye Contact and Relighting images, fetches the selected GPU's model profiles, and builds the MODNet engine locally. Reruns fill gaps in the installation. NVIDIA supplies the models as profiles, so repairing an incomplete model profile can fetch that profile again.
 

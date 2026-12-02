@@ -9,6 +9,10 @@ dependencies = [
     "opencv-python-headless>=5.1.0.95",
     "pyside6>=6.8",
     "pyyaml>=6.0.4",
+]
+
+[project.optional-dependencies]
+rtx = [
     "tensorrt-cu12-bindings==10.9.0.34",
 ]
 
@@ -23,10 +27,11 @@ build-backend = "hatchling.build"
 packages = ["src/frame_forge"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"data/frame-forge.png" = "frame_forge/assets/frame-forge.png"
+"scripts/setup_nvidia_local.sh" = "frame_forge/scripts/setup_nvidia_local.sh"
+"scripts/osrelease_shim.c" = "frame_forge/scripts/osrelease_shim.c"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/frame_forge", "tests", "README.md", "LICENSE", "pyproject.toml"]
+include = ["src/frame_forge", "tests", "scripts/setup_nvidia_local.sh", "scripts/osrelease_shim.c", "README.md", "LICENSE", "pyproject.toml"]
 
 [dependency-groups]
 dev = [

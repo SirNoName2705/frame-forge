@@ -8,10 +8,10 @@ from pathlib import Path
 
 import numpy as np
 
-from frame_forge.effects.blur import BackgroundBlurEffect
 from frame_forge.effects.eye_contact import EyeContactEffect
 from frame_forge.effects.fault_sim import FaultSimEffect
 from frame_forge.effects.image_tune import ImageTuneEffect
+from frame_forge.effects.providers import Provider, select_background_fallback
 from frame_forge.effects.vfx_studio import VFXStudioEngine
 from frame_forge.presets import EffectsSettings
 
@@ -24,6 +24,15 @@ class EffectCapabilities:
     blur_available: bool
     relighting_available: bool = False
     vfx_blur_available: bool = False
+    background_provider: Provider | None = None
+
+    @property
+    def eye_contact_provider(self) -> Provider | None:
+        return Provider.NVIDIA_AR if self.eye_contact_available else None
+
+    @property
+    def relighting_provider(self) -> Provider | None:
+        return Provider.NVIDIA_VFX if self.relighting_available else None
 
 
 class EffectChain:
@@ -40,10 +49,10 @@ class EffectChain:
 
         self.eye_contact = EyeContactEffect(arsdk_dir=nvidia_dir / "arsdk", gpu_id=gpu_id)
         self.vfx_studio = VFXStudioEngine(nvidia_dir=nvidia_dir, gpu_id=gpu_id)
-        # Only load MODNet TensorRT fallback when native VFX AIGS + GPU Blur is not provisioned
-        self.blur: BackgroundBlurEffect | None = (
-            None if self.vfx_studio.blur_available else BackgroundBlurEffect(nvidia_dir=nvidia_dir, gpu_id=gpu_id)
-        )
+        if self.vfx_studio.blur_available:
+            self.background_provider, self.blur = Provider.NVIDIA_VFX, None
+        else:
+            self.background_provider, self.blur = select_background_fallback(nvidia_dir, gpu_id)
         self.image_tune = ImageTuneEffect()
         self.fault_sim = FaultSimEffect()
 
@@ -55,6 +64,7 @@ class EffectChain:
             blur_available=bool(self.vfx_studio.blur_available or modnet_ok),
             relighting_available=self.vfx_studio.relighting_available,
             vfx_blur_available=self.vfx_studio.blur_available,
+            background_provider=self.background_provider,
         )
 
     def get_settings(self) -> EffectsSettings:

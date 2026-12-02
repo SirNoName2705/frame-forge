@@ -55,6 +55,7 @@ from frame_forge.presets import (
     PresetStore,
     V4L2Settings,
 )
+from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.preview_widget import PreviewWidget
 from frame_forge.ui.theme import apply_theme
 
@@ -103,6 +104,7 @@ class MainWindow(QMainWindow):
         self._preview.split_ratio_changed.connect(lambda _r: self._consume_latest_frame())
         self.controller.register_preview_callback(self._on_raw_preview_frame, raw=True)
         self.controller.register_preview_callback(self._on_processed_preview_frame, raw=False)
+        self._last_capabilities = None
         self._build_ui()
         self._sync_ui(refresh_audio=True)
 
@@ -306,6 +308,9 @@ class MainWindow(QMainWindow):
         self._build_lighting_tab()
         self._build_camera_tab()
         self._build_audio_tab()
+        self.models_setup = ModelsSetup(self.config)
+        self.tabs.addTab(self._wrap_scroll(self.models_setup), "Models && Setup")
+        self._update_capabilities()
 
     def _build_effects_tab(self) -> None:
         tab = QWidget()
@@ -316,6 +321,10 @@ class MainWindow(QMainWindow):
         self.crop_text = QLabel()
         form.addRow("Crop rectangle", self.crop_text)
 
+        outer_form = form
+        self.eye_group = QGroupBox("Eye Contact")
+        outer_form.addRow(self.eye_group)
+        form = QFormLayout(self.eye_group)
         self.eye_enabled = QCheckBox("Eye Contact")
         self.eye_enabled.toggled.connect(lambda value: self._update_effect(eye_contact_enabled=value))
         form.addRow(self.eye_enabled)
@@ -356,6 +365,9 @@ class MainWindow(QMainWindow):
         self.mic_ramp.valueChanged.connect(lambda value: self._update_effect(eye_contact_mic_ramp_ms=value))
         form.addRow("Alpha ramp", self.mic_ramp)
 
+        self.blur_group = QGroupBox("Background")
+        outer_form.addRow(self.blur_group)
+        form = QFormLayout(self.blur_group)
         self.blur_enabled = QCheckBox("Background Effect (Blur / Studio Dim)")
         self.blur_enabled.toggled.connect(lambda value: self._update_effect(blur_enabled=value))
         form.addRow(self.blur_enabled)
@@ -371,6 +383,7 @@ class MainWindow(QMainWindow):
         )
         form.addRow("Studio Dim darkness", self.studio_dim_darkness)
 
+        form = outer_form
         self.fault_enabled = QCheckBox("Fault simulation (Kaputt)")
         self.fault_enabled.toggled.connect(lambda value: self._update_effect(fault_sim_enabled=value))
         form.addRow(self.fault_enabled)
@@ -386,8 +399,8 @@ class MainWindow(QMainWindow):
         tab = QWidget()
         vbox = QVBoxLayout(tab)
 
-        relight_box = QGroupBox("NVIDIA AI Video Relighting (RTX VideoFX)")
-        r_form = QFormLayout(relight_box)
+        self.relight_group = QGroupBox("NVIDIA AI Video Relighting (RTX VideoFX)")
+        r_form = QFormLayout(self.relight_group)
         self.relight_enabled = QCheckBox("Enable AI Video Relighting")
         self.relight_enabled.toggled.connect(lambda value: self._update_effect(relight_enabled=value))
         r_form.addRow(self.relight_enabled)
@@ -412,7 +425,7 @@ class MainWindow(QMainWindow):
             50, 200, 100, "%", lambda v: self._update_effect(relight_brightness=v / 100)
         )
         r_form.addRow("Subject brightness", self._pair_row(self.relight_brightness, self.relight_brightness_label))
-        vbox.addWidget(relight_box)
+        vbox.addWidget(self.relight_group)
 
         tune_box = QGroupBox("Image Tune (Backlight, Color && Sharpness)")
         t_form = QFormLayout(tune_box)
@@ -1084,7 +1097,25 @@ class MainWindow(QMainWindow):
         self._sync_ui(refresh_audio=False)
         self.controller.apply_preset(self.preset)
 
+    def _update_capabilities(self) -> None:
+        caps = self.controller.capabilities
+        if caps == self._last_capabilities:
+            return
+        self._last_capabilities = caps
+        self.models_setup.set_capabilities(caps)
+        for group, available, title, requirement in (
+            (self.eye_group, caps.eye_contact_available, "Eye Contact", "NVIDIA AR SDK"),
+            (self.blur_group, caps.blur_available, "Background", "VideoFX or TensorRT MODNet"),
+            (self.relight_group, caps.relighting_available, "NVIDIA AI Video Relighting", "VideoFX relighting"),
+        ):
+            enabled = available is True
+            group.setEnabled(enabled)
+            reason = f"Requires {requirement}. Open Models & Setup."
+            group.setTitle(title if enabled else f"{title} · see Models && Setup")
+            group.setToolTip("" if enabled else reason)
+
     def _refresh_status(self) -> None:
+        self._update_capabilities()
         metrics = self.controller.get_metrics()
         caps = self.controller.capabilities
         eye_ok = bool(caps.eye_contact_available is True)
@@ -1101,6 +1132,12 @@ class MainWindow(QMainWindow):
         self.mic_level.setText(f"{metrics.mic_level_db:.1f} dB · {'SPEAKING' if metrics.mic_speaking else 'quiet'}")
 
     def closeEvent(self, event) -> None:
+        if self.models_setup.running:
+            self.tabs.setCurrentIndex(self.tabs.count() - 1)
+            self.models_setup.setup_stopped.connect(self.close, Qt.ConnectionType.SingleShotConnection)
+            self.models_setup.cancel_setup()
+            event.ignore()
+            return
         self._timer.stop()
         self._v4l2_timer.stop()
         self.record_cancel.set()
@@ -1137,7 +1174,6 @@ def run_gui(
 
     def _request_close(_signum: int, _frame: object) -> None:
         window.close()
-        app.quit()
 
     signal.signal(signal.SIGINT, _request_close)
     signal.signal(signal.SIGTERM, _request_close)
