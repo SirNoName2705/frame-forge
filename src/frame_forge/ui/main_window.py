@@ -56,6 +56,7 @@ from frame_forge.presets import (
     V4L2Settings,
 )
 from frame_forge.ui.preview_widget import PreviewWidget
+from frame_forge.ui.theme import apply_theme
 
 log = get_logger("ui.main_window")
 
@@ -1116,10 +1117,12 @@ def run_gui(
     auto_activate: bool = False,
     initial_source: str = "camera",
     initial_sample_path: Path | None = None,
+    theme: str = "auto",
 ) -> int:
     import signal
 
     app = QApplication.instance() or QApplication([])
+    apply_theme(app, theme)
     app.setApplicationName("frame-forge")
     app.setApplicationDisplayName("Frame Forge")
     QGuiApplication.setDesktopFileName("frame-forge")

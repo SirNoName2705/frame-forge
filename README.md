@@ -119,6 +119,9 @@ cp .env.example .env          # then put your NGC_API_KEY into .env
 
 ## Usage
 
+The desktop GUI uses the system light or dark scheme by default. Override it with
+`frame-forge --theme dark` or `frame-forge --theme light`.
+
 ```bash
 uv run frame-forge                       # desktop GUI (click "Activate" to publish /dev/video10)
 uv run frame-forge --preset "Studio Relight" --source sample_loop

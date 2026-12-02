@@ -22,6 +22,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="frame-forge",
         description="Local Linux/Wayland webcam control & real-time RTX video effects studio",
     )
+    parser.add_argument("--theme", choices=("auto", "light", "dark"), default="auto",
+                        help="Desktop GUI color scheme (default: auto)")
     parser.add_argument(
         "--headless",
         action="store_true",
@@ -220,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
                 preset_store=store,
                 initial_preset=selected_preset,
                 auto_activate=args.activate,
+                theme=args.theme,
                 initial_source=args.source,
                 initial_sample_path=args.sample_file,
             )
