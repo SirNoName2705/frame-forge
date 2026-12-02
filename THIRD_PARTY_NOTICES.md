@@ -1,0 +1,77 @@
+# Third-Party Notices & Credits
+
+Frame Forge is licensed separately under [`LICENSE`](LICENSE).
+
+> **No Third-Party Binaries or Model Weights in This Repository**
+>
+> This repository contains **only original Frame Forge source code, scripts, preset templates, and project documentation**.
+> Zero third-party shared libraries (`*.so`), AI model weights (`*.onnx`, `*.trtpkg`, `*.nvf`), compiled TensorRT engines (`*.engine`), container layers, or studio HDRI files (`*.hdr`) are stored in or redistributed from this repository.
+>
+> - Python dependencies are installed directly from PyPI into the user's local environment (`uv sync`).
+> - Optional open-source and proprietary GPU runtimes/models are fetched on demand onto the user's own machine into the git-ignored `./local/nvidia/` directory (or `$FRAME_FORGE_LOCAL_DIR/nvidia`) and remain subject to their respective upstream licenses.
+
+---
+
+## 1. Python Runtime Dependencies (Installed via PyPI)
+
+| Component | Upstream Project | License | Role in Frame Forge |
+| --- | --- | --- | --- |
+| **PySide6 / Qt for Python** (`PySide6`, `PySide6-Essentials`, `PySide6-Addons`, `shiboken6`) | [The Qt Company — Qt for Python](https://doc.qt.io/qtforpython-6/) | `LGPL-3.0-only` *(also offered upstream under `GPL-2.0-only` / `GPL-3.0-only` / commercial terms)* | Native Linux/Wayland desktop GUI, preview canvas, and asynchronous setup runner (dynamically imported unmodified from PyPI wheels). |
+| **OpenCV** (`opencv-python-headless`) | [OpenCV Team](https://opencv.org/) · [`opencv/opencv-python`](https://github.com/opencv/opencv-python) | `Apache-2.0` | Video frame decoding, color-space conversion, morphological/Feather compositing, and CPU `Image Tune` filters (`CLAHE`, color temperature LUT, unsharp mask). |
+| **NumPy** (`numpy`) | [NumPy Developers](https://numpy.org/) · [`numpy/numpy`](https://github.com/numpy/numpy) | `BSD-3-Clause` *(with permissive subcomponents under `0BSD`, `MIT`, `Zlib`, `CC0-1.0`)* | Zero-copy frame buffers, YUYV packing for `v4l2loopback`, audio RMS metering, and real-time pixel math. |
+| **PyYAML** (`pyyaml`) | [PyYAML Contributors](https://github.com/yaml/pyyaml) | `MIT` | Reading and writing human-editable YAML presets (`local/presets/*.yaml`). |
+
+### Qt / PySide6 LGPLv3 Notice
+
+Frame Forge uses unmodified **PySide6 (Qt 6)** libraries dynamically imported from standard Python wheels (`LGPL-3.0-only`). Frame Forge does not statically link against or modify Qt/PySide6. Full Qt licensing information and source code access are available at <https://www.qt.io/licensing/> and <https://code.qt.io/>.
+
+---
+
+## 2. Optional Open-Source AI Models (Downloaded Locally on Demand)
+
+When local GPU setup is executed (`scripts/setup_nvidia_local.sh`), Frame Forge can download the open-source **MODNet** portrait-matting network as a fallback background segmentation model when NVIDIA VideoFX is not active:
+
+- **MODNet — Real-Time Trimap-Free Portrait Matting via Objective Decomposition**
+  - **Authors:** Zhanghan Ke, Jiayu Sun, Kaican Li, Qiong Yan, Rynson W.H. Lau (*AAAI 2022*)
+  - **Upstream Repository:** <https://github.com/ZHKKKe/MODNet>
+  - **License:** `Apache-2.0` (<https://www.apache.org/licenses/LICENSE-2.0>)
+- **MODNet FP16 ONNX Export (`onnx-community/modnet-webnn`)**
+  - **Upstream Repository:** <https://huggingface.co/onnx-community/modnet-webnn>
+  - **License:** `Apache-2.0`
+  - **Local Usage:** Downloaded directly from Hugging Face into git-ignored `./local/nvidia/models/modnet_webcam_fp16.onnx` and compiled locally on the target GPU. Not redistributed in this repository.
+
+---
+
+## 3. Optional User-Provisioned NVIDIA Runtimes & Models (Bring Your Own Key)
+
+Frame Forge provides optional native `ctypes` bindings and a local provisioning helper (`scripts/setup_nvidia_local.sh` / **Models & Setup** tab) for NVIDIA RTX users. **None of the following NVIDIA software, models, or assets are included in or distributed by Frame Forge.**
+
+To use these optional features, each user authenticates directly with NVIDIA GPU Cloud (`nvcr.io` / NGC Catalog) using their own personal `NGC_API_KEY` and extracts the artifacts strictly for local execution in `./local/nvidia/`:
+
+| Local Component (`./local/nvidia/`) | Upstream Source (Fetched by User) | Governing Upstream Terms |
+| --- | --- | --- |
+| **NVIDIA Maxine Eye Contact Runtime & Models** (`arsdk/libnvAR*`, `libNVCVImage*`, FaceBox / Landmark / Gaze Redirection models) | `nvcr.io/nim/nvidia/maxine-eye-contact` ([NVIDIA Maxine Eye Contact NIM](https://docs.nvidia.com/nim/maxine/eye-contact/getting-started)) | **NVIDIA Software License Agreement**, **Product-Specific Terms for NVIDIA AI Products**, and **NVIDIA Community Model License** |
+| **NVIDIA Maxine VideoFX & Relighting Runtime, Models & Studio HDRIs** (`vfxsdk/libVideoFX*`, `libnvVFX*`, AIGS & Relighting models, `vfxsdk/hdr/*.hdr`) | `nvcr.io/nim/nvidia/relighting` ([NVIDIA Maxine Relighting NIM](https://docs.nvidia.com/nim/maxine/relighting/getting-started); includes studio/outdoor `.hdr` lighting environments derived from CC0 HDRI photography such as [Poly Haven](https://polyhaven.com/)) | **NVIDIA Software License Agreement**, **Product-Specific Terms for NVIDIA AI Products**, and **NVIDIA Open Model License** / **NVIDIA Community Model License** |
+| **CUDA, cuDNN, NPP & TensorRT Runtime Libraries + Python Bindings** (`arsdk/deps/`, `vfxsdk/deps/`, optional `tensorrt-cu12-bindings` PyPI extra) | Extracted from the user-pulled NGC containers and optional PyPI `--extra rtx` wheel ([`tensorrt-cu12-bindings`](https://pypi.org/project/tensorrt-cu12-bindings/)) | **NVIDIA Software License Agreement** and **CUDA / cuDNN / TensorRT Supplement Terms** |
+
+> **Important Note on NVIDIA Licensing:** Personal developer evaluation via an NGC account and commercial production deployment (which may require an **NVIDIA AI Enterprise** entitlement) are governed exclusively by your agreement with NVIDIA Corporation. Users are solely responsible for reviewing and complying with NVIDIA's current terms on [NGC](https://catalog.ngc.nvidia.com/).
+
+---
+
+## 4. External Linux System Utilities (Host Integration Only)
+
+At runtime, Frame Forge interacts with standard Linux desktop interfaces and optional command-line utilities if they are installed on the host system (none are bundled):
+
+- **`v4l2loopback`** (`GPL-2.0`, kernel module providing the virtual webcam device `/dev/video10`) — <https://github.com/v4l2loopback/v4l2loopback>
+- **`v4l-utils` (`v4l2-ctl`)** (`LGPL-2.1+` / `GPL-2.0+`, V4L2 hardware camera control inspection and updates) — <https://git.linuxtv.org/v4l-utils.git/>
+- **PipeWire & WirePlumber (`pw-cat`, `wpctl`) / PulseAudio (`parec`)** (`MIT` / `LGPL-2.1+`, optional default audio device switching and read-only microphone gate metering) — <https://pipewire.org/>
+- **EasyEffects** (`GPL-3.0+`, optional external preset switching via `easyeffects -l`) — <https://github.com/wwmm/easyeffects>
+- **FFmpeg (`ffplay`)** (`LGPL-2.1+` / `GPL-2.0+`, optional viewer in `scripts/live_test.sh`) — <https://ffmpeg.org/>
+
+---
+
+## 5. Trademarks
+
+NVIDIA, GeForce RTX, CUDA, cuDNN, TensorRT, Maxine, and NGC are trademarks and/or registered trademarks of NVIDIA Corporation in the U.S. and other countries. Qt is a registered trademark of The Qt Company Ltd. Linux is the registered trademark of Linus Torvalds. All other product and company names are trademarks of their respective holders.
+
+Frame Forge is an independent project and is neither affiliated with, sponsored by, nor endorsed by NVIDIA Corporation or The Qt Company.

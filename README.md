@@ -86,21 +86,25 @@ Built for (and tested on) one specific setup. This is a personal tool, not a mul
 - For NVIDIA Studio effects: **NVIDIA RTX GPU** (developed on an RTX 4090 / Ada `sm89`) with a recent proprietary driver
 - Python ≥ 3.12 and [`uv`](https://docs.astral.sh/uv/)
 - `v4l2loopback-dkms`
-- For the one-time NVIDIA setup: a local Docker daemon, `gcc`, `curl`, and a personal [NGC API key](https://org.ngc.nvidia.com/setup/api-keys)
+- For the one-time NVIDIA setup: a local Docker daemon, `gcc`, `curl`, and a free personal [NGC API key](https://org.ngc.nvidia.com/setup/api-keys) — see **[2-Minute NGC Key Setup Guide](docs/ngc-key-setup.md)**
 - Optional: EasyEffects, `wpctl`, `pw-cat`/`parec` (audio hooks and Mic Gate), `ffplay` (VCam viewer in the test helper)
 
-Frame Forge still runs without the NVIDIA runtime. Preview, crop, V4L2 controls, presets, sample loop, Image Tune and fault simulation all work, and the GPU SDK effects show as unavailable.
+| Works Out of the Box *(No NVIDIA Key, No RTX Required)* | Unlocked with a Free Personal NGC Key *(NVIDIA RTX GPU)* |
+| --- | --- |
+| Qt6 desktop GUI, Before/After split & `/dev/video10` virtual camera | **Eye Contact** (`libnvARPose`) + natural look-away + **Mic Gate** |
+| Stage-1 pre-crop, V4L2 camera controls & sample loop / clip recorder | **GPU Background Blur & Studio Dim** (`libnvVFX` AIGS `Mode 2`) |
+| CPU **Image Tune**, **Fault simulation ("Kaputt")**, YAML presets & audio hooks | **AI Video Relighting** (5 HDRIs) + optional **MODNet TensorRT** (`--extra rtx`) |
 
 ## Setup
 
 ```bash
-# 1. Python environment
+# 1. Python environment (runs immediately without an NVIDIA GPU or key)
 uv sync
 
 # 2. Virtual camera /dev/video10 ("Frame Forge Camera"), persistent and user-accessible (asks for sudo once)
 ./scripts/setup_v4l2loopback.sh
 
-# 3. Optional: local NVIDIA runtime for Eye Contact + VideoFX (AIGS / Blur / Relighting)
+# 3. Optional: local NVIDIA runtime for Eye Contact + VideoFX (see docs/ngc-key-setup.md)
 test -e .env || install -m 600 .env.example .env  # then enter your NGC_API_KEY
 ./scripts/setup_nvidia_local.sh
 
@@ -108,7 +112,7 @@ test -e .env || install -m 600 .env.example .env  # then enter your NGC_API_KEY
 ./scripts/install_desktop.sh  # (--uninstall removes it again)
 ```
 
-Open **Models & Setup** in the desktop app to see which providers loaded. On an RTX system, enter your NGC key there and choose **Download / Verify NVIDIA Studio Models**. The app saves the key in the local `.env` with mode `0600` and shows setup progress. Restart the app to load new native libraries. For the TensorRT MODNet fallback, use `uv sync --extra rtx` and launch with `uv run --extra rtx frame-forge`.
+Open **Models & Setup** in the desktop app to see which providers loaded. On an RTX system, enter your NGC key there and choose **Download / Verify NVIDIA Studio Models** (step-by-step click paths in [`docs/ngc-key-setup.md`](docs/ngc-key-setup.md)). The app saves the key in the local `.env` with mode `0600` and shows setup progress. Restart the app to load new native libraries. For the TensorRT MODNet fallback, use `uv sync --extra rtx` and launch with `uv run --extra rtx frame-forge`.
 
 To use a key stored elsewhere, run `./scripts/setup_nvidia_local.sh --env-file /path/to/credentials.env` or export `NGC_API_KEY`. The script signs in to NGC, extracts the Linux runtimes from the Eye Contact and Relighting images, fetches the selected GPU's model profiles, and builds the MODNet engine locally. Reruns fill gaps in the installation. NVIDIA supplies the models as profiles, so repairing an incomplete model profile can fetch that profile again.
 
@@ -168,6 +172,6 @@ The test suite runs headless: it covers scenario tests for the pipeline, the GUI
 
 ## License & third-party components
 
-This repository contains only original application code. **No proprietary NVIDIA files** (SDK libraries, TensorRT engines, models, archives) are included or redistributed. You download them yourself into the git-ignored `./local/nvidia/` folder, and they are subject to NVIDIA's own license terms. The MODNet portrait-matting model is licensed Apache-2.0 and is also downloaded locally.
+This repository contains only original application code, preset templates, and documentation. **No proprietary NVIDIA files** (SDK libraries, TensorRT engines, models, archives, or HDRIs) are included or redistributed — optional GPU runtimes and models are fetched locally into git-ignored `./local/nvidia/` by the user and remain subject to their respective upstream terms. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full credits and third-party license notices (PySide6/Qt6, OpenCV, NumPy, PyYAML, MODNet, and optional BYOK NVIDIA Maxine/VideoFX runtimes).
 
 Copyright © 2026 Tobias Dudziak. **All rights reserved**; see [`LICENSE`](LICENSE).
