@@ -1,103 +1,218 @@
 #!/usr/bin/env bash
-# Reproducible local provisioner for ./local/nvidia/ (strictly gitignored).
-# Extracts native Linux NVIDIA AR SDK runtime from the Maxine Eye Contact NIM
-# container, downloads GPU-matched GazeRedirection models via NGC_API_KEY (.env),
-# compiles the Ubuntu 26.04+ os-release preload shim, and prepares the Apache-2.0
-# MODNet TensorRT FP16 portrait-matting engine on GPU 0.
+# Install into a host directory that can also be mounted in the application container.
+set +x
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ -f "${REPO_ROOT}/.env" ]]; then
-    set -a
-    # shellcheck disable=SC1091
-    source "${REPO_ROOT}/.env"
-    set +a
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+env_file="$root/.env"
+verify=0
+die() { echo "ERROR: $*" >&2; exit 1; }
+usage() {
+    cat <<'HELP'
+Usage: scripts/setup_nvidia_local.sh [--env-file PATH] [--verify]
+Install missing files on the target Linux RTX host. For a container, mount the
+resulting nvidia/ directory at the app's local/nvidia/ path on that same GPU.
+--verify checks the selected GPU's file inventory without downloads or writes.
+Environment overrides .env: FRAME_FORGE_LOCAL_DIR, FRAME_FORGE_GPU_ID (default 0),
+SKIP_VFX_SDK=1, NGC_API_KEY. Only NVIDIA acquisition needs the key and Docker.
+HELP
+}
+while (($#)); do
+    case "$1" in
+        --env-file)
+            [[ $# -ge 2 && -f "$2" && -r "$2" ]] || die "--env-file needs a readable file"
+            env_file="$2"; shift 2 ;;
+        --verify) verify=1; shift ;;
+        -h|--help) usage; exit ;;
+        *) die "Unknown option (see --help)" ;;
+    esac
+done
+
+# Read configuration as data. Never execute commands in a credentials file.
+if [[ -f "$env_file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?(NGC_API_KEY|FRAME_FORGE_LOCAL_DIR|FRAME_FORGE_GPU_ID|MAXINE_NIM_IMAGE|RELIGHT_NIM_IMAGE|SKIP_VFX_SDK)[[:space:]]*=(.*)$ ]] || continue
+        name=${BASH_REMATCH[2]}
+        value=${BASH_REMATCH[3]%$'\r'}
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        case "$value" in \"*\") value=${value:1:-1} ;; \'*\') value=${value:1:-1} ;; esac
+        [[ -v "$name" ]] || printf -v "$name" '%s' "$value"
+    done < "$env_file"
 fi
 
-LOCAL_DIR="${FRAME_FORGE_LOCAL_DIR:-${REPO_ROOT}/local}"
-if [[ "${LOCAL_DIR}" != /* ]]; then
-    LOCAL_DIR="${REPO_ROOT}/${LOCAL_DIR}"
-fi
+local_dir="${FRAME_FORGE_LOCAL_DIR:-$root/local}"
+[[ "$local_dir" = /* ]] || local_dir="$root/$local_dir"
+dest="$local_dir/nvidia"
+gpu="${FRAME_FORGE_GPU_ID:-0}"
+[[ "$gpu" =~ ^[0-9]+$ ]] || die "FRAME_FORGE_GPU_ID must be a non-negative GPU index"
+# CUDA ordinals can differ from nvidia-smi indices, especially with CUDA_VISIBLE_DEVICES.
+cap=$(python3 - "$gpu" <<'PYGPU'
+import ctypes
+import sys
 
-ARSDK_DIR="${LOCAL_DIR}/nvidia/arsdk"
-DEPS_DIR="${ARSDK_DIR}/deps"
-AR_MODELS_DIR="${ARSDK_DIR}/models"
-BLUR_MODELS_DIR="${LOCAL_DIR}/nvidia/models"
-NIM_IMAGE="${MAXINE_NIM_IMAGE:-nvcr.io/nim/nvidia/maxine-eye-contact:latest}"
-GPU_ID="${FRAME_FORGE_GPU_ID:-0}"
+driver = ctypes.CDLL("libcuda.so.1")
+device, major, minor = (ctypes.c_int() for _ in range(3))
+if (driver.cuInit(0) or driver.cuDeviceGet(ctypes.byref(device), int(sys.argv[1]))
+        or driver.cuDeviceComputeCapability(ctypes.byref(major), ctypes.byref(minor), device)):
+    sys.exit(1)
+print(f"{major.value}.{minor.value}")
+PYGPU
+) || die "Cannot query CUDA GPU $gpu. Check the NVIDIA driver and FRAME_FORGE_GPU_ID."
+sm=${cap/./}
+ar_image="${MAXINE_NIM_IMAGE:-nvcr.io/nim/nvidia/maxine-eye-contact@sha256:808d47cd003bfc82fdb0055e591a3e8d238bcf6fe966a7d9e9666892266de612}"
+vfx_image="${RELIGHT_NIM_IMAGE:-nvcr.io/nim/nvidia/relighting:1.2.0}"
+ar_src=/opt/tritonserver/backends/nv_arsdk_backend/arsdk_lib
+vfx_src=/opt/tritonserver/backends/nv_vfxsdk_backend
+onnx=models/modnet_webcam_fp16.onnx
+engine="models/modnet_512x288_gpu${gpu}_fp16.engine"
+shim=arsdk/libosrelease_shim.so
 
-mkdir -p "${ARSDK_DIR}" "${DEPS_DIR}" "${AR_MODELS_DIR}" "${BLUR_MODELS_DIR}"
+ar_libs=(libNVCVImage.so{,.1,.1.2,.1.2.0} libnvARPoseLocal.so{,.1,.1.2,.1.2.0}
+    libnvAR{FaceBoxDetection,LandmarkDetection,GazeRedirection}.so)
+ar_deps=(libcudart.so.12 libcublas{,Lt}.so.12 libcufft.so.11 libnpp{c,ial,icc,idei,if,ig,im,isu}.so.12
+    libcudnn{,_graph,_ops,_cnn,_adv,_heuristic,_engines_precompiled,_engines_runtime_compiled}.so.9
+    libnvinfer{,_dispatch,_plugin}.so.10 libnvonnxparser.so.10 libnvinfer_builder_resource.so.10.9.0
+    libnvrtc.so.12 libnvrtc-builtins.so.12.8{,.93})
+ar_models=(face_and_landmark_detector_119_fp32 face_detection_multiprofile
+    faceland_fp16_multiprofile_{68,126}_mode{0,1} gazeredir_{encoder,decoder}_fp16_multiprofile)
+ar_models=("${ar_models[@]/%/_${sm}.engine.trtpkg}")
+vfx_libs=(libNVCVImage.so{,.1,.1.1,.1.1.0} libVideoFXLocal.so{,.1,.1.1,.1.1.0}
+    libnvVFX{AIGSRelighting,BackgroundBlur,Denoising,GreenScreen,Relighting,SuperRes,Transfer,Upscale}.so)
+vfx_deps=(libnppist.so.12 libnppitc.so.12)
+vfx_models=("AIGS_288x512_${sm}_m2.engine.trtpkg" relight_{0th,nth}frame_perf_"${sm}".engine.trtpkg)
+hdrs=({aft_lounge,cobblestone_street_night,glasshouse_interior,little_paris_eiffel_tower}_4k.hdr wooden_studio_13_4k.hdr)
 
-echo "[1/6] Compiling Ubuntu 26.04+ /etc/os-release preload shim..."
-gcc -shared -fPIC -O2 "${REPO_ROOT}/scripts/osrelease_shim.c" \
-    -o "${ARSDK_DIR}/libosrelease_shim.so" -ldl
+ready() { [[ -f "$dest/$1" && -s "$dest/$1" ]]; }
+auth_dir=
+stage=
+cleanup() {
+    if [[ -n "$auth_dir" ]]; then rm -rf -- "$auth_dir"; fi
+    if [[ -n "$stage" ]]; then rm -rf -- "$stage"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+prepare() {
+    [[ -z "$stage" ]] || return 0
+    mkdir -p -- "$dest"
+    stage=$(mktemp -d "$dest/.setup.XXXXXXXX")
+}
+authenticate() {
+    [[ -z "$auth_dir" ]] || return 0
+    [[ -n "${NGC_API_KEY:-}" && "$NGC_API_KEY" != your_ngc_api_key_here ]] ||
+        die "Set NGC_API_KEY in the environment or --env-file (NGC Catalog key from org.ngc.nvidia.com/setup/api-keys)."
+    command -v docker >/dev/null || die "Install Docker and start its daemon to acquire NVIDIA files."
+    docker info >/dev/null 2>&1 || die "Cannot access Docker. Check the daemon and your permissions."
+    auth_dir=$(mktemp -d)
+    printf '{"auths":{"nvcr.io":{}}}\n' > "$auth_dir/config.json"
+    printf '%s\n' "$NGC_API_KEY" | docker --config "$auth_dir" login nvcr.io -u '$oauthtoken' --password-stdin >/dev/null 2>&1 ||
+        die "NGC login failed. Check connectivity and renew the NGC Catalog key in --env-file or NGC_API_KEY."
+}
 
-if [[ ! -f "${ARSDK_DIR}/libnvARPoseLocal.so.1.2.0" || ! -f "${DEPS_DIR}/libnvinfer.so.10" ]]; then
-    echo "[2/6] Extracting native Linux AR SDK & CUDA 12.8 / TensorRT 10.9 runtime from ${NIM_IMAGE}..."
-    docker run --rm \
-        -u "$(id -u):$(id -g)" \
-        -v "${ARSDK_DIR}:/out" \
-        --entrypoint bash "${NIM_IMAGE}" -c '
-            set -e
-            SRC=/opt/tritonserver/backends/nv_arsdk_backend/arsdk_lib
-            cp -a "${SRC}"/lib*.so* /out/
-            cp -a "${SRC}"/models/face_model*.nvf /out/models/ 2>/dev/null || true
-            for lib in \
-                libcudart.so.12 libcublas.so.12 libcublasLt.so.12 libcufft.so.11 \
-                libnppc.so.12 libnppial.so.12 libnppicc.so.12 libnppidei.so.12 \
-                libnppif.so.12 libnppig.so.12 libnppim.so.12 libnppist.so.12 \
-                libnppisu.so.12 libnppitc.so.12 \
-                libcudnn.so.9 libcudnn_graph.so.9 libcudnn_engines_precompiled.so.9 \
-                libcudnn_engines_runtime_compiled.so.9 libcudnn_ops.so.9 \
-                libcudnn_cnn.so.9 libcudnn_adv.so.9 libcudnn_heuristic.so.9 \
-                libnvinfer.so.10 libnvinfer_plugin.so.10 libnvonnxparser.so.10 \
-                libnvinfer_builder_resource.so.10.9.0; do
-                found="$(find /usr/local/cuda /usr/lib/x86_64-linux-gnu -name "${lib}*" 2>/dev/null | head -n 1 || true)"
-                if [[ -n "${found}" ]]; then
-                    cp -L "${found}" "/out/deps/${lib}"
-                fi
-            done
-        '
-else
-    echo "[2/6] Native AR SDK & runtime deps already present in ${ARSDK_DIR}."
-fi
+# Install each finished file atomically, never replacing an existing entry.
+publish() {
+    local src=$1 rel=$2
+    [[ -f "$src" && -s "$src" ]] || die "Source did not provide $rel"
+    mkdir -p -- "$(dirname "$dest/$rel")"
+    ln -LT -- "$src" "$dest/$rel" 2>/dev/null || ready "$rel" || die "Cannot install $rel"
+}
 
-if ! compgen -G "${AR_MODELS_DIR}/*.trtpkg" >/dev/null; then
-    if [[ -z "${NGC_API_KEY:-}" ]]; then
-        echo "ERROR: NGC_API_KEY is required in .env or environment to download GazeRedirection .trtpkg models." >&2
-        exit 1
+# source is either an SDK directory, the image linker cache, or an NGC model profile.
+group() {
+    local dir=$1 image=$2 source=$3
+    shift 3
+    local file
+    local -a missing=()
+    for file in "$@"; do
+        ready "$dir/$file" && continue
+        if ((verify)); then echo "Missing or empty: $dir/$file" >&2; incomplete=1; continue; fi
+        [[ ! -e "$dest/$dir/$file" && ! -L "$dest/$dir/$file" ]] ||
+            die "Existing $dir/$file is empty or invalid. Inspect it or install to a fresh directory."
+        missing+=("$file")
+    done
+    ((${#missing[@]})) || return 0
+    authenticate
+    prepare
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        docker --config "$auth_dir" pull "$image" || die "Cannot pull $image. Check NGC Catalog access."
     fi
-    echo "[3/6] Downloading GPU-matched GazeRedirection TensorRT packages to ${AR_MODELS_DIR}..."
-    TMP_CACHE="${LOCAL_DIR}/nvidia/.nim_cache_tmp"
-    mkdir -p "${TMP_CACHE}"
-    docker run --rm --gpus all \
-        -u "$(id -u):$(id -g)" \
-        -e NGC_API_KEY="${NGC_API_KEY}" \
-        -v "${TMP_CACHE}:/opt/nim/.cache" \
-        "${NIM_IMAGE}" download-to-cache
-    find "${TMP_CACHE}" -type f \( -name "*.trtpkg" -o -name "*.nvf" \) -exec cp -Lf {} "${AR_MODELS_DIR}/" \;
-    rm -rf "${TMP_CACHE}"
-else
-    echo "[3/6] GazeRedirection .trtpkg models already present in ${AR_MODELS_DIR}."
-fi
+    local work
+    work=$(mktemp -d "$stage/group.XXXXXXXX")
+    local -a run=(docker run --rm --user "$(id -u):$(id -g)" -v "$work:/out")
+    echo "Installing ${#missing[@]} files in $dir from $image"
+    if [[ "$source" == profile ]]; then
+        # Both pinned NIM images ship PyYAML and the version-matched profile tool.
+        local profile
+        profile=$(docker run --rm --entrypoint python3 "$image" -c '
+import sys, yaml
+with open("/opt/nim/etc/default/model_manifest.yaml") as manifest:
+    for profile in yaml.safe_load(manifest)["profiles"]:
+        if str(profile["tags"].get("compute_capability")) == sys.argv[1]:
+            print(profile["id"])
+            break
+' "$cap")
+        [[ "$profile" =~ ^[0-9a-f]{64}$ ]] || die "No model profile for GPU $gpu (SM $sm) in $image."
+        NGC_API_KEY="$NGC_API_KEY" "${run[@]}" -e NGC_API_KEY -e HOME=/out \
+            --entrypoint create-model-store "$image" --profile "$profile" --model-store /out/store \
+            --model-cache-path /out/cache --direct >/dev/null 2>&1 ||
+            die "NGC model download failed for SM $sm. Check model access, network and free space."
+        for file in "${missing[@]}"; do
+            local model
+            model=$(find -L "$work/store" -type f -name "$file" -print -quit)
+            publish "$model" "$dir/$file"
+        done
+    else
+        "${run[@]}" -e BASH_ENV=/dev/null --entrypoint bash "$image" -euc '
+            source_dir=$1; shift
+            for file; do
+                path="$source_dir/$file"
+                if [[ "$source_dir" == deps ]]; then
+                    path=$(ldconfig -p | awk -v lib="$file" '\''$1 == lib && !found {print $NF; found=1}'\'')
+                    if [[ -z "$path" ]]; then
+                        path=$(find /usr/lib/x86_64-linux-gnu /usr/local/cuda/targets/x86_64-linux/lib -name "$file" -print -quit)
+                    fi
+                fi
+                cp -L -- "$path" "/out/$file"
+            done' -- "$source" "${missing[@]}"
+        for file in "${missing[@]}"; do publish "$work/$file" "$dir/$file"; done
+    fi
+    rm -rf -- "$work"
+}
 
-MODNET_ONNX="${BLUR_MODELS_DIR}/modnet_webcam_fp16.onnx"
-if [[ ! -f "${MODNET_ONNX}" ]]; then
-    echo "[4/6] Downloading Apache-2.0 MODNet webcam portrait-matting ONNX model..."
-    curl -fL -o "${MODNET_ONNX}" \
-        "https://huggingface.co/onnx-community/modnet-webnn/resolve/main/onnx/model_fp16.onnx"
-else
-    echo "[4/6] MODNet ONNX model already present at ${MODNET_ONNX}."
-fi
-
-MODNET_ENGINE="${BLUR_MODELS_DIR}/modnet_512x288_gpu${GPU_ID}_fp16.engine"
-if [[ ! -f "${MODNET_ENGINE}" && -f "${BLUR_MODELS_DIR}/modnet_512x288_sm89_fp16.engine" && "${GPU_ID}" == "0" ]]; then
-    cp -f "${BLUR_MODELS_DIR}/modnet_512x288_sm89_fp16.engine" "${MODNET_ENGINE}"
-fi
-
-if [[ ! -f "${MODNET_ENGINE}" ]]; then
-    echo "[5/6] Building TensorRT FP16 engine ${MODNET_ENGINE} on GPU ${GPU_ID}..."
-    LD_LIBRARY_PATH="${DEPS_DIR}" uv run --project "${REPO_ROOT}" python - "${GPU_ID}" "${MODNET_ONNX}" "${MODNET_ENGINE}" <<'PY'
+inventory() {
+    group arsdk "$ar_image" "$ar_src" "${ar_libs[@]}"
+    group arsdk/models "$ar_image" "$ar_src/models" face_model3.nvf
+    group arsdk/deps "$ar_image" deps "${ar_deps[@]}"
+    group arsdk/models "$ar_image" profile "${ar_models[@]}"
+    if [[ "${SKIP_VFX_SDK:-0}" != 1 ]]; then
+        group vfxsdk "$vfx_image" "$vfx_src" "${vfx_libs[@]}"
+        group vfxsdk/deps "$vfx_image" deps "${vfx_deps[@]}"
+        group vfxsdk/hdr "$vfx_image" /opt/maxine/relighting/assets/hdr "${hdrs[@]}"
+        group vfxsdk/models "$vfx_image" profile "${vfx_models[@]}"
+    fi
+}
+incomplete=0
+if ((!verify)); then
+    inventory
+    if ! ready "$shim"; then
+        prepare
+        gcc -shared -fPIC -O2 "$root/scripts/osrelease_shim.c" -o "$stage/shim" -ldl
+        publish "$stage/shim" "$shim"
+    fi
+    if ! ready "$onnx"; then
+        prepare
+        echo "Downloading MODNet FP16 ONNX"
+        curl -fsSL --retry 2 -o "$stage/modnet.onnx" \
+            https://huggingface.co/onnx-community/modnet-webnn/resolve/6af52070d14deafc5e55ce6cc4d752a322cdff76/onnx/model_fp16.onnx
+        (cd "$stage" && echo '25f165da9bfd30830a575f1f0490f1acd995975cb349bc02f3d79332e1fe5cf6  modnet.onnx' | sha256sum -c -)
+        publish "$stage/modnet.onnx" "$onnx"
+    fi
+    if ! ready "$engine"; then
+        prepare
+        echo "Building MODNet FP16 engine on GPU $gpu"
+        LD_LIBRARY_PATH="$dest/arsdk/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            uv run --project "$root" python - "$gpu" "$dest/$onnx" "$stage/modnet.engine" <<'PY'
 import ctypes, sys
 import tensorrt_bindings as trt
 
@@ -122,62 +237,13 @@ assert plan is not None
 with open(engine_path, "wb") as fh:
     fh.write(plan)
 PY
-else
-    echo "[5/6] TensorRT FP16 MODNet fallback blur engine already present at ${MODNET_ENGINE}."
-fi
-
-VFXSDK_DIR="${LOCAL_DIR}/nvidia/vfxsdk"
-RELIGHT_NIM_IMAGE="${RELIGHT_NIM_IMAGE:-nvcr.io/nim/nvidia/relighting:1.2.0}"
-if [[ "${SKIP_VFX_SDK:-0}" == "1" ]]; then
-    echo "[6/6] Skipping optional NVIDIA VideoFX / Relighting provisioning (SKIP_VFX_SDK=1)."
-else
-    mkdir -p "${VFXSDK_DIR}/deps" "${VFXSDK_DIR}/models" "${VFXSDK_DIR}/hdr"
-    if [[ ! -f "${VFXSDK_DIR}/libVideoFXLocal.so.1.1.0" ]]; then
-        echo "[6/6] Extracting native Linux VideoFX SDK & studio HDRIs from ${RELIGHT_NIM_IMAGE}..."
-        docker run --rm \
-            -u "$(id -u):$(id -g)" \
-            -v "${VFXSDK_DIR}:/out" \
-            --entrypoint bash "${RELIGHT_NIM_IMAGE}" -c '
-                set -e
-                VFX_SRC="$(dirname "$(find /opt -name "libVideoFXLocal.so*" 2>/dev/null | head -n 1)")"
-                cp -a "${VFX_SRC}"/lib*.so* /out/
-                find /opt /workspace -iname "*.hdr" -exec cp -Lf {} /out/hdr/ \; 2>/dev/null || true
-                for lib in libnppitc.so.12 libnppist.so.12; do
-                    found="$(find /usr/local/cuda /usr/lib/x86_64-linux-gnu -name "${lib}*" 2>/dev/null | head -n 1 || true)"
-                    if [[ -n "${found}" ]]; then
-                        cp -L "${found}" "/out/deps/${lib}"
-                    fi
-                done
-            '
-    else
-        echo "[6/6] Native VideoFX SDK & HDRIs already present in ${VFXSDK_DIR}."
-    fi
-
-    if ! compgen -G "${VFXSDK_DIR}/models/*.trtpkg" >/dev/null; then
-        if [[ -z "${NGC_API_KEY:-}" ]]; then
-            echo "WARN: NGC_API_KEY not set; skipping VideoFX AIGS & Relighting .trtpkg model download." >&2
-        else
-            echo "      Downloading GPU-matched VideoFX AIGS & Relighting .trtpkg models..."
-            TMP_VFX_CACHE="${LOCAL_DIR}/nvidia/.nim_vfx_cache_tmp"
-            mkdir -p "${TMP_VFX_CACHE}"
-            PROFILE_ID="$(docker run --rm --gpus all -e NGC_API_KEY="${NGC_API_KEY}" "${RELIGHT_NIM_IMAGE}" list-model-profiles 2>/dev/null | grep -Eo '[0-9a-f]{64}' | head -n 1 || true)"
-            if [[ -n "${PROFILE_ID}" ]]; then
-                docker run --rm --gpus all \
-                    -u "$(id -u):$(id -g)" \
-                    -e NGC_API_KEY="${NGC_API_KEY}" \
-                    -v "${TMP_VFX_CACHE}:/opt/nim/.cache" \
-                    "${RELIGHT_NIM_IMAGE}" download-to-cache --profiles "${PROFILE_ID}"
-            else
-                docker run --rm --gpus all \
-                    -u "$(id -u):$(id -g)" \
-                    -e NGC_API_KEY="${NGC_API_KEY}" \
-                    -v "${TMP_VFX_CACHE}:/opt/nim/.cache" \
-                    "${RELIGHT_NIM_IMAGE}" download-to-cache
-            fi
-            find -L "${TMP_VFX_CACHE}" -type f -name "*.trtpkg" -exec cp -Lf {} "${VFXSDK_DIR}/models/" \;
-            rm -rf "${TMP_VFX_CACHE}"
-        fi
+        publish "$stage/modnet.engine" "$engine"
     fi
 fi
-
-echo "Done! Local NVIDIA runtime ready in ${LOCAL_DIR}/nvidia/."
+verify=1
+inventory
+for file in "$shim" "$onnx" "$engine"; do
+    if ! ready "$file"; then echo "Missing or empty: $file" >&2; incomplete=1; fi
+done
+((incomplete == 0)) || die "Incomplete local NVIDIA installation in $dest (GPU $gpu, SM $sm)."
+echo "Verified local NVIDIA files in $dest (GPU $gpu, SM $sm)."

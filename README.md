@@ -86,7 +86,7 @@ Built for (and tested on) one specific setup. This is a personal tool, not a mul
 - **NVIDIA RTX GPU** (developed on an RTX 4090 / Ada `sm89`) with a recent proprietary driver
 - Python ≥ 3.12 and [`uv`](https://docs.astral.sh/uv/)
 - `v4l2loopback-dkms`
-- For the one-time NVIDIA setup: Docker with the NVIDIA Container Toolkit, `gcc`, `curl`, and a personal [NGC API key](https://org.ngc.nvidia.com/setup/api-keys)
+- For the one-time NVIDIA setup: a local Docker daemon, `gcc`, `curl`, and a personal [NGC API key](https://org.ngc.nvidia.com/setup/api-keys)
 - Optional: EasyEffects, `wpctl`, `pw-cat`/`parec` (audio hooks and Mic Gate), `ffplay` (VCam viewer in the test helper)
 
 Frame Forge still runs without the NVIDIA runtime. Preview, crop, V4L2 controls, presets, sample loop, Image Tune and fault simulation all work, and the GPU SDK effects show as unavailable.
@@ -108,14 +108,9 @@ cp .env.example .env          # then put your NGC_API_KEY into .env
 ./scripts/install_desktop.sh  # (--uninstall removes it again)
 ```
 
-`setup_nvidia_local.sh` is idempotent and writes everything to the git-ignored `./local/nvidia/` folder:
+To use a key stored elsewhere, run `./scripts/setup_nvidia_local.sh --env-file /path/to/credentials.env` or export `NGC_API_KEY`. The script signs in to NGC, extracts the Linux runtimes from the Eye Contact and Relighting images, fetches the selected GPU's model profiles, and builds the MODNet engine locally. Reruns fill gaps in the installation. NVIDIA supplies the models as profiles, so repairing an incomplete model profile can fetch that profile again.
 
-1. Compiles the `os-release` preload shim.
-2. Copies the native Linux AR SDK libraries and their CUDA 12.8 / cuDNN / TensorRT 10.9 runtime out of the `maxine-eye-contact` NIM image.
-3. Downloads the gaze-redirection TensorRT models that match your GPU.
-4. Downloads the Apache-2.0 MODNet ONNX model.
-5. Builds a TensorRT FP16 fallback engine on the configured GPU.
-6. Copies the native Linux VideoFX SDK (`AIGS`, `BackgroundBlur`, `Relighting` + 5 HDRIs + `sm89` TensorRT models) out of the `maxine-video-effects` NIM image into `./local/nvidia/vfxsdk/`.
+Run `./scripts/setup_nvidia_local.sh --verify` to check the file inventory on the target GPU without downloading anything. For Docker, provision on the Linux host and mount the resulting directory read-only into the application container, for example with `--gpus all -e FRAME_FORGE_LOCAL_DIR=/state -v "$PWD/local/nvidia:/state/nvidia:ro"`. GPU access inside Docker requires the NVIDIA Container Toolkit. Keep the same GPU visible at the configured index. On a different machine or GPU, provision a fresh local directory so TensorRT builds the matching engine. The application container needs its own Python environment and writable space for its other local data.
 
 ## Usage
 
