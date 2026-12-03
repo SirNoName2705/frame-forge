@@ -42,6 +42,7 @@ from frame_forge.devices.audio_hooks import (
     clean_pipewire_device_label,
     list_easyeffects_presets,
     list_pipewire_devices,
+    resolve_easyeffects_cmd,
 )
 from frame_forge.devices.camera_controls import CameraControl
 from frame_forge.devices.v4l2 import list_capture_cameras
@@ -332,6 +333,9 @@ class MainWindow(QMainWindow):
         self.crop_enabled = QCheckBox("Enable pre-crop")
         self.crop_enabled.toggled.connect(self._crop_toggle)
         form.addRow(self.crop_enabled)
+        self.crop_lock = QCheckBox("Lock 16:9 aspect ratio")
+        self.crop_lock.toggled.connect(self._set_crop_lock)
+        form.addRow(self.crop_lock)
         self.crop_text = QLabel()
         form.addRow("Crop rectangle", self.crop_text)
 
@@ -583,6 +587,10 @@ class MainWindow(QMainWindow):
         self.ee_input.currentTextChanged.connect(self._on_audio_hooks_edited)
         form.addRow("Output preset", self.ee_output)
         form.addRow("Input preset", self.ee_input)
+        if Path("/.dockerenv").exists() and resolve_easyeffects_cmd() is None:
+            for widget in (self.ee_enabled, self.ee_output, self.ee_input):
+                widget.setEnabled(False)
+            form.addRow(QLabel("Host EasyEffects not reachable inside container."))
 
         self.devices_enabled = QCheckBox("Switch default audio devices")
         self.devices_enabled.toggled.connect(self._on_audio_hooks_edited)
@@ -591,7 +599,8 @@ class MainWindow(QMainWindow):
         self.audio_sink.currentTextChanged.connect(self._on_audio_hooks_edited)
         self.audio_source = QComboBox()
         self.audio_source.currentTextChanged.connect(self._on_audio_hooks_edited)
-        form.addRow("Output device", self.audio_sink)
+        self.audio_sink.setToolTip("Changes the system-wide PipeWire output. Sample Loop clips are silent video.")
+        form.addRow("System default speaker / headset (PipeWire)", self.audio_sink)
         form.addRow("Input device", self.audio_source)
 
         btn_row = QHBoxLayout()
@@ -631,13 +640,13 @@ class MainWindow(QMainWindow):
         self._fill_combo(
             self.audio_sink,
             sink_names,
-            cur_sink if cur_sink in sink_names else hooks.default_audio_sink,
+            cur_sink if cur_sink in sink_names else "",
             allow_empty=True,
         )
         self._fill_combo(
             self.audio_source,
             source_names,
-            cur_source if cur_source in source_names else hooks.default_audio_source,
+            cur_source if cur_source in source_names else "",
             allow_empty=True,
         )
         self._fill_mic_source_combo(sources, self.preset.effects.eye_contact_mic_source)
@@ -720,6 +729,8 @@ class MainWindow(QMainWindow):
         blocker = QSignalBlocker(self.crop_enabled)
         self.crop_enabled.setChecked(crop.enabled)
         del blocker
+        with QSignalBlocker(self.crop_lock):
+            self.crop_lock.setChecked(crop.lock_aspect)
         self.crop_text.setText(f"x={crop.x}, y={crop.y}, {crop.width}×{crop.height}")
         self._preview.set_crop(crop, self._editing_crop)
 
@@ -742,6 +753,8 @@ class MainWindow(QMainWindow):
             (self.audio_source, clean_pipewire_device_label(hooks.default_audio_source)),
         ):
             existing = [combo.itemText(i) for i in range(combo.count())]
+            if combo in (self.audio_sink, self.audio_source) and current not in existing:
+                current = ""
             self._fill_combo(combo, existing, current, allow_empty=True)
         # Sync Mic Gate combo selection without re-querying wpctl
         blocker = QSignalBlocker(self.mic_source_combo)
@@ -880,6 +893,17 @@ class MainWindow(QMainWindow):
         )
         self._sync_ui(refresh_audio=False)
 
+    def _set_crop_lock(self, locked: bool) -> None:
+        crop = replace(self.preset.crop, lock_aspect=locked)
+        if locked and crop.enabled:
+            w, h = self.config.width, self.config.height
+            with self._frame_lock:
+                if self._latest_raw_frame is not None:
+                    h, w = self._latest_raw_frame.shape[:2]
+            crop.x, crop.y, crop.width, crop.height = crop.clamp_to_frame(w, h)
+        self._on_crop_changed(crop)
+        self._consume_latest_frame()
+
     def _crop_toggle(self, enabled: bool) -> None:
         self.preset.crop.enabled = enabled
         self.controller.update_crop(self.preset.crop)
@@ -932,7 +956,7 @@ class MainWindow(QMainWindow):
         with self._frame_lock:
             if self._latest_raw_frame is not None:
                 h, w = self._latest_raw_frame.shape[:2]
-        self.preset.crop = CropRect(enabled=False, x=0, y=0, width=w, height=h)
+        self.preset.crop = replace(self.preset.crop, enabled=False, x=0, y=0, width=w, height=h)
         self.controller.update_crop(self.preset.crop)
         self._sync_crop_ui()
         self._consume_latest_frame()

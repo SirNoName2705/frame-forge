@@ -331,7 +331,15 @@ class VirtualCameraSink:
 
             h, w = bgr_frame.shape[:2]
             if (w, h) != (self.width, self.height):
-                bgr_frame = cv2.resize(bgr_frame, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
+                scale = min(self.width / w, self.height / h)
+                size = max(1, round(w * scale)), max(1, round(h * scale))
+                bgr_frame = cv2.resize(bgr_frame, size, interpolation=cv2.INTER_LINEAR)
+                pad_x, pad_y = self.width - size[0], self.height - size[1]
+                if pad_x or pad_y:
+                    bgr_frame = cv2.copyMakeBorder(
+                        bgr_frame, pad_y // 2, pad_y - pad_y // 2,
+                        pad_x // 2, pad_x - pad_x // 2, cv2.BORDER_CONSTANT, value=0,
+                    )
 
             bgr_to_yuyv422(bgr_frame, out_yuyv=self._yuyv_buf)
             try:

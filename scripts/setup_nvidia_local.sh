@@ -47,7 +47,16 @@ dest="$local_dir/nvidia"
 gpu="${FRAME_FORGE_GPU_ID:-0}"
 [[ "$gpu" =~ ^[0-9]+$ ]] || die "FRAME_FORGE_GPU_ID must be a non-negative GPU index"
 # CUDA ordinals can differ from nvidia-smi indices, especially with CUDA_VISIBLE_DEVICES.
-cap=$(python3 - "$gpu" <<'PYGPU'
+if ((verify)) && ! command -v python3 >/dev/null; then
+    # The helper recorded the capability for the CUDA ordinal. Re-probe in the
+    # helper if the visible GPUs changed since that installation.
+    read -r cap < "$dest/.compute-capability-gpu$gpu"
+    if command -v nvidia-smi >/dev/null; then
+        nvidia-smi -L | cmp -s - "$dest/.gpu-list-$gpu" || die "GPU inventory changed"
+    fi
+    [[ "$cap" =~ ^[0-9]+\.[0-9]+$ ]] || die "Unknown compute capability for GPU $gpu"
+else
+    cap=$(python3 - "$gpu" <<'PYGPU'
 import ctypes
 import sys
 
@@ -58,7 +67,8 @@ if (driver.cuInit(0) or driver.cuDeviceGet(ctypes.byref(device), int(sys.argv[1]
     sys.exit(1)
 print(f"{major.value}.{minor.value}")
 PYGPU
-) || die "Cannot query CUDA GPU $gpu. Check the NVIDIA driver and FRAME_FORGE_GPU_ID."
+    ) || die "Cannot query CUDA GPU $gpu. Check the NVIDIA driver and FRAME_FORGE_GPU_ID."
+fi
 sm=${cap/./}
 ar_image="${MAXINE_NIM_IMAGE:-nvcr.io/nim/nvidia/maxine-eye-contact@sha256:808d47cd003bfc82fdb0055e591a3e8d238bcf6fe966a7d9e9666892266de612}"
 vfx_image="${RELIGHT_NIM_IMAGE:-nvcr.io/nim/nvidia/relighting:1.2.0}"
@@ -245,10 +255,17 @@ PY
         publish "$stage/modnet.engine" "$engine"
     fi
 fi
+installed=$((1 - verify))
 verify=1
 inventory
 for file in "$shim" "$onnx" "$engine"; do
     if ! ready "$file"; then echo "Missing or empty: $file" >&2; incomplete=1; fi
 done
 ((incomplete == 0)) || die "Incomplete local NVIDIA installation in $dest (GPU $gpu, SM $sm)."
+if ((installed)); then
+    printf '%s\n' "$cap" > "$dest/.compute-capability-gpu$gpu"
+    if command -v nvidia-smi >/dev/null; then
+        nvidia-smi -L > "$dest/.gpu-list-$gpu"
+    fi
+fi
 echo "Verified local NVIDIA files in $dest (GPU $gpu, SM $sm)."

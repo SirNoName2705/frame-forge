@@ -206,7 +206,7 @@ def test_preview_raw_vs_processed_switch_coalescing_and_crop_restore(
     store = PresetStore(paths.presets_dir)
     initial = Preset(
         name="Preview Check",
-        crop=CropRect(enabled=True, x=60, y=30, width=200, height=120),
+        crop=CropRect(enabled=True, x=60, y=30, width=200, height=120, lock_aspect=False),
         effects=EffectsSettings(eye_contact_enabled=False, blur_enabled=False, fault_sim_enabled=False),
     )
     controller = PipelineController(config=config, initial_preset=initial)
@@ -389,6 +389,22 @@ def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
         p_mid = src_to_pt(960, 540)
         p_end = src_to_pt(1440, 840)
 
+        assert window.crop_lock.isChecked()
+        QTest.mousePress(preview, Qt.MouseButton.LeftButton, pos=p_start)
+        QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, pos=p_mid)
+        for handle in ("east", "northwest"):
+            crop = window.preset.crop
+            assert crop.width * 9 == crop.height * 16
+            overlay = preview._crop_to_widget_rect(crop)
+            point = (QPoint(overlay.right(), overlay.center().y()) if handle == "east"
+                     else overlay.topLeft())
+            QTest.mousePress(preview, Qt.MouseButton.LeftButton, pos=point)
+            QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, pos=point + QPoint(40, 20))
+            resized = window.preset.crop
+            assert resized.width != crop.width and resized.width * 9 == resized.height * 16
+
+        window.reset_crop_button.click()
+        window.crop_lock.setChecked(False)
         QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p_start)
         QTest.mouseMove(preview, p_mid)
         app.processEvents()
@@ -697,7 +713,7 @@ def test_split_before_after_drag_and_hold_before_comparison(
     store = PresetStore(paths.presets_dir)
     initial = Preset(
         name="Before After Check",
-        crop=CropRect(enabled=True, x=60, y=30, width=200, height=120),
+        crop=CropRect(enabled=True, x=60, y=30, width=200, height=120, lock_aspect=False),
         effects=EffectsSettings(
             eye_contact_enabled=False,
             blur_enabled=False,

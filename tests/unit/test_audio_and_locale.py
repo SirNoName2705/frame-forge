@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from frame_forge.config import resolve_paths
+from frame_forge.devices import audio_hooks, mic_monitor
 from frame_forge.devices.audio_hooks import (
     AudioNode,
     clean_easyeffects_preset_name,
@@ -17,6 +19,7 @@ from frame_forge.devices.audio_hooks import (
     utf8_subprocess_env,
 )
 from frame_forge.devices.mic_monitor import MicMonitor
+from frame_forge.presets import AudioHookSettings
 from frame_forge.runtime_env import compute_required_env_updates
 
 WPCTL_SAMPLE = """\
@@ -30,12 +33,15 @@ Audio
  │
  ├─ Sinks:
  │     202. USB Audio Speakers                  [vol: 0.40]
+ │     301. Easy Effects Sink                   [vol: 1.00]
+ │     302. Internal                            [vol: 1.00]
  │  *  227. [G533 Wireless Headset Dongle] Analog Stereo [vol: 0.57]
  │
  ├─ Sources:
  │  *   47. USB Composite Device Mono           [vol: 1.00]
  │      86. USB Audio Microphone                [vol: 1.00]
  │     226. Terra HD1080PC Camera Analog Stereo [vol: 1.00]
+ │     303. easyeffects_source                  [vol: 1.00]
  │
  └─ Streams:
 
@@ -109,13 +115,57 @@ def test_mic_monitor_targets_selected_pipewire_source(monkeypatch: pytest.Monkey
 
     sources = [
         AudioNode(node_id=47, name="USB Composite Device Mono", is_default=True),
-        AudioNode(node_id=226, name="Terra HD1080PC Camera Analog Stereo", is_default=False),
+        AudioNode(node_id=226, name="Terra HD1080PC Camera Analog Stereo", is_default=False, target_name="alsa_input.terra"),
     ]
     with (
         patch("frame_forge.devices.mic_monitor.shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-        patch("frame_forge.devices.audio_hooks.list_pipewire_devices", return_value=([], sources)),
+        patch("frame_forge.devices.mic_monitor.list_pipewire_devices", return_value=([], sources)),
     ):
         mon = MicMonitor(lambda _db: None, target_source="Terra HD1080PC Camera Analog Stereo")
         cmds = mon._build_commands(mon.target_source)
         assert len(cmds) == 1
-        assert cmds[0][:4] == ["/usr/bin/pw-cat", "--record", "--target", "226"]
+        assert cmds[0][:4] == ["/usr/bin/pw-cat", "--record", "--target", "alsa_input.terra"]
+
+
+@pytest.mark.parametrize("current,loads", [
+    ("", ["Speakers", "Mic"]), ("output: Speakers\ninput: Mic", []),
+])
+def test_audio_hooks_set_devices_before_changed_presets(monkeypatch, current, loads):
+    events = []
+    def set_device(device, kind):
+        events.append(kind)
+        return True
+
+    monkeypatch.setattr(audio_hooks, "set_default_pipewire_device", set_device)
+    monkeypatch.setattr(audio_hooks, "resolve_easyeffects_cmd", lambda: ["easyeffects"])
+    monkeypatch.setattr(audio_hooks.subprocess, "run", lambda *a, **k: Mock(stdout=current))
+    monkeypatch.setattr(audio_hooks.time, "sleep", events.append)
+    monkeypatch.setattr(audio_hooks, "load_easyeffects_preset", events.append)
+    audio_hooks.apply_audio_hooks(AudioHookSettings(
+        switch_default_devices=True, default_audio_sink="Headset", default_audio_source="Mic",
+        switch_easyeffects=True, easyeffects_input_preset="Mic", easyeffects_output_preset="Speakers",
+    ))
+    expected = ["sink", "source"]
+    for preset in loads:
+        expected.extend([0.15, preset])
+    assert events == expected
+
+
+def test_mic_monitor_warns_once_and_backs_off_until_first_pcm(monkeypatch):
+    levels, waits = [], []
+    monitor = MicMonitor(levels.append)
+    streams = iter([b"", b"\x00", b"\x00\x00" * 10])
+    monkeypatch.setattr(mic_monitor.shutil, "which", lambda name: name if name == "pw-cat" else None)
+    monkeypatch.setattr(mic_monitor.subprocess, "Popen", lambda *a, **kw: Mock(stdout=io.BytesIO(next(streams))))
+    logger = Mock()
+    monkeypatch.setattr(mic_monitor, "log", logger)
+    def wait(delay):
+        waits.append(delay)
+        assert logger.info.call_count == len(levels)
+        if levels:
+            monitor._stop.set()
+    monkeypatch.setattr(monitor._stop, "wait", wait)
+    monitor._run()
+    assert len(levels) == 1 and waits[:2] == [1.0, 1.0]
+    logger.warning.assert_called_once()
+    logger.info.assert_called_once()

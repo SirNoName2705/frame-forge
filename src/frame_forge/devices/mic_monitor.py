@@ -9,7 +9,11 @@ import subprocess
 import threading
 from collections.abc import Callable
 
-from frame_forge.devices.audio_hooks import resolve_pipewire_node_id, utf8_subprocess_env
+from frame_forge.devices.audio_hooks import (
+    list_pipewire_devices,
+    resolve_pipewire_node_id,
+    utf8_subprocess_env,
+)
 from frame_forge.logger import get_logger
 
 log = get_logger("devices.mic_monitor")
@@ -103,11 +107,18 @@ class MicMonitor:
 
         target_args_pw: list[str] = []
         if target_spec:
-            node_id = resolve_pipewire_node_id(target_spec, kind="source")
+            _, sources = list_pipewire_devices()
+            node_id = resolve_pipewire_node_id(target_spec, kind="source", candidates=sources)
             if node_id is None:
                 log.debug("Selected Mic Gate source '%s' not currently present in PipeWire", target_spec)
                 return []
-            target_args_pw = ["--target", str(node_id)]
+            # pw-cat targets a node name or object serial. wpctl IDs can refer
+            # to a different object, silently routing capture to the default.
+            target = next(node.target_name for node in sources if node.node_id == node_id)
+            if not target:
+                log.debug("PipeWire target name unavailable for '%s'", target_spec)
+                return []
+            target_args_pw = ["--target", target]
 
         if pw_cat:
             commands.append(
@@ -115,7 +126,6 @@ class MicMonitor:
                     pw_cat,
                     "--record",
                     *target_args_pw,
-                    "--raw",
                     "--rate",
                     "16000",
                     "--channels",
@@ -134,6 +144,7 @@ class MicMonitor:
             log.warning("Neither pw-cat nor parec is available; microphone gate remains silent")
             return
 
+        warned = False
         while not self._stop.is_set():
             self._reload_target.clear()
             target_spec = self.target_source
@@ -142,6 +153,7 @@ class MicMonitor:
                 self._stop.wait(0.5)
                 continue
 
+            received_audio = False
             for command in commands:
                 if self._stop.is_set() or self._reload_target.is_set():
                     break
@@ -153,16 +165,17 @@ class MicMonitor:
                         env=utf8_subprocess_env(),
                     )
                     assert self._process.stdout is not None
-                    log.info(
-                        "MicMonitor listening on %s",
-                        f"'{target_spec}'" if target_spec else "system default microphone",
-                    )
+                    listening = False
                     while not self._stop.is_set() and not self._reload_target.is_set():
                         chunk = self._process.stdout.read(3200)
                         if not chunk:
                             break
                         usable = len(chunk) - (len(chunk) % 2)
                         if usable:
+                            if not listening:
+                                log.info("MicMonitor listening on %s", target_spec or "system default microphone")
+                                listening = received_audio = True
+                                warned = False
                             samples = struct.unpack(f"<{usable // 2}h", chunk[:usable])
                             rms = math.sqrt(sum(value * value for value in samples) / len(samples))
                             db = 20.0 * math.log10(max(rms / 32768.0, 1e-6))
@@ -174,5 +187,8 @@ class MicMonitor:
                 except (OSError, subprocess.SubprocessError) as exc:
                     log.debug("Microphone monitor command failed (%s): %s", command[0], exc)
                     self._process = None
-            if not self._reload_target.is_set():
-                self._stop.wait(0.25)
+            if not self._reload_target.is_set() and not self._stop.is_set():
+                if not received_audio and not warned:
+                    log.warning("No microphone audio received. Retrying in one second.")
+                    warned = True
+                self._stop.wait(0.25 if received_audio else 1.0)

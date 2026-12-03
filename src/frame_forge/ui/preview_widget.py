@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 from PySide6.QtCore import QRect, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
@@ -195,6 +197,34 @@ class PreviewWidget(QWidget):
         ox, oy = self._drag_origin_source
         dx, dy = sx - ox, sy - oy
         mode = self._drag_mode
+        x0, y0, w0, h0 = self._drag_base_bounds
+        if self._crop.lock_aspect and mode != "move":
+            if mode == "create":
+                handle = ("s" if dy >= 0 else "n") + ("e" if dx >= 0 else "w")
+                anchor_x, anchor_y = ox, oy
+                width = max(abs(dx), abs(dy) * 16 / 9)
+            else:
+                handle = mode.removeprefix("resize_")
+                anchor_x = x0 + (w0 if "w" in handle else 0)
+                anchor_y = y0 + (h0 if "n" in handle else 0)
+                horizontal = dx if "e" in handle else -dx
+                vertical = (dy if "s" in handle else -dy) * 16 / 9
+                if handle in ("n", "s") or (len(handle) == 2 and abs(vertical) > abs(horizontal)):
+                    width = w0 + vertical
+                else:
+                    width = w0 + horizontal
+
+            max_w = anchor_x if "w" in handle else src_w - anchor_x if "e" in handle else src_w
+            max_h = anchor_y if "n" in handle else src_h - anchor_y if "s" in handle else src_h
+            # At the frame boundary allow the minimum rectangle to shift inwards.
+            w, h = CropRect.locked_size(width, min(src_w, max(128, max_w)), min(src_h, max(72, max_h)))
+            x = anchor_x - w if "w" in handle else anchor_x
+            y = anchor_y - h if "n" in handle else anchor_y
+            if handle in ("n", "s"):
+                x = x0 + (w0 - w) // 2
+            if handle in ("e", "w"):
+                y = y0 + (h0 - h) // 2
+            return CropRect(True, clamp_int(x, 0, src_w - w), clamp_int(y, 0, src_h - h), w, h)
 
         if mode == "create":
             left, right = sorted((ox, sx))
@@ -205,13 +235,12 @@ class PreviewWidget(QWidget):
             h = max(2, h - (h % 2))
             x = clamp_int(left, 0, src_w - w)
             y = clamp_int(top, 0, src_h - h)
-            return CropRect(enabled=True, x=x, y=y, width=w, height=h)
+            return CropRect(enabled=True, x=x, y=y, width=w, height=h, lock_aspect=False)
 
-        x0, y0, w0, h0 = self._drag_base_bounds
         if mode == "move":
             nx = clamp_int(x0 + dx, 0, src_w - w0)
             ny = clamp_int(y0 + dy, 0, src_h - h0)
-            return CropRect(enabled=True, x=nx, y=ny, width=w0, height=h0)
+            return replace(self._crop, x=nx, y=ny, width=w0, height=h0)
 
         left, top, right, bottom = x0, y0, x0 + w0, y0 + h0
         suffix = mode.removeprefix("resize_")
@@ -232,7 +261,7 @@ class PreviewWidget(QWidget):
             if (bottom - top) % 2 != 0:
                 bottom = bottom + 1 if bottom < src_h else max(top + min_h, bottom - 1)
 
-        return CropRect(enabled=True, x=left, y=top, width=right - left, height=bottom - top)
+        return CropRect(enabled=True, x=left, y=top, width=right - left, height=bottom - top, lock_aspect=False)
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -395,7 +424,7 @@ class PreviewWidget(QWidget):
                 x0, y0, w0, h0 = self._crop.clamp_to_frame(src_w, src_h)
                 nx = clamp_int(x0 + dx, 0, src_w - w0)
                 ny = clamp_int(y0 + dy, 0, src_h - h0)
-                self._crop = CropRect(enabled=True, x=nx, y=ny, width=w0, height=h0)
+                self._crop = replace(self._crop, x=nx, y=ny, width=w0, height=h0)
                 self._draft_crop = None
                 self.update()
                 self.crop_changed.emit(self._crop)

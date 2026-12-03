@@ -320,9 +320,9 @@ class SampleLoopSource:
         with self._lock:
             self._close_unlocked()
             self.index = 0
-            self._open_clip()
+            self._open_clip(initial=True)
 
-    def _open_clip(self) -> None:
+    def _open_clip(self, initial: bool = False) -> None:
         self.sample_path = self.paths[self.index]
         if not self.sample_path.is_file():
             raise FileNotFoundError(f"Sample video not found: {self.sample_path}")
@@ -336,7 +336,7 @@ class SampleLoopSource:
         self._frame_interval = 1.0 / effective_fps
         self._next_deadline = time.monotonic()
         self._cap = cap
-        log.info("Opened sample loop %s (%.2f FPS)", self.sample_path, effective_fps)
+        (log.info if initial else log.debug)("Opened sample loop %s (%.2f FPS)", self.sample_path, effective_fps)
 
     def read(self) -> np.ndarray | None:
         with self._lock:
@@ -361,7 +361,7 @@ class SampleLoopSource:
                         self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     else:
                         self.index = (self.index + 1) % len(self.paths)
-                        self._close_unlocked()
+                        self._close_unlocked(clip_change=True)
                         try:
                             self._open_clip()
                         except (OSError, RuntimeError) as exc:
@@ -378,11 +378,11 @@ class SampleLoopSource:
         with self._lock:
             self._close_unlocked()
 
-    def _close_unlocked(self) -> None:
+    def _close_unlocked(self, *, clip_change: bool = False) -> None:
         if self._cap is not None:
             self._cap.release()
             self._cap = None
-            log.info("Closed sample loop %s", self.sample_path)
+            (log.debug if clip_change else log.info)("Closed sample loop %s", self.sample_path)
 
 
 class RawClipRecorder:

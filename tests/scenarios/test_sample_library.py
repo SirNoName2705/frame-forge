@@ -2,6 +2,7 @@
 
 import threading
 import time
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -76,9 +77,11 @@ def test_recordings_survive_collisions_and_cancellation(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("selection", [(1,), (0, 2), (0, 1, 2)])
-def test_playlist_order_and_wrap(tmp_path, selection):
+def test_playlist_order_and_wrap(tmp_path, selection, monkeypatch):
     values = (45, 120, 200)
     paths = [write_clip(tmp_path / f"{i}.mp4", value) for i, value in enumerate(values)]
+    log = Mock()
+    monkeypatch.setattr(sources, "log", log)
     loop = sources.SampleLoopSource(tuple(paths[i] for i in selection), realtime=False)
     loop.open()
     try:
@@ -87,6 +90,9 @@ def test_playlist_order_and_wrap(tmp_path, selection):
                 assert abs(loop.read().mean() - values[i]) < 8
     finally:
         loop.close()
+    assert [entry.args[0].split()[0] for entry in log.info.call_args_list] == ["Opened", "Closed"]
+    if len(selection) > 1:
+        assert [entry.args[0].split()[0] for entry in log.debug.call_args_list[:2]] == ["Closed", "Opened"]
 
 
 def test_gui_sample_controls(tmp_path, monkeypatch):

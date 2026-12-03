@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from frame_forge.config import MAX_SAFE_FOCUS_ABSOLUTE, resolve_paths
 from frame_forge.devices.mic_monitor import SpeakingGate
+from frame_forge.devices.v4l2 import VirtualCameraSink
 from frame_forge.pipeline.sources import LiveCameraSource
 from frame_forge.presets import (
     AudioHookSettings,
@@ -32,8 +34,35 @@ def test_crop_rect_enforces_bounds_and_even_yuyv_dimensions() -> None:
     crop = CropRect(enabled=True, x=1800, y=950, width=501, height=303)
     x, y, w, h = crop.clamp_to_frame(1920, 1080)
     assert w % 2 == 0 and h % 2 == 0
+    assert w * 9 == h * 16
     assert x >= 0 and y >= 0
     assert x + w <= 1920 and y + h <= 1080
+
+
+def test_legacy_free_crop_keeps_its_framing_on_reload():
+    raw = {"crop": {"enabled": True, "width": 1368, "height": 1080}}
+    preset = Preset.from_dict(raw)
+    restored = Preset.from_dict(preset.to_dict())
+    assert not restored.crop.lock_aspect
+    assert restored.crop.clamp_to_frame(1920, 1080) == (0, 0, 1368, 1080)
+    assert Preset.from_dict({}).crop.lock_aspect
+
+
+@pytest.mark.parametrize(("shape", "content"), [
+    ((8, 8), (4, 0, 12, 8)), ((4, 16), (0, 2, 16, 6)), ((4, 8), (0, 0, 16, 8)),
+])
+def test_virtual_camera_keeps_centered_proportions(tmp_path, shape, content):
+    sink = VirtualCameraSink(width=16, height=8)
+    frame = np.full((*shape, 3), 255, dtype=np.uint8)
+    with (tmp_path / "vcam").open("w+b") as output:
+        sink._fd = output.fileno()
+        assert sink.write_frame(frame)
+        output.seek(0)
+        luma = np.frombuffer(output.read(), dtype=np.uint8).reshape(8, 16, 2)[:, :, 0]
+    expected = np.zeros((8, 16), dtype=np.uint8)
+    x0, y0, x1, y1 = content
+    expected[y0:y1, x0:x1] = 255
+    np.testing.assert_array_equal(luma, expected)
 
 
 def test_preset_store_yaml_roundtrip_and_alpha_bounds(tmp_path: Path) -> None:

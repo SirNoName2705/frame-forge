@@ -33,6 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libxcb-xkb1 \
       libxcb1 \
       pipewire-bin \
+      wireplumber \
       pulseaudio-utils \
       v4l-utils \
     && rm -rf /var/lib/apt/lists/*

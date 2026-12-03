@@ -6,7 +6,9 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+import threading
+import time
+from dataclasses import dataclass, replace
 
 from frame_forge.logger import get_logger
 from frame_forge.presets import AudioHookSettings
@@ -16,6 +18,7 @@ log = get_logger("devices.audio_hooks")
 FLATPAK_EASYEFFECTS_ID = "com.github.wwmm.easyeffects"
 _INDEXED_PRESET_RE = re.compile(r"^\d+\t+(.*)$")
 _NODE_PREFIX_RE = re.compile(r"^(\d+)\s*:\s*(.+)$")
+_HOOK_LOCK = threading.Lock()
 _DIAGNOSTIC_PREFIXES = (
     "detected locale ",
     "which is not utf-8",
@@ -36,6 +39,7 @@ class AudioNode:
     node_id: int
     name: str
     is_default: bool
+    target_name: str = ""
 
 
 def utf8_subprocess_env() -> dict[str, str]:
@@ -65,6 +69,12 @@ def clean_pipewire_device_label(raw: str) -> str:
     if match:
         return match.group(2).strip()
     return stripped
+
+
+def is_internal_audio_node(label: str) -> bool:
+    name = clean_pipewire_device_label(label).casefold()
+    return bool(re.search(r"easy[ _-]*effects[ _-]*(sink|source)|audio/(?:sink|source)/(?:internal|virtual)", name)
+                or name == "internal")
 
 
 def resolve_easyeffects_cmd() -> list[str] | None:
@@ -231,6 +241,8 @@ def parse_wpctl_status_output(stdout: str) -> tuple[list[AudioNode], list[AudioN
                 is_default = match.group(1) == "*"
                 node_id = int(match.group(2))
                 name = match.group(3).strip()
+                if is_internal_audio_node(name):
+                    continue
                 node = AudioNode(node_id=node_id, name=name, is_default=is_default)
                 if subsection == "sinks":
                     sinks.append(node)
@@ -259,7 +271,28 @@ def list_pipewire_devices() -> tuple[list[AudioNode], list[AudioNode]]:
         log.warning("wpctl status failed: %s", exc)
         return ([], [])
 
-    return parse_wpctl_status_output(res.stdout)
+    sinks, sources = parse_wpctl_status_output(res.stdout)
+    # wpctl status can show only a friendly label, hiding the media class.
+    def hardware_nodes(nodes: list[AudioNode]) -> list[AudioNode]:
+        hardware = []
+        for node in nodes:
+            try:
+                details = subprocess.run(
+                    [wpctl, "inspect", str(node.node_id)], capture_output=True, text=True,
+                    env=utf8_subprocess_env(), timeout=3, check=True,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                log.debug("Cannot inspect PipeWire node %d: %s", node.node_id, exc)
+                continue
+            props = dict(re.findall(r'^\s*\*?\s*([\w.]+) = "([^"\n]*)"', details.stdout, re.MULTILINE))
+            target = props.get("node.name", "")
+            if (target and not is_internal_audio_node(target)
+                    and not is_internal_audio_node(props.get("media.class", ""))
+                    and props.get("node.virtual") != "true"):
+                hardware.append(replace(node, target_name=target))
+        return hardware
+
+    return hardware_nodes(sinks), hardware_nodes(sources)
 
 
 def resolve_pipewire_node_id(
@@ -268,18 +301,15 @@ def resolve_pipewire_node_id(
     candidates: list[AudioNode] | None = None,
 ) -> int | None:
     """Resolve a PipeWire sink/source target (ID, 'ID: Name', or Name) to its live node_id."""
-    if isinstance(target, int):
-        return target
-
     raw = str(target).strip()
-    if not raw:
+    if not raw or is_internal_audio_node(raw):
         return None
-    if raw.isdigit():
-        return int(raw)
 
     if candidates is None:
         sinks, sources = list_pipewire_devices()
         candidates = sinks if kind == "sink" else sources
+    if raw.isdigit():
+        return next((node.node_id for node in candidates if node.node_id == int(raw)), None)
 
     prefix_id: int | None = None
     name_part = raw
@@ -340,14 +370,32 @@ def set_default_pipewire_device(target: str | int, kind: str = "source") -> bool
 
 def apply_audio_hooks(hooks: AudioHookSettings) -> None:
     """Apply optional EasyEffects and PipeWire hooks configured on a preset."""
-    if hooks.switch_easyeffects:
-        if hooks.easyeffects_output_preset:
-            load_easyeffects_preset(hooks.easyeffects_output_preset)
-        if hooks.easyeffects_input_preset:
-            load_easyeffects_preset(hooks.easyeffects_input_preset)
-
-    if hooks.switch_default_devices:
-        if hooks.default_audio_sink:
-            set_default_pipewire_device(hooks.default_audio_sink, kind="sink")
-        if hooks.default_audio_source:
-            set_default_pipewire_device(hooks.default_audio_source, kind="source")
+    with _HOOK_LOCK:
+        settle = False
+        if hooks.switch_default_devices:
+            for kind, device in (("sink", hooks.default_audio_sink), ("source", hooks.default_audio_source)):
+                if device:
+                    settle |= set_default_pipewire_device(device, kind=kind)
+        if not hooks.switch_easyeffects:
+            return
+        presets = {"output": hooks.easyeffects_output_preset.strip(), "input": hooks.easyeffects_input_preset.strip()}
+        if not any(presets.values()):
+            return
+        cmd = resolve_easyeffects_cmd()
+        if cmd is None:
+            return
+        current = {}
+        try:
+            res = subprocess.run([*cmd, "-s"], capture_output=True, text=True,
+                                 env=utf8_subprocess_env(), timeout=3, check=True)
+            for line in res.stdout.splitlines():
+                kind, _, name = line.partition(":")
+                current[kind.strip().lower()] = name.strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.debug("Cannot query current EasyEffects presets: %s", exc)
+        for kind, name in presets.items():
+            if name and current.get(kind) != name:
+                if settle:
+                    time.sleep(0.15)
+                load_easyeffects_preset(name)
+                settle = True

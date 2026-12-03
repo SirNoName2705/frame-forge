@@ -71,6 +71,16 @@ class CropRect:
     y: int = 0
     width: int = DEFAULT_WIDTH
     height: int = DEFAULT_HEIGHT
+    lock_aspect: bool = True
+
+    @staticmethod
+    def locked_size(width: float, max_width: int, max_height: int) -> tuple[int, int]:
+        # 32 × 18 is the smallest 16:9 rectangle with two even dimensions.
+        limit = min(max_width // 32, max_height // 18)
+        if limit == 0:
+            return (max(1, max_width - max_width % 2), max(1, max_height - max_height % 2))
+        units = min(limit, max(4, round(width / 32)))
+        return (32 * units, 18 * units)
 
     def clamp_to_frame(self, frame_width: int, frame_height: int) -> tuple[int, int, int, int]:
         """Clamp crop rectangle to valid even-sized bounds inside (frame_width, frame_height)."""
@@ -81,8 +91,11 @@ class CropRect:
         w = clamp_int(self.width, min_w, frame_width)
         h = clamp_int(self.height, min_h, frame_height)
         # Keep dimensions even for YUYV422 chroma subsampling compatibility
-        w = max(2, w - (w % 2))
-        h = max(2, h - (h % 2))
+        if self.lock_aspect:
+            w, h = self.locked_size(min(w, h * 16 / 9), frame_width, frame_height)
+        else:
+            w = max(1, w - (w % 2))
+            h = max(1, h - (h % 2))
         x = clamp_int(self.x, 0, frame_width - w)
         y = clamp_int(self.y, 0, frame_height - h)
         return (x, y, w, h)
@@ -200,6 +213,7 @@ class Preset:
                 y=int(self.crop.y),
                 width=int(self.crop.width),
                 height=int(self.crop.height),
+                lock_aspect=self.crop.lock_aspect,
             ),
             effects=self.effects.sanitized(),
             audio_hooks=AudioHookSettings(
@@ -229,6 +243,9 @@ class Preset:
         crop = CropRect(
             **{k: v for k, v in crop_raw.items() if k in CropRect.__dataclass_fields__}
         )
+        if "lock_aspect" not in crop_raw and crop.enabled:
+            # Keep the framing of existing free-form presets.
+            crop.lock_aspect = int(crop.width) * 9 == int(crop.height) * 16
         effects = EffectsSettings(
             **{k: v for k, v in effects_raw.items() if k in EffectsSettings.__dataclass_fields__}
         )

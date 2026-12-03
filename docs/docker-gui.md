@@ -36,6 +36,8 @@ On first run, the container receives available `/dev/video*` devices, the deskto
 
 ## 3. Optional RTX effects
 
+The app starts with Docker networking disabled. To download models from inside the app, launch it with `FRAME_FORGE_DOCKER_NETWORK=bridge ./docker/run.sh`. PipeWire and PulseAudio use the host's local sockets in either mode.
+
 Copy the example credentials file and enter your personal NGC key:
 
 ```bash
@@ -52,6 +54,8 @@ Then start the app as usual:
 With a working GPU runtime and key, the starter builds a temporary setup helper image, runs NVIDIA acquisition and MODNet engine generation in that GPU-enabled container, and stores the result in `local/nvidia/`. Existing files are retained and only missing artifacts are added. The temporary helper needs access to `/var/run/docker.sock` so its artifact downloads can use the host Docker daemon.
 
 Without an RTX GPU or NGC key, Frame Forge starts in base mode with the Qt interface, CPU effects, camera controls, and sample loop. See the [NGC key guide](ngc-key-setup.md) for key creation and the optional GPU effect inventory.
+
+On subsequent starts, the launcher checks the selected GPU's SDK files locally and reuses the installed TensorRT bindings. A complete installation starts only the app container. Set `FRAME_FORGE_FORCE_NVIDIA_SETUP=1` to run the setup helper again.
 
 ## Local image export
 
