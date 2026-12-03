@@ -1,0 +1,8 @@
+name: frame-forge
+services:
+  frame-forge:
+    image: frame-forge:local-gui
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    init: true

@@ -97,6 +97,8 @@ Built for (and tested on) one specific setup. This is a personal tool, not a mul
 
 ## Setup
 
+For a one-command Debian/Ubuntu setup with the virtual-camera module and desktop launcher, run `./scripts/quickstart.sh` from a checkout. It installs the base app without requiring an NVIDIA GPU or key and offers RTX setup as an optional final step. For a containerized desktop run, see [`docs/docker-gui.md`](docs/docker-gui.md).
+
 ```bash
 # 1. Python environment (runs immediately without an NVIDIA GPU or key)
 uv sync
@@ -132,6 +134,12 @@ uv run frame-forge --install-desktop     # install ~/.local/share/applications/f
 uv run frame-forge --list-presets
 uv run frame-forge --help                # all options
 ```
+
+GitHub Actions runs Ruff and the offscreen test suite on pushes and pull requests. Pushing a `v*` tag publishes the NVIDIA-free base container to GHCR.
+
+### Distribution choices
+
+The base app is distributed from a source checkout with `uv`, or through the optional Docker desktop path. An AppImage is deferred: it cannot supply the host kernel's `v4l2loopback` device or NVIDIA driver, and bundling Qt/PySide6 adds another native-library packaging and update path. `uv` installs the Python app dependencies, while Docker provides the reproducible GUI environment and optional RTX helper. Revisit AppImage if users need an offline, no-container download.
 
 Then select **Frame Forge Camera** as the camera in your video-call app.
 
