@@ -23,7 +23,12 @@ def _find_button(window: MainWindow, label: str) -> QPushButton:
     return next(btn for btn in window.findChildren(QPushButton) if btn.text() == label)
 
 
-def test_main_window_offscreen_construct_apply_close(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("language", "mirror", "effects"), [
+    ("en", "Mirror local preview", "Effects"),
+    ("de", "Lokale Vorschau spiegeln", "Effekte"),
+])
+def test_main_window_offscreen_construct_apply_close(tmp_path, monkeypatch, language, mirror, effects) -> None:
+    monkeypatch.setattr("frame_forge.ui.i18n._language", language)
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(local_dir_override=tmp_path / "local")
@@ -32,6 +37,9 @@ def test_main_window_offscreen_construct_apply_close(tmp_path: Path, monkeypatch
     store = PresetStore(paths.presets_dir)
     preset = Preset()
     window = MainWindow(config, store, preset)
+    assert window.mirror_preview.text() == mirror
+    assert effects in [window.tabs.tabText(i) for i in range(window.tabs.count())]
+    assert window.source_combo.currentData() == "camera"
     window._load_preset(preset.name)
     window.close()
     app.processEvents()

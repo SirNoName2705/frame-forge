@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from frame_forge.presets import CropRect, clamp_int
+from frame_forge.ui.i18n import tr
 
 HANDLE_MARGIN = 10
 
@@ -268,7 +269,7 @@ class PreviewWidget(QWidget):
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
         if self._pixmap is None:
             painter.setPen(Qt.GlobalColor.lightGray)
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Waiting for video…")
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, tr("Waiting for video…"))
             return
         rect = self._image_rect()
         painter.drawPixmap(rect, self._pixmap)
@@ -281,9 +282,9 @@ class PreviewWidget(QWidget):
             painter.fillRect(QRect(rect.x() + 10, rect.y() + 10, 74, 24), pill_bg)
             painter.fillRect(QRect(rect.x() + rect.width() - 84, rect.y() + 10, 74, 24), pill_bg)
             painter.setPen(QColor(235, 238, 245))
-            painter.drawText(QRect(rect.x() + 10, rect.y() + 10, 74, 24), Qt.AlignmentFlag.AlignCenter, "BEFORE")
+            painter.drawText(QRect(rect.x() + 10, rect.y() + 10, 74, 24), Qt.AlignmentFlag.AlignCenter, tr("BEFORE"))
             painter.drawText(
-                QRect(rect.x() + rect.width() - 84, rect.y() + 10, 74, 24), Qt.AlignmentFlag.AlignCenter, "AFTER"
+                QRect(rect.x() + rect.width() - 84, rect.y() + 10, 74, 24), Qt.AlignmentFlag.AlignCenter, tr("AFTER")
             )
         elif self._badge_text and not self._editing:
             pill_bg = QColor(16, 18, 22, 195)

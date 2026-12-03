@@ -26,6 +26,7 @@ from frame_forge.config import RuntimeConfig
 from frame_forge.effects.base import EffectCapabilities
 from frame_forge.effects.providers import Provider
 from frame_forge.portable_model import model_path
+from frame_forge.ui.i18n import tr
 
 # Compute capabilities in the two default NIM images' default/model_manifest.yaml.
 _STUDIO_PROFILES = {(7, 5), (8, 6), (8, 9), (12, 0)}
@@ -101,21 +102,21 @@ class ModelsSetup(QWidget):
                       "Portable ONNX background", "Image Tune / Fault simulation"):
             label = QLabel()
             label.setWordWrap(True)
-            form.addRow(title, label)
+            form.addRow(tr(title), label)
             self.rows[title] = label
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText("Leave blank to use the configured key")
-        form.addRow("NGC API key", self.key)
-        self.start = QPushButton("Download / Verify NVIDIA Studio Models")
+        self.key.setPlaceholderText(tr("Leave blank to use the configured key"))
+        form.addRow(tr("NGC API key"), self.key)
+        self.start = QPushButton(tr("Download / Verify NVIDIA Studio Models"))
         self.start.clicked.connect(self._start)
         self.start.setEnabled(bool(self.gpu and self.script.is_file() and self._supports("MAXINE_NIM_IMAGE")))
         self.key.setEnabled(self.start.isEnabled())
         layout.addWidget(self.start)
-        self.portable = QPushButton("Download / Verify Laptop Background Model")
+        self.portable = QPushButton(tr("Download / Verify Laptop Background Model"))
         self.portable.clicked.connect(self._start_portable)
         layout.addWidget(self.portable)
-        self.cancel = QPushButton("Cancel setup")
+        self.cancel = QPushButton(tr("Cancel setup"))
         self.cancel.clicked.connect(self.cancel_setup)
         self.cancel.setVisible(False)
         layout.addWidget(self.cancel)
@@ -123,7 +124,7 @@ class ModelsSetup(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         if not self.script.is_file():
-            self.status.setText("Setup script missing from this installation.")
+            self.status.setText(tr("Setup script missing from this installation."))
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
@@ -136,36 +137,36 @@ class ModelsSetup(QWidget):
         if caps == self._caps:
             return
         self._caps = caps
-        ready = f"Ready on {self.gpu or 'configured GPU'}"
-        missing = "Download / verify with NGC key"
+        ready = tr("Ready on {gpu}").format(gpu=self.gpu or tr("configured GPU"))
+        missing = tr("Download / verify with NGC key")
         if self._verified and self.gpu:
-            missing = "Restart to recheck availability"
+            missing = tr("Restart to recheck availability")
         vfx = caps.vfx_blur_available is True
-        unsupported = f"Unsupported on {self.gpu}" if self.gpu else "Unsupported on this GPU · CUDA device unavailable"
+        unsupported = tr("Unsupported on {gpu}").format(gpu=self.gpu) if self.gpu else tr("Unsupported on this GPU · CUDA device unavailable")
         ar_status = missing if self.gpu and self._supports("MAXINE_NIM_IMAGE") else unsupported
         vfx_status = missing if self.gpu and self._supports("RELIGHT_NIM_IMAGE") else unsupported
         if os.environ.get("SKIP_VFX_SDK") == "1" and self.gpu:
-            vfx_status = "Skipped by SKIP_VFX_SDK"
+            vfx_status = tr("Skipped by SKIP_VFX_SDK")
         modnet = missing if self.gpu else unsupported
         if caps.background_provider == Provider.TENSORRT_MODNET:
             modnet = ready
         elif vfx:
-            modnet = "Not loaded · VideoFX selected"
+            modnet = tr("Not loaded · VideoFX selected")
         elif self.gpu and not (find_spec("tensorrt_bindings") or find_spec("tensorrt")):
-            modnet = "Install with uv sync --extra rtx and verify models"
-        portable = "Optional download · no key required"
+            modnet = tr("Install with uv sync --extra rtx and verify models")
+        portable = tr("Optional download · no key required")
         if caps.background_provider == Provider.PORTABLE_CPU_ONNX:
-            portable = "Ready on CPU"
+            portable = tr("Ready on CPU")
         elif model_path(self.config.paths.local_dir).is_file():
-            portable = ("Installed · GPU preferred" if vfx or caps.background_provider == Provider.TENSORRT_MODNET
-                        else "Installed · restart to load or verify model")
+            portable = (tr("Installed · GPU preferred") if vfx or caps.background_provider == Provider.TENSORRT_MODNET
+                        else tr("Installed · restart to load or verify model"))
         for title, status in (
             ("Eye Contact", ready if caps.eye_contact_available is True else ar_status),
             ("VideoFX background", ready if vfx else vfx_status),
             ("VideoFX relighting", ready if caps.relighting_available is True else vfx_status),
             ("TensorRT MODNet", modnet),
             ("Portable ONNX background", portable),
-            ("Image Tune / Fault simulation", "Built-in CPU"),
+            ("Image Tune / Fault simulation", tr("Built-in CPU")),
         ):
             self.rows[title].setText(status)
 
@@ -173,7 +174,7 @@ class ModelsSetup(QWidget):
         if self.running:
             return
         self._portable_setup = True
-        self._begin_setup("Installing laptop background model…")
+        self._begin_setup(tr("Installing laptop background model…"))
         self.process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
         self.process.start(sys.executable, ["-m", "frame_forge.portable_model",
                                             str(self.config.paths.local_dir)])
@@ -187,7 +188,7 @@ class ModelsSetup(QWidget):
             try:
                 save_ngc_key(self.env_file, key)
             except (OSError, ValueError) as exc:
-                self.status.setText(f"Could not save NGC key: {exc}")
+                self.status.setText(tr("Could not save NGC key: {error}").format(error=exc))
                 return
             env.insert("NGC_API_KEY", key)
             self.key.clear()
@@ -201,7 +202,7 @@ class ModelsSetup(QWidget):
         args = [str(self.script)]
         if self.env_file.is_file():
             args.extend(["--env-file", str(self.env_file)])
-        self._begin_setup("Checking local files and installing missing models…")
+        self._begin_setup(tr("Checking local files and installing missing models…"))
         self.process.start("bash", args)
 
     def _begin_setup(self, message: str) -> None:
@@ -226,7 +227,7 @@ class ModelsSetup(QWidget):
                 os.killpg(pid, signal.SIGTERM)
             except ProcessLookupError:
                 return
-            self.status.setText("Stopping setup…")
+            self.status.setText(tr("Stopping setup…"))
             QTimer.singleShot(3000, self, lambda: self._kill_if_running(pid))
 
     def _on_started(self) -> None:
@@ -249,7 +250,7 @@ class ModelsSetup(QWidget):
 
     def _error(self, error: QProcess.ProcessError) -> None:
         if error == QProcess.ProcessError.FailedToStart:
-            self._idle("Could not start setup: " + self.process.errorString())
+            self._idle(tr("Could not start setup: ") + self.process.errorString())
 
     def _finished(self, code: int, exit_status: QProcess.ExitStatus) -> None:
         self._read_log(final=True)
@@ -260,9 +261,9 @@ class ModelsSetup(QWidget):
         if caps is not None:
             self.set_capabilities(caps)
         if success:
-            self._idle("Files verified. Restart Frame Forge to load newly installed providers.")
+            self._idle(tr("Files verified. Restart Frame Forge to load newly installed providers."))
         else:
-            self._idle(f"Setup stopped (exit {code}). See the setup log for details.")
+            self._idle(tr("Setup stopped (exit {code}). See the setup log for details.").format(code=code))
 
     def _idle(self, status: str) -> None:
         self._secret = ""

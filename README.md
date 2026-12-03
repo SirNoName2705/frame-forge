@@ -189,3 +189,5 @@ Copyright © 2026 Tobias Dudziak. Licensed under the **GNU General Public Licens
 ### Local laptop packages
 
 Run `scripts/build_laptop_release.sh` after committing your changes and completing NVIDIA setup on the build host. It writes the source ZIP and two Docker bundles under `dist/laptop-<commit>/`. The ZIP follows the native setup instructions above. Copy either Docker directory intact and run `./start.sh` on a Linux host with Docker and access to your display and devices. Both bundles start offline. The private RTX bundle includes your local SDKs, bindings and GPU-specific models and needs a compatible NVIDIA GPU, driver and Docker GPU runtime. Keep it private. The base bundle starts without RTX.
+
+The desktop language selector saves English or Deutsch for the next launch. English is the initial default. Use `frame-forge --language de` or `--language en` to override the saved language for one session.
