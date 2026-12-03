@@ -13,6 +13,7 @@ import numpy as np
 
 from frame_forge.config import RuntimeConfig
 from frame_forge.devices.audio_hooks import apply_audio_hooks
+from frame_forge.devices.camera_controls import CameraControl
 from frame_forge.devices.mic_monitor import MicMonitor, SpeakingGate
 from frame_forge.devices.v4l2 import V4L2Controller, VirtualCameraSink
 from frame_forge.effects.base import EffectCapabilities, EffectChain
@@ -285,6 +286,7 @@ class PipelineController:
                 return
             self.config = replace(self.config, camera_device=cleaned)
             self.v4l2_controller.device = cleaned
+            self.v4l2_controller.reset()
             if self._source_mode == "camera":
                 self._pending_source_reload.set()
         log.info("Camera device changed to '%s'", cleaned)
@@ -313,13 +315,34 @@ class PipelineController:
         self.effect_chain.update_settings(effects)
         self._mic_monitor.set_target_source(effects.eye_contact_mic_source)
 
-    def update_v4l2(self, v4l2: V4L2Settings) -> bool:
-        """Apply V4L2 hardware controls immediately if live camera is active (else store for next open)."""
-        clean = v4l2.sanitized()
-        self._v4l2_settings = clean
+    def _selected_live_source(self) -> LiveCameraSource | None:
+        source = self._active_source
+        if (
+            self._source_mode == "camera"
+            and isinstance(source, LiveCameraSource)
+            and source.preferred_device == self.config.camera_device
+        ):
+            return source
+        return None
+
+    @property
+    def camera_control_specs(self) -> dict[str, CameraControl] | None:
         with self._state_lock:
-            if isinstance(self._active_source, LiveCameraSource):
-                return self._active_source.set_v4l2_settings(clean)
+            source = self._selected_live_source()
+            if source is not None:
+                return source.v4l2_controller.controls
+            return self.v4l2_controller.controls
+
+    def update_v4l2(self, v4l2: V4L2Settings, *, force: bool = False) -> bool:
+        """Store the preset and send deltas, or explicitly apply the full hardware profile."""
+        clean = v4l2.sanitized()
+        with self._state_lock:
+            self._v4l2_settings = clean
+            source = self._selected_live_source()
+            if source is not None:
+                return source.set_v4l2_settings(clean, force=force)
+            if force:
+                return self.v4l2_controller.apply_settings(clean, force=True)
         return True
 
     def apply_preset(self, preset: Preset, run_audio_hooks: bool = True) -> None:
@@ -464,10 +487,14 @@ class PipelineController:
                         with self._state_lock:
                             self._active_source = None
                     try:
-                        candidate = self._build_source()
+                        with self._state_lock:
+                            opening_settings = self._v4l2_settings
+                            candidate = self._build_source()
                         candidate.open()
                         source = candidate
                         with self._state_lock:
+                            if isinstance(source, LiveCameraSource) and opening_settings != self._v4l2_settings:
+                                source.set_v4l2_settings(self._v4l2_settings)
                             self._active_source = source
                     except Exception as exc:  # noqa: BLE001
                         log.error("Failed to open input source '%s': %s", self._source_mode, exc)

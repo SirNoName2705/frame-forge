@@ -62,7 +62,7 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
 
     controller = Mock()
     controller.is_active = False
-    controller.v4l2_controller = Mock()
+    controller.camera_control_specs = None
     controller.get_metrics.return_value = Mock(
         capture_fps=30.0,
         process_ms=1.5,
@@ -138,12 +138,11 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
             expected, v4l2=replace(expected.v4l2, saturation=96)
         ).to_dict()
 
-        # 30 FPS profile button updates only exposure fields on hardware and keeps other V4L2 fields intact
+        # 30 FPS button sends the full profile while changing only the desired exposure fields
         window._load_preset("Aperture Copy")
         controller.update_v4l2.reset_mock()
         window.profile_30fps_button.click()
-        controller.v4l2_controller.apply_30fps_profile.assert_called_once()
-        controller.update_v4l2.assert_not_called()
+        controller.update_v4l2.assert_called_once_with(window.preset.v4l2, force=True)
         assert exposure_combo.currentData() == 1
         assert window._get_v4l2_control_value("exposure_time_absolute") == 175
         assert window._get_v4l2_control_value("saturation") == 84
@@ -555,7 +554,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
 
     controller = Mock()
     controller.is_active = False
-    controller.v4l2_controller = Mock()
+    controller.camera_control_specs = None
     controller.get_metrics.return_value = Mock(
         capture_fps=30.0,
         process_ms=8.4,

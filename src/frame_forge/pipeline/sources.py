@@ -79,10 +79,13 @@ class LiveCameraSource:
         self._stream_lost = False
         self._lock = threading.Lock()
 
-    def set_v4l2_settings(self, settings: V4L2Settings) -> bool:
+    def set_v4l2_settings(self, settings: V4L2Settings, *, force: bool = False) -> bool:
         clean = settings.sanitized()
-        self._v4l2_settings = clean
-        return self.v4l2_controller.apply_settings(clean)
+        with self._lock:
+            self._v4l2_settings = clean
+            if self._cap is None:
+                return True  # Applied when this camera is opened again.
+            return self.v4l2_controller.apply_settings(clean, force=force)
 
     def open(self) -> None:
         with self._lock:
@@ -136,7 +139,7 @@ class LiveCameraSource:
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.height))
         cap.set(cv2.CAP_PROP_FPS, float(self.fps))
 
-        self.v4l2_controller.apply_settings(self._v4l2_settings)
+        self.v4l2_controller.apply_settings(self._v4l2_settings, force=True)
         self._cap = cap
         self._consecutive_failures = 0
         self._has_received_frame = False
@@ -249,6 +252,7 @@ class LiveCameraSource:
             self._close_unlocked()
 
     def _close_unlocked(self, *, quiet: bool = False) -> None:
+        self.v4l2_controller.reset()
         if self._cap is not None:
             self._cap.release()
             self._cap = None

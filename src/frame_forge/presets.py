@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -48,26 +48,18 @@ class V4L2Settings:
     backlight_compensation: int = 1
     power_line_frequency: int = 0
 
+    # Additional scalar controls are saved only after an explicit edit.
+    extra: dict[str, int] = field(default_factory=dict)
+
+    def control_values(self) -> dict[str, int]:
+        known = {item.name: getattr(self, item.name) for item in fields(self) if item.name != "extra"}
+        return {**self.extra, **known}
+
     def sanitized(self) -> V4L2Settings:
-        """Return a copy with hardware-safe bounds (focus_absolute <= 850)."""
-        return V4L2Settings(
-            auto_exposure=1 if int(self.auto_exposure) == 1 else 3,
-            exposure_time_absolute=clamp_int(self.exposure_time_absolute, 1, 5000),
-            exposure_dynamic_framerate=clamp_int(self.exposure_dynamic_framerate, 0, 1),
-            focus_automatic_continuous=clamp_int(self.focus_automatic_continuous, 0, 1),
-            focus_absolute=clamp_int(self.focus_absolute, 1, MAX_SAFE_FOCUS_ABSOLUTE),
-            white_balance_automatic=clamp_int(self.white_balance_automatic, 0, 1),
-            white_balance_temperature=clamp_int(self.white_balance_temperature, 2800, 6500),
-            brightness=clamp_int(self.brightness, -64, 64),
-            contrast=clamp_int(self.contrast, 0, 64),
-            saturation=clamp_int(self.saturation, 0, 128),
-            hue=clamp_int(self.hue, -40, 40),
-            gamma=clamp_int(self.gamma, 72, 500),
-            gain=clamp_int(self.gain, 0, 1),
-            sharpness=clamp_int(self.sharpness, 0, 6),
-            backlight_compensation=clamp_int(self.backlight_compensation, 0, 2),
-            power_line_frequency=clamp_int(self.power_line_frequency, 0, 2),
-        )
+        """Keep portable preset values until the selected camera supplies its bounds."""
+        values = {item.name: int(getattr(self, item.name)) for item in fields(self) if item.name != "extra"}
+        values["focus_absolute"] = clamp_int(values["focus_absolute"], 1, MAX_SAFE_FOCUS_ABSOLUTE)
+        return V4L2Settings(**values, extra={key: int(value) for key, value in self.extra.items()})
 
 
 @dataclass(slots=True)

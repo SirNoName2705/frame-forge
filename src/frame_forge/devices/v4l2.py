@@ -5,26 +5,24 @@ from __future__ import annotations
 import errno
 import fcntl
 import os
-import re
-import shutil
 import struct
-import subprocess
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
+from linuxpy.video.device import set_control
 
 from frame_forge.config import (
     DEFAULT_CAMERA_BY_ID,
     DEFAULT_HEIGHT,
     DEFAULT_VCAM_DEVICE,
     DEFAULT_WIDTH,
-    MAX_SAFE_FOCUS_ABSOLUTE,
 )
+from frame_forge.devices.camera_controls import CameraControl, discover_controls
 from frame_forge.logger import get_logger
-from frame_forge.presets import V4L2Settings, clamp_int
+from frame_forge.presets import V4L2Settings
 
 log = get_logger("devices.v4l2")
 
@@ -144,144 +142,113 @@ def resolve_camera_path(preferred: str = DEFAULT_CAMERA_BY_ID, exclude_devices: 
 
 
 class V4L2Controller:
-    """Reads and writes V4L2 camera controls with UVC focus overcurrent safety guards."""
+    """Apply supported scalar controls to one camera, in firmware dependency order."""
+
+    MODE_KEYS = ("auto_exposure", "focus_automatic_continuous", "white_balance_automatic")
 
     def __init__(self, device: str = DEFAULT_CAMERA_BY_ID) -> None:
         self.device = device
+        self.controls: dict[str, CameraControl] | None = None
+        self._applied: dict[str, int] = {}
+        self._requested: dict[str, int] = {}
+        self._device_identity: tuple[int, int] | None = None
+
+    def reset(self) -> None:
+        self.controls = None
+        self._applied.clear()
+        self._requested.clear()
+        self._device_identity = None
 
     def resolved_device(self) -> str | None:
         return resolve_camera_path(self.device)
 
-    def get_controls(self, names: list[str] | None = None) -> dict[str, int]:
-        """Read current integer/bool/menu control values via v4l2-ctl."""
-        v4l2_ctl = shutil.which("v4l2-ctl")
+    def _load(self, fd: int) -> None:
+        node = os.fstat(fd)
+        identity = (node.st_rdev, node.st_ino)
+        if self.controls is None or identity != self._device_identity:
+            self.reset()
+            self.controls = discover_controls(fd)
+            self._device_identity = identity
+
+    def _read_specs(self) -> dict[str, CameraControl] | None:
         dev = self.resolved_device()
-        if not dev or not v4l2_ctl or not Path(dev).exists():
-            return {}
+        if dev:
+            try:
+                with open(dev, "rb", buffering=0) as camera:
+                    return discover_controls(camera.fileno())
+            except OSError as exc:
+                log.debug("Cannot inspect controls on %s: %s", dev, exc)
+        return None
 
-        cmd = [v4l2_ctl, "-d", dev]
-        if names:
-            cmd.append(f"--get-ctrl={','.join(names)}")
-        else:
-            cmd.append("--list-ctrls")
+    def inspect(self) -> None:
+        """Refresh the camera-tab snapshot when there is no capture stream."""
+        self.reset()
+        self.controls = self._read_specs()
 
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=3.0, check=False)
-        except (OSError, subprocess.SubprocessError) as exc:
-            log.warning("v4l2-ctl read failed on %s: %s", dev, exc)
-            return {}
+    def get_controls(self, names: list[str] | None = None) -> dict[str, int]:
+        return {
+            key: spec.current
+            for key, spec in (self._read_specs() or {}).items()
+            if not names or key in names
+        }
 
-        values: dict[str, int] = {}
-        if names:
-            for line in res.stdout.splitlines():
-                if ":" in line:
-                    k, v = line.split(":", 1)
-                    try:
-                        values[k.strip()] = int(v.strip().split()[0])
-                    except ValueError:
-                        continue
-        else:
-            ctrl_re = re.compile(r"^\s*([a-z0-9_]+)\s+0x[0-9a-fA-F]+.*?\bvalue=(-?\d+)")
-            for line in res.stdout.splitlines():
-                match = ctrl_re.match(line)
-                if match:
-                    values[match.group(1)] = int(match.group(2))
-        return values
-
-    def set_controls(self, controls: dict[str, int]) -> bool:
-        """Set one or more V4L2 controls, enforcing focus_absolute <= 850 safety clamp."""
+    def set_controls(self, controls: dict[str, int], *, force: bool = False) -> bool:
         if not controls:
             return True
-        v4l2_ctl = shutil.which("v4l2-ctl")
         dev = self.resolved_device()
-        if not dev or not v4l2_ctl or not Path(dev).exists():
-            log.warning("Cannot set V4L2 controls; device %s or v4l2-ctl unavailable", dev)
+        if not dev:
+            return False
+        try:
+            with open(dev, "r+b", buffering=0) as camera:
+                fd = camera.fileno()
+                self._load(fd)
+                return self._write(fd, controls, force)
+        except OSError as exc:
+            self.reset()
+            log.warning("Cannot apply V4L2 controls on %s: %s", dev, exc)
             return False
 
-        safe_items: list[tuple[str, int]] = []
-        # Apply mode switches BEFORE dependent manual value registers!
-        priority_order = [
-            "auto_exposure",
-            "exposure_dynamic_framerate",
-            "exposure_time_absolute",
-            "focus_automatic_continuous",
-            "focus_absolute",
-            "white_balance_automatic",
-            "white_balance_temperature",
+    def _write(self, fd: int, values: dict[str, int], force: bool) -> bool:
+        specs = self.controls or {}
+        modes = [
+            key for key in values
+            if key in specs and (key in self.MODE_KEYS or specs[key].changes_layout)
         ]
-        ordered_keys = [k for k in priority_order if k in controls] + [
-            k for k in controls if k not in priority_order
-        ]
+        changed = {key for key, value in values.items() if self._requested.get(key) != value}
+        # A repeated request can retry a failure. A new slider edit touches only its delta.
+        selected = set(values) if force or not changed else changed
+        self._requested.update(values)
+        refresh = False
+        success = True
+        for group in (modes, [key for key in values if key not in modes]):
+            if refresh:
+                updated = discover_controls(fd)
+                for key, spec in updated.items():
+                    if spec.writable and (key not in specs or not specs[key].writable):
+                        selected.add(key)
+                        self._applied.pop(key, None)
+                self.controls = specs = updated
+            for key in group:
+                spec = specs.get(key)
+                if key not in selected or spec is None or not spec.writable:
+                    continue
+                value = spec.normalize(values[key])
+                if not force and self._applied.get(key) == value:
+                    continue
+                try:
+                    set_control(fd, spec.id, value)
+                except OSError as exc:
+                    self._applied.pop(key, None)
+                    log.warning("V4L2 %s=%s on %s failed: %s", key, value, self.device, exc)
+                    success = False
+                else:
+                    self._applied[key] = value
+                    if key in modes:
+                        refresh = True
+        return success
 
-        for key in ordered_keys:
-            val = int(controls[key])
-            if key == "focus_absolute":
-                val = clamp_int(val, 1, MAX_SAFE_FOCUS_ABSOLUTE)
-            safe_items.append((key, val))
-
-        # Apply mode controls first, then manual controls so UVC firmware accepts both in one call
-        mode_keys = {"auto_exposure", "focus_automatic_continuous", "white_balance_automatic"}
-        batches = [
-            [(k, v) for k, v in safe_items if k in mode_keys],
-            [(k, v) for k, v in safe_items if k not in mode_keys],
-        ]
-
-        ok = True
-        for batch in batches:
-            if not batch:
-                continue
-            spec = ",".join(f"{k}={v}" for k, v in batch)
-            try:
-                res = subprocess.run(
-                    [v4l2_ctl, "-d", dev, f"--set-ctrl={spec}"],
-                    capture_output=True,
-                    text=True,
-                    timeout=3.0,
-                    check=False,
-                )
-                if res.returncode != 0:
-                    log.warning("v4l2-ctl --set-ctrl=%s on %s returned %d: %s", spec, dev, res.returncode, res.stderr.strip())
-                    ok = False
-            except (OSError, subprocess.SubprocessError) as exc:
-                log.warning("v4l2-ctl failed on %s (%s): %s", dev, spec, exc)
-                ok = False
-        return ok
-
-    def apply_settings(self, settings: V4L2Settings) -> bool:
-        """Apply full V4L2Settings dataclass to hardware."""
-        clean = settings.sanitized()
-        payload: dict[str, int] = {
-            "auto_exposure": clean.auto_exposure,
-            "exposure_dynamic_framerate": clean.exposure_dynamic_framerate,
-            "focus_automatic_continuous": clean.focus_automatic_continuous,
-            "white_balance_automatic": clean.white_balance_automatic,
-            "brightness": clean.brightness,
-            "contrast": clean.contrast,
-            "saturation": clean.saturation,
-            "hue": clean.hue,
-            "gamma": clean.gamma,
-            "gain": clean.gain,
-            "sharpness": clean.sharpness,
-            "backlight_compensation": clean.backlight_compensation,
-            "power_line_frequency": clean.power_line_frequency,
-        }
-        if clean.auto_exposure == 1:
-            payload["exposure_time_absolute"] = clean.exposure_time_absolute
-        if clean.focus_automatic_continuous == 0:
-            payload["focus_absolute"] = clean.focus_absolute
-        if clean.white_balance_automatic == 0:
-            payload["white_balance_temperature"] = clean.white_balance_temperature
-        return self.set_controls(payload)
-
-    def apply_30fps_profile(self) -> bool:
-        """Lock Terra exposure registers so the sensor delivers true 30.0 FPS without frame drops."""
-        return self.set_controls(
-            {
-                "auto_exposure": 1,
-                "exposure_time_absolute": 175,
-                "exposure_dynamic_framerate": 0,
-            }
-        )
+    def apply_settings(self, settings: V4L2Settings, *, force: bool = False) -> bool:
+        return self.set_controls(settings.sanitized().control_values(), force=force)
 
 
 def bgr_to_yuyv422(bgr: np.ndarray, out_yuyv: np.ndarray | None = None) -> np.ndarray:

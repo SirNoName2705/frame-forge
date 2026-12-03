@@ -19,6 +19,7 @@ Frame Forge's own source code is licensed under the **GNU General Public License
 | **PySide6 / Qt for Python** (`PySide6`, `PySide6-Essentials`, `PySide6-Addons`, `shiboken6`) | [The Qt Company — Qt for Python](https://doc.qt.io/qtforpython-6/) | `LGPL-3.0-only` *(also offered upstream under `GPL-2.0-only` / `GPL-3.0-only` / commercial terms)* | Native Linux/Wayland desktop GUI, preview canvas, and asynchronous setup runner (dynamically imported unmodified from PyPI wheels). |
 | **OpenCV** (`opencv-python-headless`) | [OpenCV Team](https://opencv.org/) · [`opencv/opencv-python`](https://github.com/opencv/opencv-python) | `Apache-2.0` | Video frame decoding, color-space conversion, morphological/Feather compositing, and CPU `Image Tune` filters (`CLAHE`, color temperature LUT, unsharp mask). |
 | **NumPy** (`numpy`) | [NumPy Developers](https://numpy.org/) · [`numpy/numpy`](https://github.com/numpy/numpy) | `BSD-3-Clause` *(with permissive subcomponents under `0BSD`, `MIT`, `Zlib`, `CC0-1.0`)* | Zero-copy frame buffers, YUYV packing for `v4l2loopback`, audio RMS metering, and real-time pixel math. |
+| **linuxpy** | [linuxpy](https://github.com/tiagocoutinho/linuxpy) | `GPL-3.0-or-later` | V4L2 control discovery and individual hardware writes. |
 | **PyYAML** (`pyyaml`) | [PyYAML Contributors](https://github.com/yaml/pyyaml) | `MIT` | Reading and writing human-editable YAML presets (`local/presets/*.yaml`). |
 
 ### Qt / PySide6 LGPLv3 Notice
@@ -63,7 +64,7 @@ To use these optional features, each user authenticates directly with NVIDIA GPU
 At runtime, Frame Forge interacts with standard Linux desktop interfaces and optional command-line utilities if they are installed on the host system (none are bundled):
 
 - **`v4l2loopback`** (`GPL-2.0`, kernel module providing the virtual webcam device `/dev/video10`) — <https://github.com/v4l2loopback/v4l2loopback>
-- **`v4l-utils` (`v4l2-ctl`)** (`LGPL-2.1+` / `GPL-2.0+`, V4L2 hardware camera control inspection and updates) — <https://git.linuxtv.org/v4l-utils.git/>
+- **`v4l-utils` (`v4l2-ctl`)** (`LGPL-2.1+` / `GPL-2.0+`, V4L2 device inspection and loopback diagnostics) — <https://git.linuxtv.org/v4l-utils.git/>
 - **PipeWire & WirePlumber (`pw-cat`, `wpctl`) / PulseAudio (`parec`)** (`MIT` / `LGPL-2.1+`, optional default audio device switching and read-only microphone gate metering) — <https://pipewire.org/>
 - **EasyEffects** (`GPL-3.0+`, optional external preset switching via `easyeffects -l`) — <https://github.com/wwmm/easyeffects>
 - **FFmpeg (`ffplay`)** (`LGPL-2.1+` / `GPL-2.0+`, optional viewer in `scripts/live_test.sh`) — <https://ffmpeg.org/>

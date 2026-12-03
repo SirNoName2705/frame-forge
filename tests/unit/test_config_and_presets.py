@@ -25,7 +25,7 @@ def test_v4l2_focus_safety_clamp_prevents_usb_overcurrent() -> None:
     unsafe = V4L2Settings(focus_automatic_continuous=0, focus_absolute=1023, exposure_time_absolute=99999)
     safe = unsafe.sanitized()
     assert safe.focus_absolute == MAX_SAFE_FOCUS_ABSOLUTE == 850
-    assert safe.exposure_time_absolute == 5000
+    assert safe.exposure_time_absolute == 99999  # The device supplies its exposure range.
 
 
 def test_crop_rect_enforces_bounds_and_even_yuyv_dimensions() -> None:

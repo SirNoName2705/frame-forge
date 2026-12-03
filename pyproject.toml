@@ -7,6 +7,7 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.12"
 dependencies = [
+    "linuxpy>=0.25.0",
     "numpy>=2.5.5",
     "opencv-python-headless>=5.1.0.95",
     "pyside6>=6.8",

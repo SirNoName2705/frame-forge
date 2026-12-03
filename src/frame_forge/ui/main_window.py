@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import cv2
@@ -34,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from frame_forge.config import RuntimeConfig
+from frame_forge.config import MAX_SAFE_FOCUS_ABSOLUTE, RuntimeConfig
 from frame_forge.devices.audio_hooks import (
     apply_audio_hooks,
     clean_easyeffects_preset_name,
@@ -42,6 +43,7 @@ from frame_forge.devices.audio_hooks import (
     list_easyeffects_presets,
     list_pipewire_devices,
 )
+from frame_forge.devices.camera_controls import CameraControl
 from frame_forge.devices.v4l2 import list_capture_cameras
 from frame_forge.logger import get_logger
 from frame_forge.pipeline import PipelineController
@@ -130,6 +132,9 @@ class MainWindow(QMainWindow):
                 self.record_status.setText("Sample folder is empty. Record a sample first.")
 
         self.controller._source_mode = start_mode
+        if start_mode == "sample_loop":
+            self.controller.v4l2_controller.inspect()
+            self._refresh_camera_fields()
         self.controller.apply_preset(self.preset)
         self.controller.start_preview(
             source_mode=start_mode,
@@ -519,40 +524,52 @@ class MainWindow(QMainWindow):
         self._v4l2_timer.setSingleShot(True)
         self._v4l2_timer.timeout.connect(self._apply_v4l2)
 
-        exposure_mode = QComboBox()
-        exposure_mode.addItem("Manual (1)", 1)
-        exposure_mode.addItem("Aperture Priority (3)", 3)
-        exposure_mode.currentIndexChanged.connect(self._on_v4l2_widget_edited)
-        self.v4l2_controls["auto_exposure"] = exposure_mode
-        form.addRow("Auto exposure", exposure_mode)
-
-        specs = {
-            "exposure_time_absolute": (1, 5000, "Exposure"),
-            "exposure_dynamic_framerate": (0, 1, "Dynamic framerate"),
-            "focus_automatic_continuous": (0, 1, "Continuous autofocus"),
-            "focus_absolute": (1, 850, "Focus"),
-            "white_balance_automatic": (0, 1, "Auto white balance"),
-            "white_balance_temperature": (2800, 6500, "White balance temperature"),
-            "brightness": (-64, 64, "Brightness"),
-            "contrast": (0, 64, "Contrast"),
-            "saturation": (0, 128, "Saturation"),
-            "gain": (0, 1, "Gain"),
-            "sharpness": (0, 6, "Sharpness"),
-            "hue": (-40, 40, "Hue"),
-            "gamma": (72, 500, "Gamma"),
-            "backlight_compensation": (0, 2, "Backlight compensation"),
-            "power_line_frequency": (0, 2, "Power line frequency"),
-        }
-        for key, (low, high, label) in specs.items():
-            spin = QSpinBox()
-            spin.setRange(low, high)
-            spin.valueChanged.connect(self._on_v4l2_widget_edited)
-            self.v4l2_controls[key] = spin
-            form.addRow(label, spin)
+        self._control_specs: dict[str, CameraControl] | None = None
+        self._camera_fields = QFormLayout()
+        form.addRow(self._camera_fields)
+        self._build_camera_fields(None)
         self.profile_30fps_button = QPushButton("Apply 30 FPS Profile")
         self.profile_30fps_button.clicked.connect(self._apply_30fps_profile)
         form.addRow(self.profile_30fps_button)
         self.tabs.addTab(self._wrap_scroll(tab), "Camera (V4L2)")
+
+    def _build_camera_fields(self, specs: dict[str, CameraControl] | None) -> None:
+        while self._camera_fields.rowCount():
+            self._camera_fields.removeRow(0)
+        self.v4l2_controls.clear()
+        # With no camera attached, existing portable presets can still be edited.
+        keys = V4L2Settings().control_values() if specs is None else specs
+        for key in keys:
+            spec = specs[key] if specs is not None else None
+            label = spec.label if spec else key.replace("_", " ").capitalize()
+            choices = spec.choices if spec else ()
+            if spec is None and key == "auto_exposure":
+                choices = ((1, "Manual (1)"), (3, "Aperture Priority (3)"))
+            if choices:
+                widget = QComboBox()
+                for index, name in choices:
+                    widget.addItem(name, index)
+                widget.currentIndexChanged.connect(partial(self._on_v4l2_widget_edited, key))
+            else:
+                widget = QSpinBox()
+                if spec:
+                    widget.setRange(spec.minimum, spec.maximum)
+                    widget.setSingleStep(spec.step)
+                elif key == "focus_absolute":
+                    widget.setRange(1, MAX_SAFE_FOCUS_ABSOLUTE)
+                else:
+                    widget.setRange(-2147483648, 2147483647)
+                widget.valueChanged.connect(partial(self._on_v4l2_widget_edited, key))
+            widget.setEnabled(spec is None or spec.writable)
+            self.v4l2_controls[key] = widget
+            self._camera_fields.addRow(label, widget)
+
+    def _refresh_camera_fields(self) -> None:
+        specs = self.controller.camera_control_specs
+        if specs is not self._control_specs:
+            self._control_specs = specs
+            self._build_camera_fields(specs)
+            self._show_v4l2_values()
 
     def _build_audio_tab(self) -> None:
         tab = QWidget()
@@ -677,20 +694,26 @@ class MainWindow(QMainWindow):
         widget = self.v4l2_controls[key]
         blocker = QSignalBlocker(widget)
         if isinstance(widget, QComboBox):
-            target = 1 if int(value) == 1 else 3
-            idx = widget.findData(target)
+            idx = widget.findData(value)
             widget.setCurrentIndex(max(idx, 0))
         else:
             widget.setValue(int(value))
         del blocker
 
-    def _collect_v4l2_settings(self) -> V4L2Settings:
-        return V4L2Settings(**{key: self._get_v4l2_control_value(key) for key in self.v4l2_controls}).sanitized()
+    def _show_v4l2_values(self) -> None:
+        values = self.preset.v4l2.control_values()
+        for key in self.v4l2_controls:
+            spec = (self._control_specs or {}).get(key)
+            if spec:
+                value = spec.normalize(values.get(key, spec.current)) if spec.writable else spec.current
+            else:
+                value = values[key]
+            self._set_v4l2_control_value(key, value)
 
     def _sync_v4l2_ui(self) -> None:
         self._v4l2_timer.stop()
-        for key in self.v4l2_controls:
-            self._set_v4l2_control_value(key, getattr(self.preset.v4l2, key))
+        self._refresh_camera_fields()
+        self._show_v4l2_values()
 
     def _sync_crop_ui(self) -> None:
         crop = self.preset.crop
@@ -778,11 +801,11 @@ class MainWindow(QMainWindow):
         del blocker
         self._sync_crop_ui()
         if refresh_audio:
-            self._refresh_camera_choices()
+            self._refresh_camera_choices(inspect=False)
         self._sync_audio_ui(refresh_choices=refresh_audio)
         self._sync_v4l2_ui()
 
-    def _refresh_camera_choices(self) -> None:
+    def _refresh_camera_choices(self, *, inspect: bool = True) -> None:
         blocker = QSignalBlocker(self.camera_device_combo)
         self.camera_device_combo.clear()
         self.camera_device_combo.addItem("Auto-detect USB webcam", "auto")
@@ -797,14 +820,23 @@ class MainWindow(QMainWindow):
             self.camera_device_combo.addItem(current, current)
             matched_idx = self.camera_device_combo.count() - 1
         self.camera_device_combo.setCurrentIndex(matched_idx)
+        if inspect:
+            self.controller.v4l2_controller.inspect()
+            self._refresh_camera_fields()
         del blocker
 
     def _on_camera_device_changed(self, _index: int = 0) -> None:
         chosen = str(self.camera_device_combo.currentData() or "auto")
         if chosen == self.config.camera_device:
             return
+        if self._v4l2_timer.isActive():
+            self._v4l2_timer.stop()
+            self._apply_v4l2()
         self.config = replace(self.config, camera_device=chosen)
         self.controller.set_camera_device(chosen)
+        if self.source_combo.currentData() == "sample_loop":
+            self.controller.v4l2_controller.inspect()
+        self._sync_v4l2_ui()
 
     def _load_preset(self, name: str) -> None:
         if not name:
@@ -905,13 +937,19 @@ class MainWindow(QMainWindow):
         self._sync_crop_ui()
         self._consume_latest_frame()
 
-    def _on_v4l2_widget_edited(self, *_args: object) -> None:
-        self.preset.v4l2 = self._collect_v4l2_settings()
+    def _on_v4l2_widget_edited(self, key: str, *_args: object) -> None:
+        value = self._get_v4l2_control_value(key)
+        settings = self.preset.v4l2
+        if key in V4L2Settings.__dataclass_fields__ and key != "extra":
+            self.preset.v4l2 = replace(settings, **{key: value})
+        else:
+            self.preset.v4l2 = replace(settings, extra={**settings.extra, key: value})
         self._v4l2_timer.start(80)
 
     def _apply_v4l2(self) -> None:
-        self.preset.v4l2 = self._collect_v4l2_settings()
         self.controller.update_v4l2(self.preset.v4l2)
+        self._refresh_camera_fields()
+        self._show_v4l2_values()
 
     def _apply_30fps_profile(self) -> None:
         self._v4l2_timer.stop()
@@ -921,8 +959,7 @@ class MainWindow(QMainWindow):
             exposure_time_absolute=175,
             exposure_dynamic_framerate=0,
         ).sanitized()
-        self.controller._v4l2_settings = self.preset.v4l2
-        self.controller.v4l2_controller.apply_30fps_profile()
+        self.controller.update_v4l2(self.preset.v4l2, force=True)
         self._sync_v4l2_ui()
 
     def _on_audio_hooks_edited(self, *_args: object) -> None:
@@ -1005,6 +1042,8 @@ class MainWindow(QMainWindow):
             legacy = self.config.paths.samples_dir / "sample.mp4"
             self._sample_paths = selected or (legacy if legacy in available else available[0],)
             self.controller.set_source(mode, self._sample_paths)
+            self.controller.v4l2_controller.inspect()
+            self._refresh_camera_fields()
         else:
             self.controller.set_source(mode)
 
@@ -1073,7 +1112,6 @@ class MainWindow(QMainWindow):
             self._apply_v4l2()
         self.preset.audio_hooks = self._collect_audio_hooks()
         self.preset.usb_auto_reconnect = self.watchdog.isChecked()
-        self.preset.v4l2 = self._collect_v4l2_settings()
         self.preset = self.preset.sanitized()
         saved = self.store.save(self.preset)
         self._reload_presets(self.preset.name)
@@ -1127,6 +1165,7 @@ class MainWindow(QMainWindow):
             group.setToolTip("" if enabled else reason)
 
     def _refresh_status(self) -> None:
+        self._refresh_camera_fields()
         self._update_capabilities()
         metrics = self.controller.get_metrics()
         caps = self.controller.capabilities
