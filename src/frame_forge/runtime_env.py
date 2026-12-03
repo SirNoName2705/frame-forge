@@ -2,16 +2,113 @@
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import os
+import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 from frame_forge.config import AppPaths, resolve_paths
 from frame_forge.logger import SESSION_LOG_ENV, configure_logging, get_logger
 
 _BOOTSTRAP_GUARD_ENV = "_FRAME_FORGE_ENV_BOOTSTRAPPED"
+_LIBSTDCXX_SONAME = "libstdc++.so.6"
+_PINNED_LIBSTDCXX: ctypes.CDLL | None = None
+
+
+def _preload_entries(raw: str | None) -> list[str]:
+    """Split LD_PRELOAD (glibc accepts ':' and whitespace as separators)."""
+    return [p for p in re.split(r"[:\s]+", raw or "") if p]
+
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.realpath(a) == os.path.realpath(b)
+    except OSError:
+        return a == b
+
+
+def _ldconfig_lookup(soname: str) -> list[str]:
+    """Return absolute library paths for a soname from the dynamic linker cache (`ldconfig -p`)."""
+    ldconfig = shutil.which("ldconfig") or next(
+        (p for p in ("/sbin/ldconfig", "/usr/sbin/ldconfig") if Path(p).is_file()), None
+    )
+    if ldconfig is None:
+        return []
+    try:
+        res = subprocess.run([ldconfig, "-p"], capture_output=True, text=True, timeout=5.0, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found: list[str] = []
+    want_64bit = sys.maxsize > 2**32
+    for line in res.stdout.splitlines():
+        name, sep, target = line.strip().partition(" => ")
+        if not sep or name.split(" ", 1)[0] != soname:
+            continue
+        is_64bit = "64" in name.partition("(")[2]
+        if is_64bit == want_64bit:
+            found.append(target.strip())
+    return found
+
+
+def resolve_system_libstdcxx(paths: AppPaths | None = None) -> Path | None:
+    """Resolve the host/container system `libstdc++.so.6` (never a copy bundled inside NVIDIA SDK dirs)."""
+    excluded: list[Path] = []
+    if paths is not None:
+        excluded = [paths.arsdk_dir.resolve(), paths.vfxsdk_dir.resolve()]
+
+    def _acceptable(candidate: Path) -> bool:
+        if not candidate.is_file():
+            return False
+        real = candidate.resolve()
+        return not any(real.is_relative_to(ex) for ex in excluded)
+
+    multiarch = sysconfig.get_config_var("MULTIARCH") or "x86_64-linux-gnu"
+    search_dirs = (
+        f"/usr/lib/{multiarch}",
+        f"/lib/{multiarch}",
+        "/usr/lib64",
+        "/lib64",
+        "/usr/lib",
+        "/lib",
+    )
+    soname = _LIBSTDCXX_SONAME
+    for directory in search_dirs:
+        candidate = Path(directory) / soname
+        if _acceptable(candidate):
+            return candidate
+
+    # Fallback for non-standard layouts: ctypes.util / ldconfig cache lookup.
+    if ctypes.util.find_library("stdc++") is not None:
+        for target in _ldconfig_lookup(soname):
+            candidate = Path(target)
+            if candidate.is_absolute() and _acceptable(candidate):
+                return candidate
+    return None
+
+
+def pin_system_libstdcxx(paths: AppPaths | None = None) -> Path | None:
+    """Load system libstdc++ with RTLD_GLOBAL so later RTLD_GLOBAL SDK libs cannot hijack std::ostream symbols.
+
+    Complements LD_PRELOAD for in-process runs without re-exec (e.g. containers that already
+    carry the bootstrap guard): global-scope lookups are resolved in load order, so system
+    libstdc++ must enter the global scope before libnvARFaceBoxDetection.so (BL-0008).
+    """
+    global _PINNED_LIBSTDCXX
+    lib = resolve_system_libstdcxx(paths)
+    if lib is None:
+        return None
+    if _PINNED_LIBSTDCXX is None:
+        try:
+            _PINNED_LIBSTDCXX = ctypes.CDLL(str(lib), mode=os.RTLD_GLOBAL | os.RTLD_NOW)
+        except OSError as exc:
+            get_logger("runtime_env").warning("Could not pin system %s globally: %s", lib, exc)
+            return None
+    return lib
 
 
 def ensure_osrelease_shim(paths: AppPaths) -> Path | None:
@@ -71,11 +168,22 @@ def compute_required_env_updates(paths: AppPaths) -> dict[str, str]:
         deduped_existing = [p for p in current_ld if p not in required_lib_dirs]
         updates["LD_LIBRARY_PATH"] = ":".join([*required_lib_dirs, *deduped_existing])
 
+    current_preload = _preload_entries(os.environ.get("LD_PRELOAD"))
+    required_preload: list[str] = []
     shim_so = ensure_osrelease_shim(paths)
     if shim_so is not None:
-        current_preload = [p for p in os.environ.get("LD_PRELOAD", "").split(":") if p]
-        if str(shim_so) not in current_preload:
-            updates["LD_PRELOAD"] = ":".join([str(shim_so), *current_preload])
+        required_preload.append(str(shim_so))
+    # BL-0008: bind std::ostream symbols to the system libstdc++ before any RTLD_GLOBAL NVIDIA SDK
+    # library (libnvARFaceBoxDetection.so leaks a broken weak _ZNSo6sentryC1ERSo).
+    libstdcxx = resolve_system_libstdcxx(paths)
+    if libstdcxx is not None:
+        required_preload.append(str(libstdcxx))
+    missing_preload = [
+        req for req in required_preload if not any(_same_file(req, cur) for cur in current_preload)
+    ]
+    if missing_preload:
+        kept = [cur for cur in current_preload if not any(_same_file(cur, req) for req in required_preload)]
+        updates["LD_PRELOAD"] = ":".join([*required_preload, *kept])
 
     return updates
 
@@ -89,12 +197,14 @@ def ensure_nvidia_runtime_env(allow_reexec: bool = True) -> AppPaths:
 
     updates = compute_required_env_updates(paths)
     if not updates:
+        _pin_libstdcxx_if_sdk(paths)
         return paths
 
     if not allow_reexec or os.environ.get(_BOOTSTRAP_GUARD_ENV) == "1":
         for key, val in updates.items():
             os.environ[key] = val
         log.debug("Applied in-process env updates (no re-exec): %s", list(updates.keys()))
+        _pin_libstdcxx_if_sdk(paths)
         return paths
 
     new_env = os.environ.copy()
@@ -104,3 +214,13 @@ def ensure_nvidia_runtime_env(allow_reexec: bool = True) -> AppPaths:
     log.info("Re-execing process once to activate local NVIDIA runtime linker paths (session_log=%s)", session_log)
     os.execve(sys.executable, [sys.executable, *sys.argv], new_env)
     return paths
+
+
+def _pin_libstdcxx_if_sdk(paths: AppPaths) -> None:
+    if not (paths.arsdk_dir.is_dir() or paths.vfxsdk_dir.is_dir()):
+        return
+    pinned = pin_system_libstdcxx(paths)
+    if pinned is None:
+        get_logger("runtime_env").warning(
+            "System %s not found; NVIDIA AR SDK may hijack std::ostream symbols (BL-0008)", _LIBSTDCXX_SONAME
+        )

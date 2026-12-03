@@ -27,9 +27,14 @@ from frame_forge.devices.v4l2 import (
     resolve_camera_path,
 )
 from frame_forge.logger import get_logger
+from frame_forge.opencv_logging import silence_opencv_native_logging
 from frame_forge.presets import V4L2Settings
 
 log = get_logger("pipeline.sources")
+silence_opencv_native_logging(cv2)
+
+# Failed reads after which a previously live stream counts as lost (watchdog off: release FD, no reopen).
+STREAM_LOST_FAILED_READS = 30
 
 
 class FrameSource(Protocol):
@@ -69,6 +74,9 @@ class LiveCameraSource:
         self.camera_missing = False
         self._busy_warned = False
         self._last_reconnect_attempt = 0.0
+        # USB identity of the camera opened last; lets the watchdog re-find the same device after re-plug.
+        self._session_usb_identity: str | None = None
+        self._stream_lost = False
         self._lock = threading.Lock()
 
     def set_v4l2_settings(self, settings: V4L2Settings) -> bool:
@@ -83,7 +91,9 @@ class LiveCameraSource:
 
     def _open_unlocked(self, *, quiet: bool = False) -> None:
         self._close_unlocked(quiet=quiet)
-        if self.usb_watchdog_enabled and self._preferred_was_numbered:
+        if self.usb_watchdog_enabled and self._stream_lost and self._session_usb_identity is not None:
+            resolved = self._find_camera_by_identity(self._session_usb_identity)
+        elif self.usb_watchdog_enabled and self._preferred_was_numbered:
             resolved = self._resolve_same_usb_camera()
         else:
             resolved = resolve_camera_path(self.preferred_device)
@@ -130,6 +140,8 @@ class LiveCameraSource:
         self._cap = cap
         self._consecutive_failures = 0
         self._has_received_frame = False
+        self._stream_lost = False
+        self._session_usb_identity = self._usb_identity(detail) or self._session_usb_identity
         log.info(
             "Opened live V4L2 camera %s -> %s (%dx%d@%d MJPG)",
             resolved,
@@ -169,16 +181,29 @@ class LiveCameraSource:
             else:
                 self._consecutive_failures += 1
 
-            # Once a previously live stream fails, release the stale descriptor immediately.
-            # The virtual camera continues emitting LastGoodFrameBuffer independently.
-            if self.usb_watchdog_enabled and self._has_received_frame and self._cap is not None:
-                log.warning(
-                    "USB watchdog: live camera read failed on %s; releasing capture handle immediately while VCam holds last good frame",
-                    self._resolved_device,
-                )
-                self._close_unlocked(quiet=True)
-                self._has_received_frame = False
+            # Once a previously live stream fails, release the stale descriptor. With the watchdog this
+            # happens immediately; without it after STREAM_LOST_FAILED_READS (BL-0008: never keep a dead
+            # V4L2 handle open until the next source switch). VCam keeps emitting LastGoodFrameBuffer.
+            if self._has_received_frame and self._cap is not None:
+                if self.usb_watchdog_enabled:
+                    log.warning(
+                        "USB watchdog: live camera read failed on %s; releasing capture handle immediately while VCam holds last good frame",
+                        self._resolved_device,
+                    )
+                    self._mark_stream_lost_unlocked()
+                elif self._consecutive_failures >= STREAM_LOST_FAILED_READS:
+                    log.warning(
+                        "Camera %s stopped delivering frames (%d failed reads); released dead capture handle. "
+                        "Select Sample Loop or enable the USB watchdog (--usb-watchdog) to reconnect automatically.",
+                        self._resolved_device,
+                        self._consecutive_failures,
+                    )
+                    self._mark_stream_lost_unlocked()
             now = time.monotonic()
+
+            # Lost stream without watchdog: stay closed, no automatic reopen.
+            if self._stream_lost and not self.usb_watchdog_enabled:
+                return None
 
             # Initial EBUSY recovery: V4L2 open(O_RDWR) succeeds even when a browser/app holds
             # VIDIOC_STREAMON. Retry reopening the selected camera once per second until free.
@@ -198,25 +223,26 @@ class LiveCameraSource:
                         log.debug("Camera reopen retry pending: %s", exc)
                 return None
 
-            if self.usb_watchdog_enabled and self._consecutive_failures >= 3:
-                if (now - self._last_reconnect_attempt) >= 0.5:
-                    self._last_reconnect_attempt = now
-                    log.warning(
-                        "USB camera read failed %d times; attempting hot-reconnect via /dev/v4l/by-id...",
-                        self._consecutive_failures,
-                    )
-                    try:
-                        self._open_unlocked(quiet=True)
-                    except (OSError, RuntimeError, cv2.error) as exc:
-                        log.debug("Hot-reconnect attempt pending device recovery: %s", exc)
-            elif self._has_received_frame and self._consecutive_failures == 30:
+            if (
+                self.usb_watchdog_enabled
+                and self._consecutive_failures >= 3
+                and (now - self._last_reconnect_attempt) >= 0.5
+            ):
+                self._last_reconnect_attempt = now
                 log.warning(
-                    "Camera %s stopped delivering frames (%d failed reads). "
-                    "Pass --usb-watchdog if USB cable resets occur.",
-                    self._resolved_device,
+                    "USB camera read failed %d times; attempting hot-reconnect via /dev/v4l/by-id...",
                     self._consecutive_failures,
                 )
+                try:
+                    self._open_unlocked(quiet=True)
+                except (OSError, RuntimeError, cv2.error) as exc:
+                    log.debug("Hot-reconnect attempt pending device recovery: %s", exc)
             return None
+
+    def _mark_stream_lost_unlocked(self) -> None:
+        self._close_unlocked(quiet=True)
+        self._has_received_frame = False
+        self._stream_lost = True
 
     def close(self) -> None:
         with self._lock:
@@ -232,7 +258,10 @@ class LiveCameraSource:
     @staticmethod
     def _usb_identity(device: str) -> str | None:
         """Return the stable USB sysfs path for a video node, if it is USB-backed."""
-        node = Path(device).name
+        try:
+            node = Path(os.path.realpath(device)).name
+        except OSError:
+            node = Path(device).name
         sys_device = Path("/sys/class/video4linux") / node / "device"
         try:
             resolved = sys_device.resolve(strict=True)
@@ -247,16 +276,19 @@ class LiveCameraSource:
                 return f"{vendor}:{product}:{serial}" if serial else f"{vendor}:{product}:{parent}"
         return None
 
+    def _find_camera_by_identity(self, identity: str) -> str | None:
+        for camera in list_capture_cameras():
+            if self._usb_identity(camera.path) == identity:
+                return camera.path
+        return None
+
     def _resolve_same_usb_camera(self) -> str | None:
         if self._preferred_usb_identity is None:
             self._preferred_usb_identity = self._usb_identity(self.preferred_device)
         identity = self._preferred_usb_identity
         if identity is None:
             return None
-        for camera in list_capture_cameras():
-            if self._usb_identity(camera.path) == identity:
-                return camera.path
-        return None
+        return self._find_camera_by_identity(identity)
 
 
 class SampleLoopSource:
