@@ -692,6 +692,7 @@ def test_split_before_after_drag_and_hold_before_comparison(
         def __init__(self, **_kwargs: object) -> None:
             self._frame = np.full((180, 320, 3), 128, dtype=np.uint8)
             self._frame[:20, :] = (0, 0, 240)  # outer border cropped away by pre-crop
+            self._frame[60:70, 90:100] = 0  # asymmetric marker inside the crop
 
         def open(self) -> None:
             pass
@@ -742,6 +743,12 @@ def test_split_before_after_drag_and_hold_before_comparison(
 
         # 1. Processed mode: entire 200x120 pre-cropped frame has warm shift (R > 140, B < 115)
         wait_preview(lambda f: f.shape == (120, 200, 3) and int(f[60, 20, 2]) > 140 and int(f[60, 20, 0]) < 115)
+
+        original = preview.current_frame.copy()
+        window.mirror_preview.click()
+        np.testing.assert_array_equal(preview.current_frame, original[:, ::-1])
+        np.testing.assert_array_equal(controller.frame_buffer.latest()[0], original)
+        window.mirror_preview.click()
 
         # 2. Split Before / After: left side is neutral gray (128,128,128), right side is warm processed!
         window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("split"))

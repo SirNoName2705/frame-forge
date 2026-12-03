@@ -200,18 +200,23 @@ class MainWindow(QMainWindow):
             raw = self._latest_raw_frame
             proc = self._latest_processed_frame
 
+        def display(frame: np.ndarray) -> np.ndarray:
+            if self.mirror_preview.isChecked() and not self._editing_crop:
+                return np.ascontiguousarray(frame[:, ::-1])
+            return frame
+
         mode = self.effective_preview_mode
         if mode == "raw":
             self._preview.set_split_mode(False)
             if raw is not None:
-                self._preview.set_frame(raw)
+                self._preview.set_frame(display(raw))
             return
 
         if mode == "before_hold":
             self._preview.set_split_mode(False, badge_text="BEFORE (RAW)")
             if raw is not None:
                 target_hw = proc.shape[:2] if proc is not None else None
-                self._preview.set_frame(self._compose_before_frame(raw, target_hw))
+                self._preview.set_frame(display(self._compose_before_frame(raw, target_hw)))
             return
 
         if mode == "split":
@@ -220,16 +225,16 @@ class MainWindow(QMainWindow):
                 h, w = proc.shape[:2]
                 before = self._compose_before_frame(raw, (h, w))
                 split_x = max(1, min(w - 1, round(w * self._preview.split_ratio)))
-                combined = proc.copy()
-                combined[:, :split_x] = before[:, :split_x]
+                combined = display(proc).copy()
+                combined[:, :split_x] = display(before)[:, :split_x]
                 self._preview.set_frame(combined)
             elif proc is not None:
-                self._preview.set_frame(proc)
+                self._preview.set_frame(display(proc))
             return
 
         self._preview.set_split_mode(False)
         if proc is not None:
-            self._preview.set_frame(proc)
+            self._preview.set_frame(display(proc))
 
     @staticmethod
     def _wrap_scroll(content: QWidget) -> QScrollArea:
@@ -300,6 +305,10 @@ class MainWindow(QMainWindow):
         self.preview_mode_combo.addItem("Raw Source", "raw")
         self.preview_mode_combo.currentIndexChanged.connect(self._on_preview_mode_changed)
         source_row.addWidget(self.preview_mode_combo)
+        self.mirror_preview = QCheckBox("Mirror local preview")
+        self.mirror_preview.setToolTip("Mirror the preview only. Crop editing uses source coordinates.")
+        self.mirror_preview.toggled.connect(self._consume_latest_frame)
+        source_row.addWidget(self.mirror_preview)
         self.before_hold_button = QPushButton("Hold: Before")
         self.before_hold_button.setToolTip("Press and hold to compare raw (Before) vs processed (After)")
         self.before_hold_button.pressed.connect(lambda: self._set_before_hold(True))
@@ -944,6 +953,7 @@ class MainWindow(QMainWindow):
         shown_mode = "raw" if enabled else self._preview_mode
         self.preview_mode_combo.setCurrentIndex(max(self.preview_mode_combo.findData(shown_mode), 0))
         del blocker
+        self.mirror_preview.setEnabled(not enabled)
         self.preview_mode_combo.setEnabled(not enabled)
         self.before_hold_button.setEnabled(not enabled)
         self._preview.set_crop(self.preset.crop, enabled)
