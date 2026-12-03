@@ -174,4 +174,4 @@ The test suite runs headless: it covers scenario tests for the pipeline, the GUI
 
 This repository contains only original application code, preset templates, and documentation. **No proprietary NVIDIA files** (SDK libraries, TensorRT engines, models, archives, or HDRIs) are included or redistributed — optional GPU runtimes and models are fetched locally into git-ignored `./local/nvidia/` by the user and remain subject to their respective upstream terms. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full credits and third-party license notices (PySide6/Qt6, OpenCV, NumPy, PyYAML, MODNet, and optional BYOK NVIDIA Maxine/VideoFX runtimes).
 
-Copyright © 2026 Tobias Dudziak. **All rights reserved**; see [`LICENSE`](LICENSE).
+Copyright © 2026 Tobias Dudziak. Licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** with an additional Section 7 runtime plugin permission for optional user-provisioned hardware SDKs; see [`LICENSE`](LICENSE).

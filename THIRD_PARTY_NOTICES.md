@@ -1,6 +1,6 @@
 # Third-Party Notices & Credits
 
-Frame Forge is licensed separately under [`LICENSE`](LICENSE).
+Frame Forge's own source code is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** with a Section 7 runtime plugin exception; see [`LICENSE`](LICENSE).
 
 > **No Third-Party Binaries or Model Weights in This Repository**
 >
