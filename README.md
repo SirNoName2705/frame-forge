@@ -185,3 +185,7 @@ The test suite runs headless: it covers scenario tests for the pipeline, the GUI
 This repository contains only original application code, preset templates, and documentation. **No proprietary NVIDIA files** (SDK libraries, TensorRT engines, models, archives, or HDRIs) are included or redistributed — optional GPU runtimes and models are fetched locally into git-ignored `./local/nvidia/` by the user and remain subject to their respective upstream terms. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full credits and third-party license notices (PySide6/Qt6, OpenCV, NumPy, PyYAML, MODNet, and optional BYOK NVIDIA Maxine/VideoFX runtimes).
 
 Copyright © 2026 Tobias Dudziak. Licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** with an additional Section 7 runtime plugin permission for optional user-provisioned hardware SDKs; see [`LICENSE`](LICENSE).
+
+### Local laptop packages
+
+Run `scripts/build_laptop_release.sh` after committing your changes and completing NVIDIA setup on the build host. It writes the source ZIP and two Docker bundles under `dist/laptop-<commit>/`. The ZIP follows the native setup instructions above. Copy either Docker directory intact and run `./start.sh` on a Linux host with Docker and access to your display and devices. Both bundles start offline. The private RTX bundle includes your local SDKs, bindings and GPU-specific models and needs a compatible NVIDIA GPU, driver and Docker GPU runtime. Keep it private. The base bundle starts without RTX.

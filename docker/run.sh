@@ -74,6 +74,13 @@ fi
 kde=${FRAME_FORGE_KDEGLOBALS:-${XDG_CONFIG_HOME:-$HOME/.config}/kdeglobals}
 [[ ! -f "$kde" ]] || args+=(-v "$kde:/state/config/kdeglobals:ro")
 
+case ${FRAME_FORGE_LAPTOP_VARIANT:-} in
+    base) exec docker run "${args[@]}" "$image" "$@" ;;
+    rtx)
+        exec docker run "${args[@]}" --gpus all -e "FRAME_FORGE_GPU_ID=${FRAME_FORGE_GPU_ID:-0}" \
+            -e PYTHONPATH=/state/nvidia/python312 -v /state/nvidia "$image" "$@" ;;
+esac
+
 # Read only the key field as data. The application container never receives it.
 key=${NGC_API_KEY:-}
 if [[ ! -v NGC_API_KEY && -r .env ]]; then
