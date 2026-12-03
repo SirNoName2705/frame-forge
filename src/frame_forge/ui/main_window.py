@@ -1105,7 +1105,7 @@ class MainWindow(QMainWindow):
         self.models_setup.set_capabilities(caps)
         for group, available, title, requirement in (
             (self.eye_group, caps.eye_contact_available, "Eye Contact", "NVIDIA AR SDK"),
-            (self.blur_group, caps.blur_available, "Background", "VideoFX or TensorRT MODNet"),
+            (self.blur_group, caps.blur_available, "Background", "VideoFX, TensorRT MODNet or laptop background model"),
             (self.relight_group, caps.relighting_available, "NVIDIA AI Video Relighting", "VideoFX relighting"),
         ):
             enabled = available is True

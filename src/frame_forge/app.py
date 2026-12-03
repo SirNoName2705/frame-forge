@@ -89,7 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--eye-contact", action="store_true", help="Enable Eye Contact override")
     parser.add_argument("--eye-alpha", type=float, default=None, help="Eye Contact blend alpha (0.0..1.0)")
-    parser.add_argument("--blur", action="store_true", help="Enable GPU Background Blur override")
+    parser.add_argument("--blur", action="store_true", help="Enable Background Blur override")
     parser.add_argument("--blur-strength", type=float, default=None, help="Blur strength (0.0..1.0)")
     parser.add_argument("--studio-dim", action="store_true", help="Enable Studio Dim background mode override")
     parser.add_argument("--relight", action="store_true", help="Enable AI Video Relighting override")
@@ -254,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
 
         metrics = controller.get_metrics()
         log.info(
-            "Headless run finished: captured=%d written=%d fps=%.1f proc=%.2fms (eye_sdk=%s blur_gpu=%s relight_gpu=%s)",
+            "Headless run finished: captured=%d written=%d fps=%.1f proc=%.2fms (eye_sdk=%s blur_available=%s relight_gpu=%s)",
             metrics.frames_captured,
             metrics.frames_written,
             metrics.capture_fps,

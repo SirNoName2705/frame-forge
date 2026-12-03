@@ -95,6 +95,8 @@ Built for (and tested on) one specific setup. This is a personal tool, not a mul
 | Stage-1 pre-crop, V4L2 camera controls & sample loop / clip recorder | **GPU Background Blur & Studio Dim** (`libnvVFX` AIGS `Mode 2`) |
 | CPU **Image Tune**, **Fault simulation ("Kaputt")**, YAML presets & audio hooks | **AI Video Relighting** (5 HDRIs) + optional **MODNet TensorRT** (`--extra rtx`) |
 
+On a Linux laptop, install the optional CPU model from **Models & Setup → Download / Verify Laptop Background Model**, then restart the app. Both background modes use it when the NVIDIA providers are unavailable. See the [720p laptop trial](docs/laptop-blur.md).
+
 ## Setup
 
 For a one-command Debian/Ubuntu setup with the virtual-camera module and desktop launcher, run `./scripts/quickstart.sh` from a checkout. It installs the base app without requiring an NVIDIA GPU or key and offers RTX setup as an optional final step. For a containerized desktop run, see [`docs/docker-gui.md`](docs/docker-gui.md).

@@ -10,6 +10,7 @@ from typing import Protocol
 import numpy as np
 
 from frame_forge.effects.blur import BackgroundBlurEffect
+from frame_forge.effects.portable import PortableBackground
 
 
 class Provider(StrEnum):
@@ -33,7 +34,7 @@ class BackgroundProvider(Protocol):
 # Standalone providers are initialized lazily only when that stage is unavailable.
 BACKGROUND_FALLBACKS: dict[Provider, Callable[[Path, int], BackgroundProvider] | None] = {
     Provider.TENSORRT_MODNET: BackgroundBlurEffect,
-    Provider.PORTABLE_CPU_ONNX: None,
+    Provider.PORTABLE_CPU_ONNX: PortableBackground,
 }
 
 

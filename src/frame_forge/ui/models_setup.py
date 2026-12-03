@@ -6,6 +6,7 @@ import ctypes
 import os
 import re
 import signal
+import sys
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
 from frame_forge.config import RuntimeConfig
 from frame_forge.effects.base import EffectCapabilities
 from frame_forge.effects.providers import Provider
+from frame_forge.portable_model import model_path
 
 # Compute capabilities in the two default NIM images' default/model_manifest.yaml.
 _STUDIO_PROFILES = {(7, 5), (8, 6), (8, 9), (12, 0)}
@@ -81,6 +83,7 @@ class ModelsSetup(QWidget):
         self._saved_key = ""
         self._cancel_requested = False
         self._verified = False
+        self._portable_setup = False
         self._caps = None
         self.process = QProcess(self)
         self.process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
@@ -109,6 +112,9 @@ class ModelsSetup(QWidget):
         self.start.setEnabled(bool(self.gpu and self.script.is_file() and self._supports("MAXINE_NIM_IMAGE")))
         self.key.setEnabled(self.start.isEnabled())
         layout.addWidget(self.start)
+        self.portable = QPushButton("Download / Verify Laptop Background Model")
+        self.portable.clicked.connect(self._start_portable)
+        layout.addWidget(self.portable)
         self.cancel = QPushButton("Cancel setup")
         self.cancel.clicked.connect(self.cancel_setup)
         self.cancel.setVisible(False)
@@ -147,16 +153,30 @@ class ModelsSetup(QWidget):
             modnet = "Not loaded · VideoFX selected"
         elif self.gpu and not (find_spec("tensorrt_bindings") or find_spec("tensorrt")):
             modnet = "Install with uv sync --extra rtx and verify models"
+        portable = "Optional download · no key required"
+        if caps.background_provider == Provider.PORTABLE_CPU_ONNX:
+            portable = "Ready on CPU"
+        elif model_path(self.config.paths.local_dir).is_file():
+            portable = ("Installed · GPU preferred" if vfx or caps.background_provider == Provider.TENSORRT_MODNET
+                        else "Installed · restart to load or verify model")
         for title, status in (
             ("Eye Contact", ready if caps.eye_contact_available is True else ar_status),
             ("VideoFX background", ready if vfx else vfx_status),
             ("VideoFX relighting", ready if caps.relighting_available is True else vfx_status),
             ("TensorRT MODNet", modnet),
-            ("Portable ONNX background", "Ready on CPU" if caps.background_provider == Provider.PORTABLE_CPU_ONNX
-             else "Unavailable in this version"),
+            ("Portable ONNX background", portable),
             ("Image Tune / Fault simulation", "Built-in CPU"),
         ):
             self.rows[title].setText(status)
+
+    def _start_portable(self) -> None:
+        if self.running:
+            return
+        self._portable_setup = True
+        self._begin_setup("Installing laptop background model…")
+        self.process.setProcessEnvironment(QProcessEnvironment.systemEnvironment())
+        self.process.start(sys.executable, ["-m", "frame_forge.portable_model",
+                                            str(self.config.paths.local_dir)])
 
     def _start(self) -> None:
         if self.running:
@@ -181,12 +201,16 @@ class ModelsSetup(QWidget):
         args = [str(self.script)]
         if self.env_file.is_file():
             args.extend(["--env-file", str(self.env_file)])
+        self._begin_setup("Checking local files and installing missing models…")
+        self.process.start("bash", args)
+
+    def _begin_setup(self, message: str) -> None:
         self.log.clear()
         self.start.setEnabled(False)
+        self.portable.setEnabled(False)
         self.cancel.setVisible(True)
         self.key.setEnabled(False)
-        self.status.setText("Checking local files and installing missing models…")
-        self.process.start("bash", args)
+        self.status.setText(message)
 
     @property
     def running(self) -> bool:
@@ -225,15 +249,17 @@ class ModelsSetup(QWidget):
 
     def _error(self, error: QProcess.ProcessError) -> None:
         if error == QProcess.ProcessError.FailedToStart:
-            self._idle("Could not start Bash: " + self.process.errorString())
+            self._idle("Could not start setup: " + self.process.errorString())
 
     def _finished(self, code: int, exit_status: QProcess.ExitStatus) -> None:
         self._read_log(final=True)
-        self._verified = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
+        success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
+        if not self._portable_setup:
+            self._verified = success
         caps, self._caps = self._caps, None
         if caps is not None:
             self.set_capabilities(caps)
-        if self._verified:
+        if success:
             self._idle("Files verified. Restart Frame Forge to load newly installed providers.")
         else:
             self._idle(f"Setup stopped (exit {code}). See the setup log for details.")
@@ -242,7 +268,9 @@ class ModelsSetup(QWidget):
         self._secret = ""
         self._cancel_requested = False
         self.status.setText(status)
-        self.start.setEnabled(True)
+        self._portable_setup = False
+        self.start.setEnabled(bool(self.gpu and self.script.is_file() and self._supports("MAXINE_NIM_IMAGE")))
+        self.portable.setEnabled(True)
         self.cancel.setVisible(False)
-        self.key.setEnabled(True)
+        self.key.setEnabled(self.start.isEnabled())
         self.setup_stopped.emit()

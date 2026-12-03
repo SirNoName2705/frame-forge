@@ -19,6 +19,28 @@ CUDA_MEMCPY_H2D = 1
 CUDA_MEMCPY_D2H = 2
 
 
+def composite_background(bgr_frame, matte_small, strength, mode, studio_dim_darkness):
+    h, w = bgr_frame.shape[:2]
+    fg_weight = cv2.resize(matte_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    bg_weight = 1.0 - fg_weight
+
+    down_w = max(32, w // 4)
+    down_h = max(32, h // 4)
+    bg_small = cv2.resize(bgr_frame, (down_w, down_h), interpolation=cv2.INTER_LINEAR)
+    if strength > 0.01:
+        ksize = max(3, round(float(strength) * 28.0) * 2 + 1)
+        bg_small = cv2.blur(bg_small, (ksize, ksize), borderType=cv2.BORDER_REPLICATE)
+        bg_small = cv2.blur(bg_small, (ksize, ksize), borderType=cv2.BORDER_REPLICATE)
+    if mode == "studio_dim" and studio_dim_darkness > 0.01:
+        gain = max(0.15, 1.0 - float(studio_dim_darkness))
+        gray = cv2.cvtColor(bg_small, cv2.COLOR_BGR2GRAY)
+        desat = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        bg_small = cv2.addWeighted(bg_small, 0.65 * gain, desat, 0.35 * gain, 0.0)
+    bg_blur = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    return cv2.blendLinear(bgr_frame, bg_blur, fg_weight, bg_weight)
+
+
 class BackgroundBlurEffect:
     """Real-time portrait background blur running on GPU 0 via TensorRT 10.9."""
 
@@ -198,7 +220,6 @@ class BackgroundBlurEffect:
             if not self._ready or self._cudart is None or self._in_host is None or self._out_host is None:
                 return bgr_frame
 
-            h, w = bgr_frame.shape[:2]
             try:
                 self._cudart.cudaSetDevice(self.gpu_id)
                 small_bgr = cv2.resize(bgr_frame, (MODNET_WIDTH, MODNET_HEIGHT), interpolation=cv2.INTER_LINEAR)
@@ -231,24 +252,7 @@ class BackgroundBlurEffect:
                     matte_small = 0.82 * matte_small + 0.18 * self._prev_matte_small
                 self._prev_matte_small = matte_small
 
-                fg_weight = cv2.resize(matte_small, (w, h), interpolation=cv2.INTER_LINEAR)
-                bg_weight = 1.0 - fg_weight
-
-                down_w = max(32, w // 4)
-                down_h = max(32, h // 4)
-                bg_small = cv2.resize(bgr_frame, (down_w, down_h), interpolation=cv2.INTER_LINEAR)
-                if strength > 0.01:
-                    ksize = max(3, round(float(strength) * 28.0) * 2 + 1)
-                    bg_small = cv2.blur(bg_small, (ksize, ksize), borderType=cv2.BORDER_REPLICATE)
-                    bg_small = cv2.blur(bg_small, (ksize, ksize), borderType=cv2.BORDER_REPLICATE)
-                if mode == "studio_dim" and studio_dim_darkness > 0.01:
-                    gain = max(0.15, 1.0 - float(studio_dim_darkness))
-                    gray = cv2.cvtColor(bg_small, cv2.COLOR_BGR2GRAY)
-                    desat = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-                    bg_small = cv2.addWeighted(bg_small, 0.65 * gain, desat, 0.35 * gain, 0.0)
-                bg_blur = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
-
-                return cv2.blendLinear(bgr_frame, bg_blur, fg_weight, bg_weight)
+                return composite_background(bgr_frame, matte_small, strength, mode, studio_dim_darkness)
             except Exception as exc:  # noqa: BLE001
                 log.warning("Background Blur frame failure (%s); returning original frame", exc)
                 return bgr_frame

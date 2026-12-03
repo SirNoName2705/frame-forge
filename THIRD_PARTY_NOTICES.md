@@ -75,3 +75,10 @@ At runtime, Frame Forge interacts with standard Linux desktop interfaces and opt
 NVIDIA, GeForce RTX, CUDA, cuDNN, TensorRT, Maxine, and NGC are trademarks and/or registered trademarks of NVIDIA Corporation in the U.S. and other countries. Qt is a registered trademark of The Qt Company Ltd. Linux is the registered trademark of Linus Torvalds. All other product and company names are trademarks of their respective holders.
 
 Frame Forge is an independent project and is neither affiliated with, sponsored by, nor endorsed by NVIDIA Corporation or The Qt Company.
+
+## Optional PP-HumanSeg model
+
+The laptop background download uses the FP32 ONNX port of PaddleHub PP-HumanSeg from OpenCV Zoo.
+The model directory is licensed under Apache-2.0. Frame Forge downloads the original weights
+on request and verifies them against the SHA-256 recorded by upstream Git LFS.
+[Model and license at the pinned revision](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg)
