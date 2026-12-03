@@ -269,7 +269,16 @@ class MainWindow(QMainWindow):
         self.samples_button = QPushButton("Choose clips…")
         self.samples_button.clicked.connect(self._choose_samples)
         source_row.addWidget(self.samples_button)
-        self.record_button = QPushButton("Record 10s Sample")
+        self.record_button = QPushButton()
+        self.record_duration_combo = QComboBox()
+        self.record_duration_combo.setAccessibleName("Sample recording duration")
+        for seconds in (5, 10, 20, 30, 60):
+            self.record_duration_combo.addItem(f"{seconds} s", seconds)
+        self.record_duration_combo.currentIndexChanged.connect(
+            lambda: self.record_button.setText(f"Record {self.record_duration_combo.currentData()}s Sample")
+        )
+        self.record_duration_combo.setCurrentIndex(self.record_duration_combo.findData(10))
+        source_row.addWidget(self.record_duration_combo)
         self.record_cancel = threading.Event()
         self.record_thread = None
         self.record_status = QLabel()
@@ -1003,6 +1012,8 @@ class MainWindow(QMainWindow):
         if not self.record_button.isEnabled():
             return
         self.record_cancel.clear()
+        duration_seconds = self.record_duration_combo.currentData()
+        self.record_duration_combo.setEnabled(False)
         self.record_button.setEnabled(False)
         self.samples_button.setEnabled(False)
         self.source_combo.setEnabled(False)
@@ -1011,7 +1022,7 @@ class MainWindow(QMainWindow):
         def work() -> None:
             try:
                 path = self.controller.record_sample(
-                    10.0, progress=self.record_progress.emit, cancel=self.record_cancel
+                    duration_seconds=duration_seconds, progress=self.record_progress.emit, cancel=self.record_cancel
                 )
                 self.record_finished.emit(f"Saved: {path}")
             except Exception as exc:  # noqa: BLE001
@@ -1025,6 +1036,7 @@ class MainWindow(QMainWindow):
 
     def _record_done(self, message: str) -> None:
         self.record_status.setText(message)
+        self.record_duration_combo.setEnabled(True)
         self.record_button.setEnabled(True)
         self.samples_button.setEnabled(True)
         self.source_combo.setEnabled(True)

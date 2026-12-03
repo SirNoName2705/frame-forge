@@ -107,6 +107,9 @@ def test_gui_sample_controls(tmp_path, monkeypatch):
     try:
         window.source_combo.setCurrentIndex(1)
         assert "empty" in window.record_status.text()
+        assert window.record_button.text() == "Record 10s Sample"
+        window.record_duration_combo.setCurrentText("20 s")
+        assert window.record_button.text() == "Record 20s Sample"
         window.record_button.click()
         window.record_button.click()
         assert window.record_status.text() == "Recording… 0%"
@@ -118,6 +121,7 @@ def test_gui_sample_controls(tmp_path, monkeypatch):
                 time.sleep(0.01)
         await_result()
         assert window.record_status.text() == f"Saved: {paths.samples_dir / 'sample.mp4'}"
+        assert cv2.VideoCapture(str(paths.samples_dir / "sample.mp4")).get(cv2.CAP_PROP_FRAME_COUNT) == 20 * config.fps
         for name, value in (("b.mp4", 80), ("a.mp4", 30)):
             write_clip(paths.samples_dir / name, value)
         def choose():
