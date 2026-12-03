@@ -3,6 +3,8 @@ name = "frame-forge"
 version = "0.1.0"
 description = "Local Linux/Wayland webcam control & real-time RTX video effects studio"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.5.5",
@@ -31,7 +33,7 @@ packages = ["src/frame_forge"]
 "scripts/osrelease_shim.c" = "frame_forge/scripts/osrelease_shim.c"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/frame_forge", "tests", "scripts/setup_nvidia_local.sh", "scripts/osrelease_shim.c", "README.md", "LICENSE", "pyproject.toml"]
+include = ["src/frame_forge", "tests", "scripts/setup_nvidia_local.sh", "scripts/osrelease_shim.c", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "pyproject.toml"]
 
 [dependency-groups]
 dev = [
