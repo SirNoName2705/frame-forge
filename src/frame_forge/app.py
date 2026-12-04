@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import threading
 import time
@@ -209,6 +210,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not args.headless:
+        if Path("/.dockerenv").exists() and not os.environ.get("DISPLAY"):
+            runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+            socket = runtime / (os.environ.get("WAYLAND_DISPLAY") or "wayland-0")
+            platforms = os.environ.get("QT_QPA_PLATFORM", "").split(";")
+            if (not socket.is_socket() and not os.environ.get("WAYLAND_SOCKET")
+                    and all(p.split(":")[0] in {"", "xcb", "wayland", "wayland-egl"} for p in platforms)):
+                log.error(
+                    "The container has no desktop display. From a terminal in your Linux desktop "
+                    "session, run ./docker/run.sh in the Frame Forge checkout on the host. "
+                    "The launcher connects the container to Wayland or X11."
+                )
+                return 2
         try:
             from frame_forge.ui.main_window import run_gui  # type: ignore[import-not-found]
         except ImportError:
