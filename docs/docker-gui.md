@@ -1,5 +1,9 @@
 # Run Frame Forge in Docker
 
+For installation from a release, use the [installer in the README](../README.md#setup). It detects the current desktop session and writes either a Compose project or a direct Docker command. Both allow model downloads and store user data in the selected host folder. For optional Studio downloads the installer can configure a per-user socket that runs the matching setup image on demand. Only the setup helper receives Docker daemon access.
+
+## Running from a development checkout
+
 Frame Forge runs its native Qt desktop window inside a Linux container and uses the host's Wayland or X11 session. The container does not bundle NVIDIA SDKs, models, or TensorRT engines. The optional RTX setup downloads those files with your personal NGC key into `local/nvidia/` on the host; they are mounted read-only into the application container.
 
 ## Requirements

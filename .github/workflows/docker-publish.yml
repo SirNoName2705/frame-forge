@@ -35,3 +35,18 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - uses: docker/metadata-action@v5
+        id: setup-meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          tags: type=ref,event=tag,suffix=-setup
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.setup
+          push: true
+          tags: ${{ steps.setup-meta.outputs.tags }}
+          labels: ${{ steps.setup-meta.outputs.labels }}
+          cache-from: type=gha,scope=setup
+          cache-to: type=gha,mode=max,scope=setup

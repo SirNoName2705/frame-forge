@@ -99,7 +99,15 @@ On a Linux laptop, install the optional CPU model from **Models & Setup → Down
 
 ## Setup
 
-For a one-command Debian/Ubuntu setup with the virtual-camera module and desktop launcher, run `./scripts/quickstart.sh` from a checkout. It installs the base app without requiring an NVIDIA GPU or key and offers RTX setup as an optional final step. For a containerized desktop run, see [`docs/docker-gui.md`](docs/docker-gui.md).
+From a terminal in your Linux desktop session, download and run the installer:
+
+```bash
+curl -fsSLo frame-forge-install.sh https://raw.githubusercontent.com/SirNoName2705/frame-forge/main/install.sh && bash frame-forge-install.sh
+```
+
+Choose **Desktop** for a native installation or **Docker** to keep Python and the application libraries in a container. Both use a host virtual camera. The installer checks the kernel module and explains any step requiring sudo. Docker users can choose a Compose project or copy a standalone launch command.
+
+Open **Frame Forge** from your application menu, click **Activate**, then select the virtual camera in your call app. See the [installer flow](docs/installer-flow.md) for the prompts. For development from a checkout:
 
 ```bash
 # 1. Python environment (runs immediately without an NVIDIA GPU or key)

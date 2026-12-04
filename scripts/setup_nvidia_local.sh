@@ -6,6 +6,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 env_file="$root/.env"
 verify=0
+from_gui=0
 die() { echo "ERROR: $*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
@@ -23,6 +24,7 @@ while (($#)); do
             [[ $# -ge 2 && -f "$2" && -r "$2" ]] || die "--env-file needs a readable file"
             env_file="$2"; shift 2 ;;
         --verify) verify=1; shift ;;
+        --from-gui) from_gui=1; shift ;;
         -h|--help) usage; exit ;;
         *) die "Unknown option (see --help)" ;;
     esac
@@ -39,6 +41,32 @@ if [[ -f "$env_file" ]]; then
         case "$value" in \"*\") value=${value:1:-1} ;; \'*\') value=${value:1:-1} ;; esac
         [[ -v "$name" ]] || printf -v "$name" '%s' "$value"
     done < "$env_file"
+fi
+
+if ((from_gui)); then
+    IFS= read -r NGC_API_KEY || die "No setup request received."
+    [[ $NGC_API_KEY =~ ^[A-Za-z0-9._+/=~-]*$ ]] || die "Invalid key."
+    export NGC_API_KEY
+elif [[ -n ${FRAME_FORGE_SETUP_SOCKET:-} && $verify == 0 ]]; then
+    # Send the key as data over the private user socket, never as a process argument.
+    export NGC_API_KEY
+    exec python3 - <<'PY'
+import os
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as client:
+    client.connect(os.environ["FRAME_FORGE_SETUP_SOCKET"])
+    client.sendall(os.environ.get("NGC_API_KEY", "").encode() + b"\n")
+    client.shutdown(socket.SHUT_WR)
+    with client.makefile("rb") as stream:
+        for line in stream:
+            if line.startswith(b"FRAME_FORGE_EXIT="):
+                sys.exit(int(line.partition(b"=")[2]))
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+sys.exit("The host setup helper disconnected.")
+PY
 fi
 
 local_dir="${FRAME_FORGE_LOCAL_DIR:-$root/local}"
@@ -149,7 +177,8 @@ group() {
     fi
     local work
     work=$(mktemp -d "$stage/group.XXXXXXXX")
-    local -a run=(docker run --rm --user "$(id -u):$(id -g)" -v "$work:/out")
+    local host_work=${FRAME_FORGE_HOST_NVIDIA_DIR:-$dest}/${work#"$dest"/}
+    local -a run=(docker run --rm --user "$(id -u):$(id -g)" -v "$host_work:/out")
     echo "Installing ${#missing[@]} files in $dir from $image"
     if [[ "$source" == profile ]]; then
         # Both pinned NIM images ship PyYAML and the version-matched profile tool.
@@ -263,6 +292,9 @@ for file in "$shim" "$onnx" "$engine"; do
 done
 ((incomplete == 0)) || die "Incomplete local NVIDIA installation in $dest (GPU $gpu, SM $sm)."
 if ((installed)); then
+    if ((from_gui)); then
+        uv pip install --target "$dest/python312" --python "$(command -v python3)" 'tensorrt-cu12-bindings==10.9.0.34'
+    fi
     printf '%s\n' "$cap" > "$dest/.compute-capability-gpu$gpu"
     if command -v nvidia-smi >/dev/null; then
         nvidia-smi -L > "$dest/.gpu-list-$gpu"
