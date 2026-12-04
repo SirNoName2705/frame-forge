@@ -16,3 +16,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /workspace
 ENTRYPOINT ["bash"]
+
+COPY scripts/setup_nvidia_local.sh scripts/osrelease_shim.c /opt/frame-forge/scripts/

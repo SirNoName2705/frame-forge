@@ -1,1 +1,3 @@
 **
+!scripts/setup_nvidia_local.sh
+!scripts/osrelease_shim.c
