@@ -60,5 +60,5 @@ flowchart TD
 
 ## If setup stops
 
-- **Missing virtual camera driver** — On distributions without APT, install the `v4l2loopback` module for your running kernel using your distribution's packages, then rerun `bash install.sh`. On Ubuntu or Kubuntu the installer can install the module and matching headers.
+- **Missing virtual camera driver** — On distributions without APT, install the `v4l2loopback` module for your running kernel using your distribution's packages, then rerun the [installation command](../README.md#install-on-linux). On Ubuntu or Kubuntu the installer can install the module and matching headers.
 - **Cannot connect to Docker** — Start Docker Engine and ensure your desktop user can run `docker info`. You can also rerun the installer and choose **Desktop**.

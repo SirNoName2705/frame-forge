@@ -6,14 +6,13 @@ Frame Forge lets you crop your webcam, brighten your face and save the result fo
 
 **Choose Desktop for most laptops.** You need a Linux desktop with Bash and `curl`, a webcam and internet access during setup. On Ubuntu and Kubuntu the installer can install the virtual camera driver and may ask for your administrator password. On other distributions, install `v4l2loopback` for your kernel if the installer asks for it.
 
-1. Open [install.sh](install.sh) on GitHub and click **Download raw file** (the down arrow). Save it as `install.sh`.
-2. In your file manager, open the folder where you saved it. Right-click the folder background, choose **Open in Terminal**, then run:
+Open a terminal, paste this command and press Enter:
 
-   ```bash
-   bash install.sh
-   ```
+```bash
+curl -fsSL https://raw.githubusercontent.com/SirNoName2705/frame-forge/main/install.sh | bash
+```
 
-3. Type **1** for **Desktop** and press Enter. Type **y** to approve camera setup if prompted. Press Enter to use the suggested folders and **y** to create them. Press Enter to skip optional NVIDIA downloads.
+Type **1** for **Desktop** and press Enter. Type **y** to approve camera setup if prompted. Press Enter to use the suggested folders and **y** to create them. Press Enter to skip optional NVIDIA downloads.
 
 **Already use Docker?** Choose **2** to keep the app and its libraries in a container. Both Docker options add Frame Forge to your application menu. [Docker options and installer prompts](docs/installer-flow.md)
 

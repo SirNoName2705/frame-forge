@@ -463,11 +463,6 @@ docker_install() {
 }
 
 main() {
-    # A piped download occupies stdin. Read prompts from the terminal once
-    # Bash has parsed the complete installer.
-    if [[ -z ${BASH_SOURCE[0]:-} && ! -t 0 ]]; then
-        exec </dev/tty || die "Download install.sh and run it from a desktop terminal."
-    fi
     if [[ ${1:-} == --camera-only ]]; then setup_camera; return; fi
     [[ $EUID -ne 0 ]] || die "Run as your desktop user. The camera step requests sudo if needed."
     [[ $# == 0 ]] || die "Usage: bash install.sh [--camera-only]"
@@ -490,4 +485,10 @@ main() {
     if [[ $mode == desktop ]]; then native_install; else docker_install; fi
 }
 
-main "$@"
+# At top level BASH_SOURCE is empty for a script streamed to Bash.
+# Keep stdin available for scripted answers when running a saved install.sh.
+if [[ -z ${BASH_SOURCE[0]:-} && ! -t 0 ]]; then
+    main "$@" </dev/tty
+else
+    main "$@"
+fi
