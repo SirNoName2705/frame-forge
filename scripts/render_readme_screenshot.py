@@ -1,7 +1,7 @@
-"""Render an offscreen README screenshot of the main window with a synthetic test card.
+"""Render the main window with a test card or a supplied example image.
 
 No camera, no private clips, no real presets: temp local dir + Mock controller.
-Run: QT_QPA_PLATFORM=offscreen uv run python scripts/render_readme_screenshot.py [out.png]
+Run: QT_QPA_PLATFORM=offscreen uv run python scripts/render_readme_screenshot.py [out.png] [image]
 """
 
 from __future__ import annotations
@@ -17,8 +17,11 @@ from PySide6.QtWidgets import QApplication
 
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
+from frame_forge.effects.base import EffectCapabilities
+from frame_forge.effects.image_tune import ImageTuneEffect
 from frame_forge.presets import PresetStore
 from frame_forge.ui.main_window import MainWindow
+from frame_forge.ui.theme import apply_theme
 
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "docs" / "images" / "frame-forge-gui.png"
 
@@ -48,9 +51,13 @@ def test_card(w: int = 1920, h: int = 1080) -> np.ndarray:
     return img
 
 
-def main(out: Path) -> None:
+def main(out: Path, image: Path | None = None) -> None:
+    raw = cv2.imread(str(image)) if image else test_card()
+    if raw is None:
+        raise ValueError(f"Could not read example image: {image}")
     out.parent.mkdir(parents=True, exist_ok=True)
     app = QApplication.instance() or QApplication([])
+    apply_theme(app, "dark")
     with tempfile.TemporaryDirectory() as tmp, \
             patch("frame_forge.ui.main_window.list_easyeffects_presets",
                   lambda: (["Meeting_Out"], ["Clean_Voice"])), \
@@ -61,36 +68,41 @@ def main(out: Path) -> None:
         paths.ensure_dirs()
         store = PresetStore(paths.presets_dir)
         store.ensure_defaults()
-        preset = store.load("Studio Relight")
+        preset = store.load("Normal Meeting")
+        preset.effects.image_tune_enabled = True
+        preset.effects.shadow_lift = 0.65
+        preset.effects.color_temp = 0.45
         controller = Mock()
         controller.is_active = False
+        controller.camera_control_specs = None
         controller.get_metrics.return_value = Mock(
-            capture_fps=30.0, process_ms=9.8, active=False, mic_level_db=-60.0, mic_speaking=False,
+            capture_fps=30.0, process_ms=0.0, active=False, camera_missing=False,
+            mic_level_db=-60.0, mic_speaking=False,
         )
-        controller.capabilities = Mock(
-            eye_contact_available=True, blur_available=True, relighting_available=True,
-        )
+        controller.capabilities = EffectCapabilities(False, False)
         config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=1920,
                                height=1080, fps=30)
         window = MainWindow(config, store, preset, controller=controller)
-        window.resize(1440, 900)
+        window.resize(1360, 760)
         window.show()
         window.tabs.setCurrentIndex(1)  # Lighting & Color tab
         window._refresh_status()
         for _ in range(5):
             app.processEvents()
-        card = test_card()
-        raw_card = cv2.addWeighted(card, 0.78, np.zeros_like(card), 0.22, -12)
-        window._on_raw_preview_frame(raw_card)
-        window._on_processed_preview_frame(card)
+        processed = ImageTuneEffect().apply(raw, enabled=True, shadow_lift=preset.effects.shadow_lift,
+                                            color_temp=preset.effects.color_temp)
+        window._on_raw_preview_frame(raw)
+        window._on_processed_preview_frame(processed)
         window.set_preview_mode("split")
         for _ in range(5):
             app.processEvents()
-        window.grab().save(str(out))
+        if not window.grab().save(str(out)):
+            raise OSError(f"Could not save screenshot: {out}")
         window.close()
         app.processEvents()
     print(out)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_OUT)
+    main(Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_OUT,
+         Path(sys.argv[2]) if len(sys.argv) > 2 else None)

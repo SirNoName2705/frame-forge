@@ -11,7 +11,7 @@ Frame Forge starts out of the box on Linux without an NVIDIA GPU or API key. Add
 | Interactive **Stage-1 Pre-Crop** (drag, resize, arrow-key nudge) | **GPU Background Blur & Studio Dim** (`libnvVFX` AI Green Screen `Mode 2` + GPU bokeh) |
 | **V4L2 hardware camera controls** (exposure, focus, white balance, 30 FPS profile) | **AI Video Relighting** (`libnvVFXRelighting` + 5 studio/outdoor HDRI lighting environments) |
 | **Image Tune** (`CLAHE` shadow lift, `Cool ↔ Warm` color temp, post-crop sharpen) | Optional **MODNet TensorRT FP16** background fallback (`uv sync --extra rtx`) |
-| **Sample Loop** & in-app clip recorder, **Fault simulation ("Kaputt")**, YAML presets, **EasyEffects** / PipeWire audio hooks & USB watchdog | **100% local in-process execution** — zero cloud video streaming; Docker & your NGC key are only used once to fetch files |
+| **Sample Loop** & in-app clip recorder, **Fault simulation ("Kaputt")**, YAML presets, **EasyEffects** / PipeWire audio hooks & USB watchdog | **Local GPU processing** after the initial model download |
 
 > **Why is a personal key needed for RTX effects?**
 > NVIDIA's proprietary Maxine libraries and models cannot be redistributed inside public GitHub repositories. Instead, Frame Forge uses a clean **Bring-Your-Own-Key (BYOK)** workflow: you create a free personal key on NVIDIA NGC and Frame Forge downloads the matching GPU files straight into your local, git-ignored `./local/nvidia/` directory. See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) for license details.
@@ -20,7 +20,7 @@ Frame Forge starts out of the box on Linux without an NVIDIA GPU or API key. Add
 
 ## Get a Free Personal NGC API Key in 2 Minutes (3 Steps)
 
-**Prerequisites for the one-time RTX download:** Linux with a proprietary NVIDIA driver on a supported RTX GPU (Turing `sm75`, Ampere `sm86`, Ada `sm89`, or Blackwell `sm120`), a running local `docker` daemon, `gcc`, and `curl`.
+The download requires a supported RTX GPU (Turing `sm75`, Ampere `sm86`, Ada `sm89`, or Blackwell `sm120`), the proprietary NVIDIA driver and a running local Docker Engine. Native setup also uses `gcc` and `curl`. For an installer-managed Docker installation, enable GPU access during setup. In-app Studio downloads need the NVIDIA Container Toolkit and a published setup helper matching the installed release.
 
 ### Step 1 — Open NVIDIA NGC API Keys & Sign In
 
@@ -47,7 +47,7 @@ Choose whichever workflow you prefer:
 
 #### Option A — In the Desktop App (Recommended)
 
-1. Start Frame Forge (`uv run frame-forge`) and open the **Models & Setup** tab.
+1. Open **Frame Forge** from your application menu, then open the **Models & Setup** tab.
 2. Paste your key into **NGC API key** and click **Download / Verify NVIDIA Studio Models**.
    - Frame Forge stores the key locally in `.env` with `0600` file permissions (owner read/write only) and streams setup progress live.
 3. When verification finishes, **restart Frame Forge once** so the newly installed native RTX libraries preload cleanly before Qt and OpenCV.
@@ -55,7 +55,7 @@ Choose whichever workflow you prefer:
 <!-- Optional screenshot slot 3: drop screenshot at docs/images/ngc-step-3-models-setup-tab.png and uncomment the line below -->
 <!-- ![Step 3 — Paste NGC key in Frame Forge's Models & Setup tab](images/ngc-step-3-models-setup-tab.png) -->
 
-#### Option B — From the Terminal
+#### Option B — From a development checkout
 
 ```bash
 test -e .env || install -m 600 .env.example .env
@@ -74,5 +74,5 @@ uv sync --extra rtx
 ## Quick Troubleshooting
 
 - **`NGC login failed`:** Verify that **`NGC Catalog`** was checked under *Services Included* when creating the key on `org.ngc.nvidia.com/setup/api-keys`, and make sure there are no stray spaces or quotes around the key.
-- **`Cannot access Docker`:** Start the Docker daemon (`sudo systemctl start docker`) and ensure your Linux user can run `docker info` without `sudo`. Docker is **not** needed afterwards during normal webcam use.
+- **`Cannot access Docker`:** Start the Docker daemon (`sudo systemctl start docker`) and ensure your Linux user can run `docker info` without `sudo`. A native Desktop installation uses Docker for the model download. A Docker installation also uses it whenever you launch the app.
 - **Offline inventory check:** Run `./scripts/setup_nvidia_local.sh --verify` at any time to confirm all libraries, HDRIs, and GPU-matched model engines are in place without making network requests.
