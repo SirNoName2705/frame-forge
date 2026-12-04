@@ -24,10 +24,16 @@ If `/dev/video10` already exists as the Frame Forge virtual camera, continue to 
 
 ## 2. Start the desktop app
 
-Clone the repository, enter its directory, and run:
+Open a terminal in your Linux desktop session. From the Frame Forge checkout on the host, run:
 
 ```bash
 ./docker/run.sh
+```
+
+A plain `docker run` does not connect the container to your desktop. If Qt reports `could not connect to display`, use the host starter above. To use an image you already pulled, run, for example:
+
+```bash
+FRAME_FORGE_IMAGE=ghcr.io/sirnoname2705/frame-forge:v0.1.0 ./docker/run.sh
 ```
 
 The starter pulls `ghcr.io/<repository-owner>/frame-forge:latest` based on the GitHub origin URL. The release workflow labels the package with its source repository so GitHub can connect package access to the repository. If the image cannot be pulled, the starter builds the local base image instead. You can select an explicit image with `FRAME_FORGE_IMAGE=...`, or force a local build with `FRAME_FORGE_BUILD_LOCAL=1`.
