@@ -1,6 +1,6 @@
 [project]
 name = "frame-forge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local Linux/Wayland webcam control & real-time RTX video effects studio"
 readme = "README.md"
 license = "GPL-3.0-or-later"
