@@ -46,6 +46,10 @@ class EffectChain:
     ) -> None:
         self._settings = (initial_settings or EffectsSettings()).sanitized()
         self._settings_lock = threading.Lock()
+        self._background_lock = threading.Lock()
+        self._nvidia_dir = nvidia_dir
+        self._gpu_id = gpu_id
+        self._closed = False
 
         self.eye_contact = EyeContactEffect(arsdk_dir=nvidia_dir / "arsdk", gpu_id=gpu_id)
         self.vfx_studio = VFXStudioEngine(nvidia_dir=nvidia_dir, gpu_id=gpu_id)
@@ -58,14 +62,29 @@ class EffectChain:
 
     @property
     def capabilities(self) -> EffectCapabilities:
-        modnet_ok = self.blur.is_available if self.blur is not None else False
+        with self._background_lock:
+            return self._capabilities()
+
+    def _capabilities(self) -> EffectCapabilities:
+        fallback_available = self.blur is not None and self.blur.is_available
         return EffectCapabilities(
             eye_contact_available=self.eye_contact.is_available,
-            blur_available=bool(self.vfx_studio.blur_available or modnet_ok),
+            blur_available=bool(self.vfx_studio.blur_available or fallback_available),
             relighting_available=self.vfx_studio.relighting_available,
             vfx_blur_available=self.vfx_studio.blur_available,
             background_provider=self.background_provider,
         )
+
+    def reload_background_fallback(self) -> EffectCapabilities:
+        with self._background_lock:
+            if (not self._closed and not self.vfx_studio.blur_available
+                    and self.background_provider != Provider.TENSORRT_MODNET):
+                provider, blur = select_background_fallback(self._nvidia_dir, self._gpu_id)
+                previous = self.blur
+                self.background_provider, self.blur = provider, blur
+                if previous is not None:
+                    previous.close()
+            return self._capabilities()
 
     def get_settings(self) -> EffectsSettings:
         with self._settings_lock:
@@ -117,14 +136,16 @@ class EffectChain:
                 relight_pan_deg=cfg.relight_pan_deg,
                 relight_brightness=cfg.relight_brightness,
             )
-        elif self.blur is not None and cfg.blur_enabled:
-            out = self.blur.apply(
-                out,
-                enabled=True,
-                strength=cfg.blur_strength,
-                mode=cfg.blur_mode,
-                studio_dim_darkness=cfg.studio_dim_darkness,
-            )
+        elif cfg.blur_enabled:
+            with self._background_lock:
+                if self.blur is not None:
+                    out = self.blur.apply(
+                        out,
+                        enabled=True,
+                        strength=cfg.blur_strength,
+                        mode=cfg.blur_mode,
+                        studio_dim_darkness=cfg.studio_dim_darkness,
+                    )
 
         if cfg.image_tune_enabled:
             out = self.image_tune.apply(
@@ -138,7 +159,9 @@ class EffectChain:
         return out
 
     def close(self) -> None:
-        if self.blur is not None:
-            self.blur.close()
+        with self._background_lock:
+            self._closed = True
+            if self.blur is not None:
+                self.blur.close()
         self.vfx_studio.close()
         self.eye_contact.close()

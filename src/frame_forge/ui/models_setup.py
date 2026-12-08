@@ -7,13 +7,13 @@ import os
 import re
 import signal
 import sys
-from importlib.util import find_spec
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, Signal
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFormLayout,
+    QGroupBox,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -28,6 +28,7 @@ from frame_forge.effects.base import EffectCapabilities
 from frame_forge.effects.providers import Provider
 from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING, model_path
 from frame_forge.ui.i18n import tr
+from frame_forge.ui.restart_dialog import prompt_restart
 
 # Compute capabilities in the two default NIM images' default/model_manifest.yaml.
 _STUDIO_PROFILES = {(7, 5), (8, 6), (8, 9), (12, 0)}
@@ -68,8 +69,17 @@ def save_ngc_key(path: Path, key: str) -> None:
             Path(tmp.name).unlink(missing_ok=True)
 
 
+def _label(text: str = "") -> QLabel:
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setWordWrap(True)
+    return label
+
+
 class ModelsSetup(QWidget):
     setup_stopped = Signal()
+    cpu_model_verified = Signal()
+    restart_requested = Signal()
 
     def __init__(self, config: RuntimeConfig):
         super().__init__()
@@ -86,9 +96,8 @@ class ModelsSetup(QWidget):
         self._secret = ""
         self._saved_key = ""
         self._cancel_requested = False
-        self._verified = False
         self._portable_setup = False
-        self._caps = None
+        self._caps = EffectCapabilities(False, False)
         self.process = QProcess(self)
         self.process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -98,100 +107,118 @@ class ModelsSetup(QWidget):
         self.process.errorOccurred.connect(self._error)
 
         layout = QVBoxLayout(self)
-        form = QFormLayout()
-        layout.addLayout(form)
-        self.rows = {}
-        for title in ("Eye Contact", "VideoFX background", "VideoFX relighting", "TensorRT MODNet",
-                      "CPU background model", "Image Tune / Fault simulation"):
-            label = QLabel()
-            label.setWordWrap(True)
-            form.addRow(tr(title), label)
-            self.rows[title] = label
-        cpu_description = QLabel(tr("Background blur and Studio Dim run on the CPU. The model download works without an NVIDIA GPU or an NGC key."))
-        cpu_description.setWordWrap(True)
-        layout.addWidget(cpu_description)
-        self.portable = QPushButton(tr("Download / Verify CPU Background Model"))
-        self.portable.clicked.connect(self._start_portable)
-        layout.addWidget(self.portable)
+        layout.addWidget(_label(tr("Built-in without downloads: Camera preview, Pre-Crop, Image Tune & Fault simulation.")))
 
-        nvidia_description = QLabel(tr("Eye Contact, GPU background effects and AI Relighting require a supported NVIDIA GPU. Model downloads also require Docker and an NGC Catalog key."))
-        nvidia_description.setWordWrap(True)
-        layout.addWidget(nvidia_description)
-        nvidia_form = QFormLayout()
-        layout.addLayout(nvidia_form)
-        self.key = QLineEdit()
+        self.cpu_card = QGroupBox(tr("Standard / CPU Pack (No NVIDIA GPU or key needed)"))
+        cpu_form = QFormLayout(self.cpu_card)
+        self.cpu_status = _label()
+        cpu_form.addRow(tr("Status:"), self.cpu_status)
+        cpu_form.addRow(tr("Effects:"), _label(tr("Background Blur & Studio Dim on CPU")))
+        self.portable = QPushButton()
+        self.portable.clicked.connect(self._start_portable)
+        cpu_form.addRow(self.portable)
+        layout.addWidget(self.cpu_card)
+
+        self.nvidia_card = QGroupBox(tr("NVIDIA RTX Studio Pack"))
+        nvidia_form = QFormLayout(self.nvidia_card)
+        self.nvidia_status = _label()
+        self.key = QLineEdit(self.nvidia_card)
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText(tr("Leave blank to use the configured key"))
-        nvidia_form.addRow(tr("NGC API key"), self.key)
-        self.start = QPushButton(tr("Download / Verify NVIDIA Studio Models"))
+        self.key.setPlaceholderText(tr("Leave blank to use saved key"))
+        self.start = QPushButton(tr("Download / Verify NVIDIA Studio Pack"), self.nvidia_card)
         self.start.clicked.connect(self._start)
+        self.restart = QPushButton(tr("Restart Frame Forge now"), self.nvidia_card)
+        self.restart.clicked.connect(self.restart_requested)
+        self.restart.hide()
+        if self._supported_gpu:
+            self.nvidia_card.setTitle(tr("NVIDIA RTX Studio Pack ({gpu})").format(gpu=self.gpu))
+            nvidia_form.addRow(tr("Status:"), self.nvidia_status)
+            nvidia_form.addRow(tr("Effects:"), _label(tr("Eye Contact, fast GPU Background & AI Video Relighting")))
+            nvidia_form.addRow(tr("Requires:"), _label(tr("Docker + free NGC Catalog key")))
+            nvidia_form.addRow(tr("NGC API key:"), self.key)
+            nvidia_form.addRow(self.start)
+            nvidia_form.addRow(self.restart)
+        else:
+            self.key.hide()
+            self.start.hide()
+            self.nvidia_status.setText(tr("Not available on this device (no supported NVIDIA RTX GPU detected). Use the Standard / CPU Pack above for background effects."))
+            nvidia_form.addRow(self.nvidia_status)
+            self.nvidia_card.setEnabled(False)
         self.start.setEnabled(self._can_setup_nvidia())
         self.key.setEnabled(self.start.isEnabled())
-        layout.addWidget(self.start)
+        layout.addWidget(self.nvidia_card)
+
         self.cancel = QPushButton(tr("Cancel setup"))
         self.cancel.clicked.connect(self.cancel_setup)
         self.cancel.setVisible(False)
         layout.addWidget(self.cancel)
-        self.status = QLabel()
-        self.status.setWordWrap(True)
+        self.status = _label()
         layout.addWidget(self.status)
         self.progress = QProgressBar()
         self.progress.setVisible(False)
         layout.addWidget(self.progress)
-        if not self.script.is_file():
-            self.status.setText(tr("Setup script missing from this installation."))
-        elif self._in_docker and self.gpu and not self._host_helper:
-            self.status.setText(tr("NVIDIA setup requires the host setup helper. Run the GPU setup from the host launcher."))
+        self.log_toggle = QPushButton(tr("Show setup log"))
+        self.log_toggle.setCheckable(True)
+        self.log_toggle.toggled.connect(self._toggle_log)
+        layout.addWidget(self.log_toggle)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
+        self.log.hide()
         layout.addWidget(self.log)
+        layout.addStretch()
+        self.set_capabilities(self._caps)
 
-    def _supports(self, image_override: str) -> bool:
-        return self.compute_capability in _STUDIO_PROFILES or bool(os.environ.get(image_override))
+    def _toggle_log(self, show: bool) -> None:
+        self.log.setVisible(show)
+        self.log_toggle.setText(tr("Hide setup log") if show else tr("Show setup log"))
+
+    @property
+    def _supported_gpu(self) -> bool:
+        return bool(self.gpu and (self.compute_capability in _STUDIO_PROFILES
+                                 or os.environ.get("MAXINE_NIM_IMAGE")))
 
     def _can_setup_nvidia(self) -> bool:
-        return bool(self.gpu and self.script.is_file() and self._supports("MAXINE_NIM_IMAGE")
-                    and (not self._in_docker or self._host_helper))
+        return (self._supported_gpu and self.script.is_file()
+                and (not self._in_docker or self._host_helper))
+
+    @property
+    def _gpu_background(self) -> bool:
+        return (self._caps.vfx_blur_available
+                or self._caps.background_provider in (Provider.NVIDIA_VFX, Provider.TENSORRT_MODNET))
+
+    @property
+    def _nvidia_ready(self) -> bool:
+        caps = self._caps
+        return caps.eye_contact_available and self._gpu_background and caps.relighting_available
 
     def set_capabilities(self, caps: EffectCapabilities) -> None:
-        if caps == self._caps:
-            return
         self._caps = caps
-        ready = tr("Ready on {gpu}").format(gpu=self.gpu or tr("configured GPU"))
-        missing = tr("Download / verify with NGC key")
-        if self._in_docker and not self._host_helper:
-            missing = tr("Run GPU setup on the host")
-        if self._verified and self.gpu:
-            missing = tr("Restart to recheck availability")
-        vfx = caps.vfx_blur_available is True
-        unsupported = tr("Unsupported on {gpu}").format(gpu=self.gpu) if self.gpu else tr("Unsupported on this GPU · CUDA device unavailable")
-        ar_status = missing if self.gpu and self._supports("MAXINE_NIM_IMAGE") else unsupported
-        vfx_status = missing if self.gpu and self._supports("RELIGHT_NIM_IMAGE") else unsupported
-        if os.environ.get("SKIP_VFX_SDK") == "1" and self.gpu:
-            vfx_status = tr("Skipped by SKIP_VFX_SDK")
-        modnet = missing if self.gpu else unsupported
-        if caps.background_provider == Provider.TENSORRT_MODNET:
-            modnet = ready
-        elif vfx:
-            modnet = tr("Not loaded · VideoFX selected")
-        elif self.gpu and not (find_spec("tensorrt_bindings") or find_spec("tensorrt")):
-            modnet = tr("Install with uv sync --extra rtx and verify models")
-        portable = tr("Optional download · no key required")
-        if caps.background_provider == Provider.PORTABLE_CPU_ONNX:
-            portable = tr("Ready on CPU")
-        elif model_path(self.config.paths.local_dir).is_file():
-            portable = (tr("Installed · GPU preferred") if vfx or caps.background_provider == Provider.TENSORRT_MODNET
-                        else tr("Installed · restart to load or verify model"))
-        for title, status in (
-            ("Eye Contact", ready if caps.eye_contact_available is True else ar_status),
-            ("VideoFX background", ready if vfx else vfx_status),
-            ("VideoFX relighting", ready if caps.relighting_available is True else vfx_status),
-            ("TensorRT MODNet", modnet),
-            ("CPU background model", portable),
-            ("Image Tune / Fault simulation", tr("Built-in CPU")),
-        ):
-            self.rows[title].setText(status)
+        installed = model_path(self.config.paths.local_dir).is_file()
+        if caps.blur_available and caps.background_provider == Provider.PORTABLE_CPU_ONNX:
+            cpu_status = tr("Ready on CPU")
+        elif installed:
+            cpu_status = tr("Installed (GPU preferred)") if self._gpu_background else tr("Installed · verify model")
+        else:
+            cpu_status = tr("Not installed · ~6 MB download")
+        self.cpu_status.setText(cpu_status)
+        self.portable.setText(tr("Verify CPU Background Model") if installed else tr("Download CPU Background Model"))
+        if self._supported_gpu:
+            if self._nvidia_ready:
+                status = tr("Ready · Eye Contact, GPU Background & AI Relighting active")
+            elif self._in_docker and not self._host_helper:
+                status = tr("Run GPU setup from the host launcher")
+            elif not self.script.is_file():
+                status = tr("Setup script missing from this installation.")
+            elif any((caps.eye_contact_available, self._gpu_background, caps.relighting_available)):
+                status = tr("Eye Contact: {eye} · GPU Background: {background} · AI Relighting: {relighting}").format(
+                    eye=tr("ready") if caps.eye_contact_available else tr("missing"),
+                    background=tr("ready") if self._gpu_background else tr("missing"),
+                    relighting=tr("ready") if caps.relighting_available else tr("missing"),
+                )
+            else:
+                status = tr("Not installed")
+            self.nvidia_status.setText(status)
 
     def _start_portable(self) -> None:
         if self.running:
@@ -229,6 +256,7 @@ class ModelsSetup(QWidget):
         self.process.start("bash", args)
 
     def _begin_setup(self, message: str) -> None:
+        self.log_toggle.setChecked(False)
         self.log.clear()
         self.start.setEnabled(False)
         self.portable.setEnabled(False)
@@ -285,6 +313,9 @@ class ModelsSetup(QWidget):
             if self._secret:
                 line = line.replace(self._secret, "[redacted]")
             self.log.appendPlainText(line)
+            if (not self._portable_setup and not self._cancel_requested
+                    and line.startswith(("[", "Downloading ", "Still downloading "))):
+                self.status.setText(line)
 
     def _read_progress(self, line: str) -> bool:
         if line.startswith(DOWNLOAD_PROGRESS):
@@ -303,38 +334,37 @@ class ModelsSetup(QWidget):
 
     def _error(self, error: QProcess.ProcessError) -> None:
         if error == QProcess.ProcessError.FailedToStart:
-            self._idle(tr("Could not start setup: ") + self.process.errorString())
+            error_message = self.process.errorString()
+            self.log.appendPlainText(error_message)
+            self.log_toggle.setChecked(True)
+            self._idle(tr("Could not start setup: ") + error_message)
 
     def _finished(self, code: int, exit_status: QProcess.ExitStatus) -> None:
         self._read_log(final=True)
-        success = code == 0 and exit_status == QProcess.ExitStatus.NormalExit
-        if not self._portable_setup:
-            self._verified = success
-        caps, self._caps = self._caps, None
-        if caps is not None:
-            self.set_capabilities(caps)
-        if success:
-            self._idle(self._success_message(caps))
-        elif self._cancel_requested:
+        if self._cancel_requested:
             self._idle(tr("Stopped waiting. Setup may still be running on the host.") if self._using_host_helper
                        else tr("Setup canceled. You can try again."))
-        else:
+        elif code != 0 or exit_status != QProcess.ExitStatus.NormalExit:
+            self.log_toggle.setChecked(True)
             self._idle(tr("Setup failed (exit {code}). See the setup log for details.").format(code=code))
-
-    def _success_message(self, caps: EffectCapabilities | None) -> str:
-        if not self._portable_setup:
-            verified = tr("Files verified.")
-        elif caps and caps.background_provider == Provider.PORTABLE_CPU_ONNX:
-            return tr("CPU background model verified. You can enable the Background Effect now.")
-        elif caps and caps.background_provider in (Provider.NVIDIA_VFX, Provider.TENSORRT_MODNET):
-            return tr("CPU background model verified. Frame Forge is using your GPU for the Background Effect.")
+        elif self._portable_setup:
+            self.cpu_model_verified.emit()
+            self.set_capabilities(self._caps)
+            if self._gpu_background:
+                message = tr("CPU background model verified. Frame Forge is using your GPU for the Background Effect.")
+            elif self._caps.blur_available and self._caps.background_provider == Provider.PORTABLE_CPU_ONNX:
+                message = tr("CPU background model ready — you can enable Background Blur or Studio Dim in the Effects tab right away.")
+            else:
+                message = tr("CPU background model verified but could not be loaded.")
+            self._idle(message)
+        elif self._nvidia_ready:
+            self._idle(tr("Files verified."))
         else:
-            verified = tr("CPU background model verified.")
-        restart = (
-            tr("Close Frame Forge and open it again using the same Docker launcher or Compose command.")
-            if self._in_docker else tr("Close and reopen Frame Forge to load the models.")
-        )
-        return f"{verified} {restart}"
+            self.restart.show()
+            self._idle(tr("NVIDIA Studio models verified. Restart Frame Forge to activate the effects."))
+            reason = tr("NVIDIA Studio models are verified. Restart Frame Forge now to activate Eye Contact, GPU Background and AI Relighting?")
+            if prompt_restart(self, reason):
+                self.restart_requested.emit()
 
     def _idle(self, status: str) -> None:
         self._secret = ""

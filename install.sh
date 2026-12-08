@@ -236,10 +236,11 @@ import os
 name, cap = cuda_device(int(os.getenv("FRAME_FORGE_GPU_ID", "0")))
 if cap in _STUDIO_PROFILES: print(name)')
     if [[ -n $gpu ]]; then
-        echo "Studio-compatible NVIDIA GPU: $gpu"
-        if ! FRAME_FORGE_LOCAL_DIR="$data" "$project/scripts/setup_nvidia_local.sh" --verify >/dev/null 2>&1 &&
-            yesno "Download NVIDIA Studio files for Eye Contact, GPU background effects and AI Relighting now? Requires Docker for the download, gcc with libc headers, and an NGC Catalog key."; then
-            if ! install_native_models "$project"; then
+        if ! FRAME_FORGE_LOCAL_DIR="$data" "$project/scripts/setup_nvidia_local.sh" --verify >/dev/null 2>&1; then
+            printf '%s\n' "NVIDIA ${gpu#NVIDIA } detected — optional Studio pack:" \
+                "  • Effects:  Eye Contact, GPU Background, AI Relighting" \
+                "  • Requires: Docker, gcc, free NGC key (can also be added later in the app)"
+            if yesno "Download NVIDIA Studio pack now?" && ! install_native_models "$project"; then
                 echo "Desktop base setup completed. NVIDIA Studio setup did not finish." >&2
                 echo "Troubleshoot the error above, then rerun the installer to retry NVIDIA Studio setup."
                 show_first_start
@@ -389,19 +390,22 @@ docker_settings() {
 
 configure_docker_gpu() {
     command -v nvidia-smi >/dev/null || return 0
-    local uuid name capability choice=1
+    local uuid name capability choice=1 detected=""
     local -a supported=()
     while IFS=, read -r uuid name capability; do
         case ${capability// /} in
             7.5|8.6|8.9|12.0)
                 supported+=("$uuid")
+                name=${name# }
+                detected+="${detected:+, }${name#NVIDIA }"
                 printf 'Supported GPU %d:%s (compute capability%s)\n' "${#supported[@]}" "$name" "$capability" ;;
         esac
     done < <(nvidia-smi --query-gpu=uuid,name,compute_cap --format=csv,noheader 2>/dev/null)
     ((${#supported[@]})) || return 0
-    echo "NVIDIA Studio adds Eye Contact, GPU background effects and AI Relighting. GPU access in Docker requires the NVIDIA Container Toolkit."
-    echo "If enabled, use your NGC Catalog key in Models & Setup to download the Studio files inside Frame Forge."
-    yesno "Enable NVIDIA GPU access and prepare the optional Studio download?" || return 0
+    printf '%s\n' "NVIDIA $detected detected — optional GPU access for Studio effects:" \
+        "  • Effects:  Eye Contact, GPU Background, AI Relighting (downloadable inside the app with a free NGC key)" \
+        "  • Requires: NVIDIA Container Toolkit on the host"
+    yesno "Enable NVIDIA GPU access in Docker?" || return 0
     if ((${#supported[@]} > 1)); then
         ask "Which GPU should Frame Forge use? [1]"
         choice=${answer:-1}

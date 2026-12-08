@@ -62,6 +62,7 @@ from frame_forge.devices.audio_hooks import (
 )
 from frame_forge.devices.camera_controls import CameraControl
 from frame_forge.devices.v4l2 import list_capture_cameras
+from frame_forge.effects.base import EffectCapabilities
 from frame_forge.logger import get_logger
 from frame_forge.pipeline import PipelineController
 from frame_forge.pipeline.controller import apply_pre_crop
@@ -377,6 +378,8 @@ class MainWindow(QMainWindow):
         self._build_camera_tab()
         self._build_audio_tab()
         self.models_setup = ModelsSetup(self.config)
+        self.models_setup.cpu_model_verified.connect(self._reload_background_fallback)
+        self.models_setup.restart_requested.connect(self.request_restart)
         self._models_setup_tab = self._wrap_scroll(self.models_setup)
         self.tabs.addTab(self._models_setup_tab, tr("Models && Setup"))
         self._build_settings_tab()
@@ -1298,8 +1301,12 @@ class MainWindow(QMainWindow):
         self._sync_ui(refresh_audio=False)
         self.controller.apply_preset(self.preset)
 
-    def _update_capabilities(self) -> None:
-        caps = self.controller.capabilities
+    def _reload_background_fallback(self) -> None:
+        self._update_capabilities(self.controller.reload_background_fallback())
+
+    def _update_capabilities(self, caps: EffectCapabilities | None = None) -> None:
+        if caps is None:
+            caps = self.controller.capabilities
         if caps == self._last_capabilities:
             return
         self._last_capabilities = caps

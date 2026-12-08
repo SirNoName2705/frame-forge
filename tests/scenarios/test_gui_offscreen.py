@@ -1076,36 +1076,53 @@ def test_split_before_after_drag_and_hold_before_comparison(
 
 
 
-def test_models_setup_runs_off_thread_and_preserves_credentials(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("language", "title", "missing", "ready", "restart_text"), [
+    ("en", "NVIDIA RTX Studio Pack (Test RTX)", "Not installed",
+     "Ready · Eye Contact, GPU Background & AI Relighting active", "Restart Frame Forge now"),
+    ("de", "NVIDIA RTX Studio-Paket (Test RTX)", "Nicht installiert",
+     "Bereit · Blickkontakt, GPU-Hintergrundeffekte und KI-Beleuchtung aktiv", "Frame Forge jetzt neu starten"),
+])
+def test_models_setup_runs_off_thread_and_preserves_credentials(
+    tmp_path, monkeypatch, language, title, missing, ready, restart_text,
+):
     import time
 
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QLineEdit
 
     from frame_forge.effects.base import EffectCapabilities
+    from frame_forge.effects.providers import Provider
     from frame_forge.ui.models_setup import ModelsSetup
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("FRAME_FORGE_SETUP_SOCKET", "/test-host-helper")
+    monkeypatch.setattr("frame_forge.ui.i18n._language", language)
     monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda index: ("Test RTX", (8, 9)))
+    restart_prompt = Mock(return_value=False)
+    monkeypatch.setattr("frame_forge.ui.models_setup.prompt_restart", restart_prompt)
     app = QApplication.instance() or QApplication([])
     paths = replace(resolve_paths(tmp_path / "local"), portable_root=tmp_path)
     script = tmp_path / "scripts" / "setup_nvidia_local.sh"
     script.parent.mkdir()
     script.touch()
     panel = ModelsSetup(RuntimeConfig(paths))
+    panel.show()
+    assert panel.nvidia_card.title() == title
+    assert panel.nvidia_status.text() == missing
+    panel.set_capabilities(EffectCapabilities(True, True, True, True, Provider.NVIDIA_VFX))
+    assert panel.nvidia_status.text() == ready
     panel.set_capabilities(EffectCapabilities(False, False))
-    assert "NGC" in panel.rows["Eye Contact"].text()
     assert panel.key.echoMode() == QLineEdit.EchoMode.Password
     panel.env_file.write_text("KEEP=value\nexport NGC_API_KEY=old\n")
     panel.script.write_text(
         'test "$1" = --env-file && test -r "$2" || exit 3\n'
-        'printf "checking %s" "$NGC_API_KEY"; sleep 0.05; echo; sleep 0.3\n'
+        'printf "[1/6] checking %s" "$NGC_API_KEY"; sleep 0.05; echo; sleep 0.3\n'
     )
     panel.key.setText("test-secret")
     loop = QEventLoop()
-    live_lines = []
+    live_status = []
     timer = QTimer()
-    timer.timeout.connect(lambda: live_lines.append(panel.log.toPlainText()) if panel.running else None)
+    timer.timeout.connect(lambda: live_status.append(panel.status.text()) if panel.running else None)
     timer.start(10)
     panel.process.finished.connect(loop.quit)
     QTimer.singleShot(5000, loop, loop.quit)
@@ -1114,30 +1131,62 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(tmp_path, monkey
     loop.exec()
     timer.stop()
     assert time.monotonic() - before < 5
-    assert "checking [redacted]" in live_lines
+    assert "[1/6] checking [redacted]" in live_status
     assert "test-secret" not in panel.log.toPlainText()
-    assert "Files verified" in panel.status.text() and panel.start.isEnabled()
+    restart_prompt.assert_called_once()
+    assert panel.log.isHidden() and panel.start.isEnabled()
+    assert panel.restart.isVisible() and panel.restart.text() == restart_text
+    restart = Mock()
+    panel.restart_requested.connect(restart)
+    panel.restart.click()
+    restart.assert_called_once()
     assert panel.env_file.stat().st_mode & 0o777 == 0o600
     assert panel.env_file.read_text() == "KEEP=value\nNGC_API_KEY=test-secret\n"
+    panel.script.write_text("echo 'NVIDIA setup error' >&2\nexit 1\n")
+    panel.start.click()
+    loop.exec()
+    assert panel.log.isVisible()
+    assert "NVIDIA setup error" in panel.log.toPlainText()
+    restart_prompt.assert_called_once()
     panel.close()
     app.processEvents()
 
 
-def test_portable_model_setup_progress_and_outcomes(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("language", "title", "download", "verify", "ready", "unavailable"), [
+    ("en", "Standard / CPU Pack (No NVIDIA GPU or key needed)", "Download CPU Background Model",
+     "Verify CPU Background Model", "Ready on CPU", "Not available on this device"),
+    ("de", "Standard / CPU-Paket (ohne NVIDIA-GPU oder Schlüssel)", "CPU-Hintergrundmodell herunterladen",
+     "CPU-Hintergrundmodell prüfen", "Auf CPU bereit", "Keine unterstützte NVIDIA RTX-GPU erkannt"),
+])
+def test_portable_model_setup_progress_and_outcomes(
+    tmp_path, monkeypatch, language, title, download, verify, ready, unavailable,
+):
     from PySide6.QtCore import QEventLoop, QTimer
 
-    from frame_forge.effects.base import EffectCapabilities
-    from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING
-    from frame_forge.ui.models_setup import ModelsSetup
+    from frame_forge.effects.providers import Provider
+    from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING, model_path
+    from frame_forge.ui.i18n import tr
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.i18n._language", language)
     monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda index: ("", None))
+    monkeypatch.setattr("frame_forge.effects.portable.valid_model", Path.is_file)
+    monkeypatch.setattr("frame_forge.effects.portable.cv2.dnn.readNetFromONNX", Mock(return_value=Mock()))
     app = QApplication.instance() or QApplication([])
-    panel = ModelsSetup(RuntimeConfig(resolve_paths(tmp_path / "local")))
-    panel.set_capabilities(EffectCapabilities(False, False))
-    assert "CPU Background Model" in panel.portable.text()
-    assert not panel.start.isEnabled()
-    panel.show()
+    paths = resolve_paths(tmp_path / "local")
+    paths.ensure_dirs()
+    window = MainWindow(RuntimeConfig(paths, camera_device="/dev/nonexistent"), PresetStore(paths.presets_dir), Preset())
+    window._update_capabilities()
+    # The download completion handler must update the Effects tab without polling.
+    window._timer.stop()
+    window.tabs.setCurrentWidget(window._models_setup_tab)
+    window.show()
+    panel = window.models_setup
+    assert panel.cpu_card.title() == title
+    assert panel.portable.text() == download
+    assert not panel.nvidia_card.isEnabled()
+    assert panel.nvidia_status.text().startswith(unavailable)
+    assert not panel.start.isEnabled() and not window.blur_group.isEnabled()
     worker = tmp_path / "model-worker"
     worker.touch(mode=0o700)
     monkeypatch.setattr("frame_forge.ui.models_setup.sys.executable", str(worker))
@@ -1167,18 +1216,21 @@ def test_portable_model_setup_progress_and_outcomes(tmp_path, monkeypatch):
     panel.progress.valueChanged.connect(sample_progress)
     run_worker(f"echo {DOWNLOAD_PROGRESS}123\nsleep 30\n")
     assert progress == [123]
-    assert "canceled" in panel.status.text()
+    assert panel.status.text() == tr("Setup canceled. You can try again.")
 
-    run_worker(f"echo {DOWNLOAD_PROGRESS}{SIZE}\necho {VERIFYING}\n")
+    model = model_path(paths.local_dir)
+    model.parent.mkdir(exist_ok=True)
+    run_worker(f'echo {DOWNLOAD_PROGRESS}{SIZE}\necho {VERIFYING}\ntouch "{model}"\n')
     assert progress[-1] == SIZE
-    assert "verified" in panel.status.text() and "reopen" in panel.status.text()
-
-    panel._in_docker = True
-    run_worker("exit 0\n")
-    assert "same Docker launcher or Compose command" in panel.status.text()
+    assert panel.cpu_status.text() == ready and panel.portable.text() == verify
+    assert panel.status.text() == tr("CPU background model ready — you can enable Background Blur or Studio Dim in the Effects tab right away.")
+    assert window.controller.capabilities.background_provider == Provider.PORTABLE_CPU_ONNX
+    assert window.controller.capabilities.blur_available and window.blur_group.isEnabled()
+    assert panel.log.isHidden() and not window.restart_requested
 
     run_worker("echo 'integrity check failed' >&2\nexit 1\n")
-    assert "Setup failed" in panel.status.text()
+    assert panel.status.text() == tr("Setup failed (exit {code}). See the setup log for details.").format(code=1)
+    assert panel.log.isVisible()
     assert "integrity check failed" in panel.log.toPlainText()
-    panel.close()
+    window.close()
     app.processEvents()

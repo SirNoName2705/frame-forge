@@ -239,11 +239,13 @@ with open("/opt/nim/etc/default/model_manifest.yaml") as manifest:
 }
 
 inventory() {
+    if ((!verify)); then echo "[1/6] Checking Eye Contact files"; fi
     group arsdk "$ar_image" "$ar_src" "${ar_libs[@]}"
     group arsdk/models "$ar_image" "$ar_src/models" face_model3.nvf
     group arsdk/deps "$ar_image" deps "${ar_deps[@]}"
     group arsdk/models "$ar_image" profile "${ar_models[@]}"
     if [[ "${SKIP_VFX_SDK:-0}" != 1 ]]; then
+        if ((!verify)); then echo "[2/6] Checking GPU Background and AI Relighting files"; fi
         group vfxsdk "$vfx_image" "$vfx_src" "${vfx_libs[@]}"
         group vfxsdk/deps "$vfx_image" deps "${vfx_deps[@]}"
         group vfxsdk/hdr "$vfx_image" /opt/maxine/relighting/assets/hdr "${hdrs[@]}"
@@ -253,11 +255,13 @@ inventory() {
 incomplete=0
 if ((!verify)); then
     inventory
+    echo "[3/6] Checking the NVIDIA compatibility library"
     if ! ready "$shim"; then
         prepare
         gcc -shared -fPIC -O2 "$root/scripts/osrelease_shim.c" -o "$stage/shim" -ldl
         publish "$stage/shim" "$shim"
     fi
+    echo "[4/6] Checking the GPU background model"
     if ! ready "$onnx"; then
         prepare
         echo "Downloading MODNet FP16 ONNX"
@@ -268,6 +272,7 @@ if ((!verify)); then
         (cd "$stage" && echo '25f165da9bfd30830a575f1f0490f1acd995975cb349bc02f3d79332e1fe5cf6  modnet.onnx' | sha256sum -c -)
         publish "$stage/modnet.onnx" "$onnx"
     fi
+    echo "[5/6] Checking the GPU background engine"
     if ! ready "$engine"; then
         prepare
         echo "Building MODNet FP16 engine on GPU $gpu"
@@ -306,6 +311,7 @@ PY
     fi
 fi
 installed=$((1 - verify))
+if ((installed)); then echo "[6/6] Verifying the NVIDIA Studio installation"; fi
 verify=1
 inventory
 for file in "$shim" "$onnx" "$engine"; do

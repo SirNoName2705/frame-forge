@@ -175,6 +175,9 @@ class PipelineController:
     def capabilities(self) -> EffectCapabilities:
         return self.effect_chain.capabilities
 
+    def reload_background_fallback(self) -> EffectCapabilities:
+        return self.effect_chain.reload_background_fallback()
+
     def register_preview_callback(self, callback: PreviewCallback, raw: bool = False) -> None:
         """Register a callback invoked on every processed frame (or raw pre-crop frame for crop overlay)."""
         with self._state_lock:
