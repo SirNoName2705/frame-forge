@@ -26,16 +26,23 @@ def apply_theme(app: QApplication, mode: str) -> None:
     hints = app.styleHints()
     if mode == "auto":
         if hints.colorScheme() != Qt.ColorScheme.Unknown:
-            return  # Qt already follows desktop color scheme changes.
-        window = _kde_window_color()
+            window = None  # Qt already follows desktop color scheme changes.
+        else:
+            window = _kde_window_color()
         if window is None:
-            return  # Keep the platform palette.
+            platform_style = app.property("frameForgePlatformStyle")
+            if platform_style is not None:
+                app.setStyle(platform_style)
+                app.setPalette(QPalette())
+            return
         dark = window.lightness() < 128
     else:
         dark = mode == "dark"
         window = QColor("#202326" if dark else "#eff0f1")
 
     # The generic Linux platform plugin can ignore setColorScheme().
+    if app.property("frameForgePlatformStyle") is None:
+        app.setProperty("frameForgePlatformStyle", app.style().name())
     app.setStyle("Fusion")
     palette = QPalette(window)
     role = QPalette.ColorRole

@@ -20,6 +20,17 @@ def tr(message: str) -> str:
 
 _GERMAN = {
     "Language (after restart)": "Sprache (nach Neustart)",
+    "Settings": "Einstellungen",
+    "Appearance && Language": "Darstellung && Sprache",
+    "Language": "Sprache",
+    "Color scheme": "Farbschema",
+    "System default": "Systemstandard",
+    "Light": "Hell",
+    "Dark": "Dunkel",
+    "Window && Storage": "Fenster && Speicherort",
+    "Window size is saved automatically when closing Frame Forge.": "Die Fenstergröße wird beim Schließen von Frame Forge automatisch gespeichert.",
+    "Reset window size to default (1360 × 860)": "Fenstergröße auf Standard zurücksetzen (1360 × 860)",
+    "Config file: {path}": "Konfigurationsdatei: {path}",
     "Sample recording duration": "Aufnahmedauer",
     "freeze_glitch": "Standbildstörung",
     "heavy_pixelation": "Starke Verpixelung",

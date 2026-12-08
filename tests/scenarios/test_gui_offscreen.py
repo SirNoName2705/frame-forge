@@ -7,17 +7,27 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+import yaml
 
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QSettings, QSize, QTranslator
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QPushButton, QSpinBox
 
+from frame_forge.app_settings import AppSettings, AppSettingsStore
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
 from frame_forge.ui.main_window import MainWindow, run_gui
+
+
+@pytest.fixture(autouse=True)
+def legacy_settings(tmp_path, monkeypatch):
+    settings = QSettings(str(tmp_path / "legacy.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr("frame_forge.app_settings.QSettings", lambda *_args: settings)
+    return settings
 
 
 def _find_button(window: MainWindow, label: str) -> QPushButton:
@@ -40,6 +50,7 @@ def test_main_window_offscreen_construct_apply_close(tmp_path, monkeypatch, lang
     window = MainWindow(config, store, preset)
     assert window.mirror_preview.text() == mirror
     assert effects in [window.tabs.tabText(i) for i in range(window.tabs.count())]
+    assert window.tabs.tabText(window.tabs.count() - 1) == {"en": "Settings", "de": "Einstellungen"}[language]
     reset = window.reset_lighting_button
     expected_label, expected_hdr = {
         "en": ("Restore AI Relighting && Image Tune Defaults", "Warm Studio (Wooden)"),
@@ -57,18 +68,14 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr("frame_forge.ui.i18n._language", "en")
     monkeypatch.setattr("signal.signal", Mock())
-    settings_path = str(tmp_path / "language.ini")
-    monkeypatch.setattr(
-        "frame_forge.ui.main_window.QSettings",
-        lambda *_args: QSettings(settings_path, QSettings.Format.IniFormat),
-    )
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(local_dir_override=tmp_path / "local")
     paths.ensure_dirs()
     store = PresetStore(paths.presets_dir)
+    settings_path = paths.config_dir / "app.yaml"
     config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
 
-    def launch(language: str, label: str, next_language: str | None = None) -> None:
+    def launch(expected_language: str, label: str, next_language: str | None = None, **overrides) -> None:
         existing_translators = set(app.findChildren(QTranslator))
 
         def verify_window() -> int:
@@ -77,19 +84,21 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
                 if isinstance(widget, MainWindow) and widget.isVisible()
             )
             try:
-                selector = next(combo for combo in window.findChildren(QComboBox) if combo.findData("de") >= 0)
-                assert selector.currentData() == language
+                selector = window.language_combo
+                assert selector.currentData() == expected_language
                 assert window.activate_button.text() == label
+                assert window.theme_combo.currentData() == overrides.get("theme", "auto")
                 if next_language is not None:
                     selector.setCurrentIndex(selector.findData(next_language))
                     assert window.activate_button.text() == label
+                    assert yaml.safe_load(settings_path.read_text())["language"] == next_language
                 return 0
             finally:
                 window.close()
 
         monkeypatch.setattr(app, "exec", verify_window)
         try:
-            assert run_gui(config, store, Preset()) == 0
+            assert run_gui(config, store, Preset(), **overrides) == 0
         finally:
             for translator in set(app.findChildren(QTranslator)) - existing_translators:
                 app.removeTranslator(translator)
@@ -97,21 +106,19 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
 
     launch("en", "Activate", "de")
     launch("de", "Aktivieren", "en")
+    launch("de", "Aktivieren", language="de", theme="dark")
+    saved = yaml.safe_load(settings_path.read_text())
+    assert (saved["language"], saved["theme"]) == ("en", "auto")
     launch("en", "Activate")
 
 
 def test_window_size_is_restored_within_available_screen(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
-    path = str(tmp_path / "settings.ini")
-    settings = QSettings(path, QSettings.Format.IniFormat)
-    monkeypatch.setattr(
-        "frame_forge.ui.main_window.QSettings",
-        lambda *_args: QSettings(path, QSettings.Format.IniFormat),
-    )
     paths = resolve_paths(local_dir_override=tmp_path / "local")
     paths.ensure_dirs()
     store = PresetStore(paths.presets_dir)
+    settings = AppSettingsStore(paths.config_dir / "app.yaml")
     config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
 
     def open_window():
@@ -135,7 +142,7 @@ def test_window_size_is_restored_within_available_screen(tmp_path, monkeypatch) 
     finally:
         window.close()
 
-    settings.setValue("window_size", available + QSize(1000, 1000))
+    settings.update(window_width=available.width() + 1000, window_height=available.height() + 1000)
     window = open_window()
     try:
         assert window.frameGeometry().size() == available
@@ -144,9 +151,61 @@ def test_window_size_is_restored_within_available_screen(tmp_path, monkeypatch) 
         viewport = scroll.viewport()
         control = window.reset_crop_button
         assert viewport.rect().contains(control.mapTo(viewport, control.rect().center()))
+        window.resize(chosen)
+        _find_button(window, "Reset window size to default (1360 × 860)").click()
+        assert window.size() == QSize(1360, 860).boundedTo(available - frame)
+        assert settings.load() == AppSettings()
     finally:
         window.close()
         app.processEvents()
+    assert settings.load() == AppSettings()
+
+
+def test_app_settings_migrates_qsettings_once(tmp_path, monkeypatch, legacy_settings) -> None:
+    legacy_settings.setValue("language", "de")
+    legacy_settings.setValue("window_size", QSize(1200, 720))
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    assert paths.config_dir == tmp_path / "local" / "config"
+    store = AppSettingsStore(paths.config_dir / "app.yaml")
+    expected = AppSettings(language="de", window_width=1200, window_height=720)
+    assert store.load() == expected
+
+    def unexpected_qsettings(*_args):
+        pytest.fail("Existing YAML must bypass QSettings migration")
+
+    monkeypatch.setattr("frame_forge.app_settings.QSettings", unexpected_qsettings)
+    assert store.load() == expected
+    store.path.write_text("language: de\ntheme: [dark]\nwindow_width: 100\nfuture_setting: true\n")
+    assert store.load() == AppSettings(language="de")
+
+
+def test_app_settings_location_for_system_install(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("frame_forge.config.detect_portable_root", lambda: None)
+    monkeypatch.delenv("FRAME_FORGE_LOCAL_DIR", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    assert resolve_paths().config_dir == tmp_path / "xdg" / "frame-forge"
+
+    monkeypatch.setenv("FRAME_FORGE_LOCAL_DIR", str(tmp_path / "mounted"))
+    assert resolve_paths().config_dir == tmp_path / "mounted" / "config"
+
+
+def test_theme_changes_live_and_save(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.theme._kde_window_color", lambda: None)
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
+    window = MainWindow(config, PresetStore(paths.presets_dir), Preset())
+    selector = window.theme_combo
+    role = QPalette.ColorRole.Window
+    system_color = app.palette().color(role)
+    try:
+        for mode, color in (("dark", "#202326"), ("light", "#eff0f1"), ("auto", system_color.name())):
+            selector.setCurrentIndex(selector.findData(mode))
+            assert app.palette().color(role).name() == color
+            assert window.settings_store.load().theme == mode
+    finally:
+        window.close()
 
 
 def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(

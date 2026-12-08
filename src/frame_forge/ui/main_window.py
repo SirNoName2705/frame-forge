@@ -11,7 +11,6 @@ import cv2
 import numpy as np
 from PySide6.QtCore import (
     QLibraryInfo,
-    QSettings,
     QSignalBlocker,
     QSize,
     Qt,
@@ -44,6 +43,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from frame_forge.app_settings import (
+    DEFAULT_WINDOW_SIZE,
+    MIN_WINDOW_SIZE,
+    AppSettings,
+    AppSettingsStore,
+)
 from frame_forge.config import MAX_SAFE_FOCUS_ABSOLUTE, RuntimeConfig
 from frame_forge.devices.audio_hooks import (
     apply_audio_hooks,
@@ -73,7 +78,6 @@ from frame_forge.ui.preview_widget import PreviewWidget
 from frame_forge.ui.theme import apply_theme
 
 log = get_logger("ui.main_window")
-DEFAULT_WINDOW_SIZE = QSize(1360, 860)
 
 
 class MainWindow(QMainWindow):
@@ -91,6 +95,8 @@ class MainWindow(QMainWindow):
         controller: PipelineController | None = None,
         initial_source: str = "camera",
         initial_sample_path: Path | None = None,
+        theme: str | None = None,
+        app_settings: AppSettings | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("Frame Forge")
@@ -98,6 +104,10 @@ class MainWindow(QMainWindow):
         if icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
         self.config = config
+        self.settings_store = AppSettingsStore(config.paths.config_dir / "app.yaml")
+        self._settings = app_settings or self.settings_store.load()
+        self._theme = theme or self._settings.theme
+        self._reset_window_geometry: QSize | None = None
         self.store = preset_store
         self.preset = initial_preset.sanitized()
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
@@ -256,17 +266,22 @@ class MainWindow(QMainWindow):
         return scroll
 
     def _restore_window_size(self) -> None:
-        size = QSettings("Frame Forge", "Frame Forge").value("window_size")
-        if not isinstance(size, QSize) or size.isEmpty():
-            size = DEFAULT_WINDOW_SIZE
+        self.resize(
+            min(self._settings.window_width, self.maximumWidth()),
+            min(self._settings.window_height, self.maximumHeight()),
+        )
+
+    def _fit_window_to_screen(self, size: QSize) -> None:
+        screen = self.screen()
+        if screen is not None:
+            frame_size = self.frameGeometry().size() - self.size()
+            available_size = screen.availableGeometry().size() - frame_size
+            size = size.boundedTo(available_size)
         self.resize(size)
 
     def showEvent(self, event: QShowEvent) -> None:
-        screen = self.screen()
-        if not event.spontaneous() and screen is not None:
-            frame_size = self.frameGeometry().size() - self.size()
-            available_size = screen.availableGeometry().size() - frame_size
-            self.resize(self.size().boundedTo(available_size))
+        if not event.spontaneous():
+            self._fit_window_to_screen(self.size())
         super().showEvent(event)
 
     def _build_ui(self) -> None:
@@ -291,16 +306,6 @@ class MainWindow(QMainWindow):
             button = QPushButton(label)
             button.clicked.connect(callback)
             top.addWidget(button)
-        language = QComboBox()
-        language.setAccessibleName(tr("Language (after restart)"))
-        language.setToolTip(tr("Language (after restart)"))
-        language.addItem("English", "en")
-        language.addItem("Deutsch", "de")
-        language.setCurrentIndex(language.findData(current_language()))
-        language.currentIndexChanged.connect(
-            lambda: QSettings("Frame Forge", "Frame Forge").setValue("language", language.currentData())
-        )
-        top.addWidget(language)
         self._reload_presets(self.preset.name)
 
         source_row = QHBoxLayout()
@@ -367,9 +372,63 @@ class MainWindow(QMainWindow):
         self._build_camera_tab()
         self._build_audio_tab()
         self.models_setup = ModelsSetup(self.config)
-        self.tabs.addTab(self._wrap_scroll(self.models_setup), tr("Models && Setup"))
+        self._models_setup_tab = self._wrap_scroll(self.models_setup)
+        self.tabs.addTab(self._models_setup_tab, tr("Models && Setup"))
+        self._build_settings_tab()
         self.setCentralWidget(self._wrap_scroll(root))
         self._update_capabilities()
+
+    def _build_settings_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        appearance = QGroupBox(tr("Appearance && Language"))
+        form = QFormLayout(appearance)
+        self.language_combo = QComboBox()
+        self.language_combo.setToolTip(tr("Language (after restart)"))
+        self.language_combo.addItem("English", "en")
+        self.language_combo.addItem("Deutsch", "de")
+        self.language_combo.setCurrentIndex(self.language_combo.findData(current_language()))
+        self.language_combo.currentIndexChanged.connect(self._change_language)
+        form.addRow(tr("Language"), self.language_combo)
+        self.theme_combo = QComboBox()
+        for label, mode in ((tr("System default"), "auto"), (tr("Light"), "light"), (tr("Dark"), "dark")):
+            self.theme_combo.addItem(label, mode)
+        self.theme_combo.setCurrentIndex(self.theme_combo.findData(self._theme))
+        self.theme_combo.currentIndexChanged.connect(self._change_theme)
+        form.addRow(tr("Color scheme"), self.theme_combo)
+        layout.addWidget(appearance)
+
+        storage = QGroupBox(tr("Window && Storage"))
+        storage_layout = QVBoxLayout(storage)
+        note = QLabel(tr("Window size is saved automatically when closing Frame Forge."))
+        note.setWordWrap(True)
+        storage_layout.addWidget(note)
+        reset_window = QPushButton(tr("Reset window size to default (1360 × 860)"))
+        reset_window.clicked.connect(self._reset_window_size)
+        storage_layout.addWidget(reset_window)
+        config_path = QLabel(tr("Config file: {path}").format(path=self.settings_store.path))
+        config_path.setTextFormat(Qt.TextFormat.PlainText)
+        config_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        config_path.setWordWrap(True)
+        storage_layout.addWidget(config_path)
+        layout.addWidget(storage)
+        layout.addStretch()
+        self.tabs.addTab(self._wrap_scroll(tab), tr("Settings"))
+
+    def _change_language(self) -> None:
+        self.settings_store.update(language=self.language_combo.currentData())
+
+    def _change_theme(self) -> None:
+        theme = self.theme_combo.currentData()
+        apply_theme(QApplication.instance(), theme)
+        self.settings_store.update(theme=theme)
+
+    def _reset_window_size(self) -> None:
+        if self.isMaximized() or self.isFullScreen():
+            self.showNormal()
+        self._fit_window_to_screen(QSize(*DEFAULT_WINDOW_SIZE))
+        self._reset_window_geometry = self.normalGeometry().size()
+        self.settings_store.update(window_width=DEFAULT_WINDOW_SIZE[0], window_height=DEFAULT_WINDOW_SIZE[1])
 
     def _build_effects_tab(self) -> None:
         tab = QWidget()
@@ -1270,7 +1329,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self.models_setup.running:
-            self.tabs.setCurrentIndex(self.tabs.count() - 1)
+            self.tabs.setCurrentWidget(self._models_setup_tab)
             self.models_setup.setup_stopped.connect(self.close, Qt.ConnectionType.SingleShotConnection)
             self.models_setup.cancel_setup()
             event.ignore()
@@ -1281,7 +1340,12 @@ class MainWindow(QMainWindow):
         if self.record_thread:
             self.record_thread.join()
         self.controller.shutdown()
-        QSettings("Frame Forge", "Frame Forge").setValue("window_size", self.normalGeometry().size())
+        size = self.normalGeometry().size()
+        if size != self._reset_window_geometry:
+            self.settings_store.update(
+                window_width=max(size.width(), MIN_WINDOW_SIZE[0]),
+                window_height=max(size.height(), MIN_WINDOW_SIZE[1]),
+            )
         event.accept()
 
 
@@ -1292,20 +1356,21 @@ def run_gui(
     auto_activate: bool = False,
     initial_source: str = "camera",
     initial_sample_path: Path | None = None,
-    theme: str = "auto",
+    theme: str | None = None,
     language: str | None = None,
 ) -> int:
     import signal
 
     app = QApplication.instance() or QApplication([])
-    saved_language = QSettings("Frame Forge", "Frame Forge").value("language", "en")
-    set_language(language or ("de" if saved_language == "de" else "en"))
+    settings_store = AppSettingsStore(config.paths.config_dir / "app.yaml")
+    settings = settings_store.load()
+    set_language(language or settings.language)
     translator = QTranslator(app)
     if current_language() == "de":
         translations = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
         if translator.load("qtbase_de", translations):
             app.installTranslator(translator)
-    apply_theme(app, theme)
+    apply_theme(app, theme or settings.theme)
     app.setApplicationName("frame-forge")
     app.setApplicationDisplayName("Frame Forge")
     QGuiApplication.setDesktopFileName("frame-forge")
@@ -1316,6 +1381,8 @@ def run_gui(
         auto_activate=auto_activate,
         initial_source=initial_source,
         initial_sample_path=initial_sample_path,
+        theme=theme or settings.theme,
+        app_settings=settings,
     )
 
     def _request_close(_signum: int, _frame: object) -> None:

@@ -24,8 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Local Linux/Wayland webcam control & real-time RTX video effects studio",
     )
     parser.add_argument("--language", choices=("en", "de"), help="Override the saved desktop UI language (initially en)")
-    parser.add_argument("--theme", choices=("auto", "light", "dark"), default="auto",
-                        help="Desktop GUI color scheme (default: auto)")
+    parser.add_argument("--theme", choices=("auto", "light", "dark"),
+                        help="Override the saved desktop GUI color scheme (initially auto)")
     parser.add_argument(
         "--headless",
         action="store_true",

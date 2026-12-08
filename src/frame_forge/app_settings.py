@@ -1,0 +1,81 @@
+"""Portable YAML persistence for desktop application preferences."""
+
+import os
+from contextlib import suppress
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import yaml
+from PySide6.QtCore import QSettings, QSize
+
+from frame_forge.logger import get_logger
+
+log = get_logger("app_settings")
+DEFAULT_WINDOW_SIZE = (1360, 860)
+MIN_WINDOW_SIZE = (640, 480)
+
+
+@dataclass(frozen=True, slots=True)
+class AppSettings:
+    language: str = "en"
+    theme: str = "auto"
+    window_width: int = DEFAULT_WINDOW_SIZE[0]
+    window_height: int = DEFAULT_WINDOW_SIZE[1]
+
+    @classmethod
+    def from_mapping(cls, raw: object) -> "AppSettings":
+        if not isinstance(raw, dict):
+            return cls()
+        language = raw.get("language")
+        theme = raw.get("theme")
+        width = raw.get("window_width")
+        height = raw.get("window_height")
+        return cls(
+            language=language if language in ("en", "de") else "en",
+            theme=theme if theme in ("auto", "light", "dark") else "auto",
+            window_width=width if type(width) is int and width >= MIN_WINDOW_SIZE[0] else DEFAULT_WINDOW_SIZE[0],
+            window_height=height if type(height) is int and height >= MIN_WINDOW_SIZE[1] else DEFAULT_WINDOW_SIZE[1],
+        )
+
+
+class AppSettingsStore:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def load(self) -> AppSettings:
+        try:
+            return AppSettings.from_mapping(yaml.safe_load(self.path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return self._migrate()
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            log.warning("Could not read application settings from %s: %s", self.path, exc)
+            return AppSettings()
+
+    def _migrate(self) -> AppSettings:
+        legacy = QSettings("Frame Forge", "Frame Forge")
+        raw = {"language": legacy.value("language")}
+        size = legacy.value("window_size")
+        if isinstance(size, QSize):
+            raw.update(window_width=size.width(), window_height=size.height())
+        settings = AppSettings.from_mapping(raw)
+        self.save(settings)
+        return settings
+
+    def update(self, **changes: str | int) -> None:
+        self.save(replace(self.load(), **changes))
+
+    def save(self, settings: AppSettings) -> None:
+        temporary_path = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as temporary:
+                temporary_path = Path(temporary.name)
+                yaml.safe_dump(asdict(settings), temporary, sort_keys=False)
+            os.replace(temporary_path, self.path)
+        except OSError as exc:
+            log.warning("Could not save application settings to %s: %s", self.path, exc)
+        finally:
+            if temporary_path is not None:
+                with suppress(OSError):
+                    temporary_path.unlink(missing_ok=True)

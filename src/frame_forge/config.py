@@ -63,6 +63,7 @@ class AppPaths:
 
     portable_root: Path | None
     local_dir: Path
+    config_dir: Path
     presets_dir: Path
     nvidia_dir: Path
     arsdk_dir: Path
@@ -75,6 +76,7 @@ class AppPaths:
         """Create user-writable runtime directories if they do not exist yet."""
         for directory in (
             self.local_dir,
+            self.config_dir,
             self.presets_dir,
             self.nvidia_dir,
             self.models_dir,
@@ -109,18 +111,20 @@ def resolve_paths(local_dir_override: str | Path | None = None) -> AppPaths:
         if not candidate.is_absolute() and portable_root is not None:
             candidate = portable_root / candidate
         local_dir = candidate.resolve()
+        config_dir = local_dir / "config"
         presets_dir = local_dir / "presets"
         nvidia_dir = local_dir / "nvidia"
         samples_dir = local_dir / "samples"
         logs_dir = (portable_root / "logs") if portable_root is not None else (local_dir / "logs")
     elif portable_root is not None:
         local_dir = (portable_root / "local").resolve()
+        config_dir = local_dir / "config"
         presets_dir = local_dir / "presets"
         nvidia_dir = local_dir / "nvidia"
         samples_dir = local_dir / "samples"
         logs_dir = (portable_root / "logs").resolve()
     else:
-        xdg_config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")).expanduser()
+        xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config").expanduser()
         xdg_data = Path(
             os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
         ).expanduser()
@@ -128,7 +132,8 @@ def resolve_paths(local_dir_override: str | Path | None = None) -> AppPaths:
             os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")
         ).expanduser()
         local_dir = (xdg_data / "frame-forge").resolve()
-        presets_dir = (xdg_config / "frame-forge" / "presets").resolve()
+        config_dir = (xdg_config / "frame-forge").resolve()
+        presets_dir = config_dir / "presets"
         nvidia_dir = local_dir / "nvidia"
         samples_dir = local_dir / "samples"
         logs_dir = (xdg_state / "frame-forge" / "logs").resolve()
@@ -140,6 +145,7 @@ def resolve_paths(local_dir_override: str | Path | None = None) -> AppPaths:
     return AppPaths(
         portable_root=portable_root,
         local_dir=local_dir,
+        config_dir=config_dir,
         presets_dir=presets_dir,
         nvidia_dir=nvidia_dir,
         arsdk_dir=nvidia_dir / "arsdk",
