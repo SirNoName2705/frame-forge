@@ -14,13 +14,13 @@ Frame Forge starts out of the box on Linux without an NVIDIA GPU or API key. Add
 | **Sample Loop** & in-app clip recorder, **Fault simulation ("Kaputt")**, YAML presets, **EasyEffects** / PipeWire audio hooks & USB watchdog | **Local GPU processing** after the initial model download |
 
 > **Why is a personal key needed for RTX effects?**
-> NVIDIA's proprietary Maxine libraries and models cannot be redistributed inside public GitHub repositories. Instead, Frame Forge uses a clean **Bring-Your-Own-Key (BYOK)** workflow: you create a free personal key on NVIDIA NGC and Frame Forge downloads the matching GPU files straight into your local, git-ignored `./local/nvidia/` directory. See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) for license details.
+> NVIDIA's proprietary Maxine libraries and models cannot be redistributed inside public GitHub repositories. Instead, Frame Forge uses a clean **Bring-Your-Own-Key (BYOK)** workflow: you create a free personal key on NVIDIA NGC and Frame Forge downloads the matching GPU files straight into your local, git-ignored `./local/nvidia/` directory. See [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) for license details.
 
 ---
 
 ## Get a Free Personal NGC API Key in 2 Minutes (3 Steps)
 
-The download requires a supported RTX GPU (Turing `sm75`, Ampere `sm86`, Ada `sm89`, or Blackwell `sm120`), the proprietary NVIDIA driver and a running local Docker Engine. Native setup also uses `gcc` and `curl`. For an installer-managed Docker installation, enable GPU access during setup. In-app Studio downloads need the NVIDIA Container Toolkit and a published setup helper matching the installed release.
+The download requires a supported RTX GPU (Turing `sm75`, Ampere `sm86`, Ada `sm89`, or Blackwell `sm120`), the proprietary NVIDIA driver and a [running local Docker Engine with user access](docker-setup.md). Native setup also uses `gcc` and `curl`. For an installer-managed Docker installation, enable GPU access during setup. In-app Studio downloads need the NVIDIA Container Toolkit and a published setup helper matching the installed release.
 
 ### Step 1 — Open NVIDIA NGC API Keys & Sign In
 

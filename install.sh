@@ -418,7 +418,7 @@ configure_docker_gpu() {
     fi
     gpu_enabled=true
     envs+=(FRAME_FORGE_GPU_ID=0 PYTHONPATH=/state/nvidia/python312)
-    echo "NGC key guide: https://github.com/$repo/blob/main/docs/ngc-key-setup.md"
+    echo "NGC key guide: https://github.com/$repo/blob/main/docs/setup/ngc-key-setup.md"
     setup_gpu_helper
 }
 

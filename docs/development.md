@@ -13,7 +13,7 @@ uv run frame-forge
 
 The preview works before you set up virtual output. To publish it to call apps, run `bash install.sh --camera-only` from your desktop terminal and click **Activate** in the app. The camera step reuses an existing loopback device or asks before configuring one. If it reports a device other than `/dev/video10`, set `FRAME_FORGE_VCAM_DEVICE` to that path when starting the checkout. The older `scripts/setup_v4l2loopback.sh` calls the same camera setup, and `scripts/quickstart.sh` opens the full installer.
 
-To create a menu entry that launches the checkout, run `./scripts/install_desktop.sh`. Its `--uninstall` option removes that entry. The release installer creates its own menu entry during installation. For a containerized development checkout and offline image export, see [Docker for development](docker-gui.md#running-from-a-development-checkout).
+To create a menu entry that launches the checkout, run `./scripts/install_desktop.sh`. Its `--uninstall` option removes that entry. The release installer creates its own menu entry during installation. For a containerized development checkout and offline image export, see [Docker for development](setup/docker-gui.md#running-from-a-development-checkout).
 
 ## Command line
 
@@ -48,7 +48,7 @@ Checkout runs also read overrides from a local `.env`. EasyEffects, `wpctl` and 
 
 ## Optional NVIDIA setup from source
 
-Use **Models & Setup** in the app to check provider availability and download the GPU files. The [NGC key guide](ngc-key-setup.md) covers supported GPUs, key creation and the download button. For a terminal-only setup on a supported RTX host with its driver, Docker, gcc and curl:
+Use **Models & Setup** in the app to check provider availability and download the GPU files. The [NGC key guide](setup/ngc-key-setup.md) covers supported GPUs, key creation and the download button. For a terminal-only setup on a supported RTX host with its driver, Docker, gcc and curl:
 
 ```bash
 test -e .env || install -m 600 .env.example .env

@@ -1,9 +1,9 @@
 # Frame Forge installer flow
 
-Start with the [Linux installation steps](../README.md#install-on-linux). Both modes install the newest stable release by default and add **Frame Forge** to your application menu.
+Start with the [Linux installation steps](../../README.md#install-on-linux). Both modes install the newest stable release by default and add **Frame Forge** to your application menu.
 
 - **1 — Desktop** installs the app for your Linux user. On Ubuntu or Kubuntu, setup can ask for your password to install missing camera or display packages.
-- **2 — Docker** requires a running local Docker Engine that your user can access. Pick **1** for a Compose project if you want editable configuration files, or **2** for a standalone `docker run` command. Both use your desktop and your host's virtual camera.
+- **2 — Docker** requires a running local Docker Engine that your user can access ([Docker setup & permissions](docker-setup.md)). Pick **1** for a Compose project if you want editable configuration files, or **2** for a standalone `docker run` command. Both use your desktop and your host's virtual camera.
 
 Press Enter to accept a suggested folder. If it does not exist, type **y** to create it. The installer remembers the data folder for later runs, so you can keep using the same presets, models and recordings.
 
@@ -60,5 +60,5 @@ flowchart TD
 
 ## If setup stops
 
-- **Missing virtual camera driver** — On distributions without APT, install the `v4l2loopback` module for your running kernel using your distribution's packages, then rerun the [installation command](../README.md#install-on-linux). On Ubuntu or Kubuntu the installer can install the module and matching headers.
-- **Cannot connect to Docker** — Start Docker Engine and ensure your desktop user can run `docker info`. You can also rerun the installer and choose **Desktop**.
+- **Missing virtual camera driver** — On distributions without APT, install the `v4l2loopback` module for your running kernel using your distribution's packages, then rerun the [installation command](../../README.md#install-on-linux). On Ubuntu or Kubuntu the installer can install the module and matching headers.
+- **Cannot connect to Docker** — Start Docker Engine and ensure your desktop user can run `docker info` ([Docker setup & permissions](docker-setup.md)). You can also rerun the installer and choose **Desktop**.
