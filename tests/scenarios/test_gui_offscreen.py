@@ -10,13 +10,14 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import QSettings, QSize, QTranslator
 from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QPushButton, QSpinBox
 
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
-from frame_forge.ui.main_window import MainWindow
+from frame_forge.ui.main_window import MainWindow, run_gui
 
 
 def _find_button(window: MainWindow, label: str) -> QPushButton:
@@ -39,10 +40,113 @@ def test_main_window_offscreen_construct_apply_close(tmp_path, monkeypatch, lang
     window = MainWindow(config, store, preset)
     assert window.mirror_preview.text() == mirror
     assert effects in [window.tabs.tabText(i) for i in range(window.tabs.count())]
+    reset = window.reset_lighting_button
+    expected_label, expected_hdr = {
+        "en": ("Restore AI Relighting && Image Tune Defaults", "Warm Studio (Wooden)"),
+        "de": ("KI-Beleuchtung && Bildkorrektur auf Standard setzen", "Warmes Studio (Holz)"),
+    }[language]
+    assert reset.text() == expected_label
+    assert f"{expected_hdr}, 65%" in reset.toolTip()
     assert window.source_combo.currentData() == "camera"
     window._load_preset(preset.name)
     window.close()
     app.processEvents()
+
+
+def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.i18n._language", "en")
+    monkeypatch.setattr("signal.signal", Mock())
+    settings_path = str(tmp_path / "language.ini")
+    monkeypatch.setattr(
+        "frame_forge.ui.main_window.QSettings",
+        lambda *_args: QSettings(settings_path, QSettings.Format.IniFormat),
+    )
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    store = PresetStore(paths.presets_dir)
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
+
+    def launch(language: str, label: str, next_language: str | None = None) -> None:
+        existing_translators = set(app.findChildren(QTranslator))
+
+        def verify_window() -> int:
+            window = next(
+                widget for widget in app.topLevelWidgets()
+                if isinstance(widget, MainWindow) and widget.isVisible()
+            )
+            try:
+                selector = next(combo for combo in window.findChildren(QComboBox) if combo.findData("de") >= 0)
+                assert selector.currentData() == language
+                assert window.activate_button.text() == label
+                if next_language is not None:
+                    selector.setCurrentIndex(selector.findData(next_language))
+                    assert window.activate_button.text() == label
+                return 0
+            finally:
+                window.close()
+
+        monkeypatch.setattr(app, "exec", verify_window)
+        try:
+            assert run_gui(config, store, Preset()) == 0
+        finally:
+            for translator in set(app.findChildren(QTranslator)) - existing_translators:
+                app.removeTranslator(translator)
+                translator.deleteLater()
+
+    launch("en", "Activate", "de")
+    launch("de", "Aktivieren", "en")
+    launch("en", "Activate")
+
+
+def test_window_size_is_restored_within_available_screen(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    path = str(tmp_path / "settings.ini")
+    settings = QSettings(path, QSettings.Format.IniFormat)
+    monkeypatch.setattr(
+        "frame_forge.ui.main_window.QSettings",
+        lambda *_args: QSettings(path, QSettings.Format.IniFormat),
+    )
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    store = PresetStore(paths.presets_dir)
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
+
+    def open_window():
+        window = MainWindow(config, store, Preset())
+        window.show()
+        return window
+
+    window = open_window()
+    try:
+        available = window.screen().availableGeometry().size()
+        frame = window.frameGeometry().size() - window.size()
+        assert window.size() == QSize(1360, 860).boundedTo(available - frame)
+        chosen = window.size() - QSize(100, 100)
+        window.resize(chosen)
+    finally:
+        window.close()
+
+    window = open_window()
+    try:
+        assert window.size() == chosen
+    finally:
+        window.close()
+
+    settings.setValue("window_size", available + QSize(1000, 1000))
+    window = open_window()
+    try:
+        assert window.frameGeometry().size() == available
+        scroll = window.centralWidget()
+        scroll.ensureWidgetVisible(window.reset_crop_button)
+        viewport = scroll.viewport()
+        control = window.reset_crop_button
+        assert viewport.rect().contains(control.mapTo(viewport, control.rect().center()))
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
@@ -669,12 +773,23 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         assert fx.color_temp == pytest.approx(0.35)
         assert fx.sharpen_amount == pytest.approx(0.50)
 
-        # Reset Lighting & Image Tune button restores clean defaults without touching blur/mic
+        # Restore the defaults for both groups while preserving the rest of the preset.
         window.reset_lighting_button.click()
-        assert window.preset.effects.relight_enabled is False
-        assert window.preset.effects.image_tune_enabled is False
-        assert window.preset.effects.blur_mode == "studio_dim"
-        assert window.preset.effects.eye_contact_mic_source == "Terra HD1080PC Camera Analog Stereo"
+        assert window.preset.effects == replace(
+            fx,
+            relight_enabled=False,
+            relight_hdr="wooden_studio",
+            relight_alpha=0.65,
+            relight_pan_deg=0,
+            relight_brightness=1.0,
+            image_tune_enabled=False,
+            shadow_lift=0.0,
+            color_temp=0.0,
+            sharpen_amount=0.0,
+        )
+        assert window.relight_hdr_combo.currentData() == "wooden_studio"
+        assert window.relight_alpha_label.text() == "65%"
+        assert window.shadow_lift_label.text() == "0%"
     finally:
         window.close()
         app.processEvents()
@@ -843,5 +958,66 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(tmp_path, monkey
     assert "Files verified" in panel.status.text() and panel.start.isEnabled()
     assert panel.env_file.stat().st_mode & 0o777 == 0o600
     assert panel.env_file.read_text() == "KEEP=value\nNGC_API_KEY=test-secret\n"
+    panel.close()
+    app.processEvents()
+
+
+def test_portable_model_setup_progress_and_outcomes(tmp_path, monkeypatch):
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    from frame_forge.effects.base import EffectCapabilities
+    from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING
+    from frame_forge.ui.models_setup import ModelsSetup
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda index: ("", None))
+    app = QApplication.instance() or QApplication([])
+    panel = ModelsSetup(RuntimeConfig(resolve_paths(tmp_path / "local")))
+    panel.set_capabilities(EffectCapabilities(False, False))
+    assert "CPU Background Model" in panel.portable.text()
+    assert not panel.start.isEnabled()
+    panel.show()
+    worker = tmp_path / "model-worker"
+    worker.touch(mode=0o700)
+    monkeypatch.setattr("frame_forge.ui.models_setup.sys.executable", str(worker))
+
+    def run_worker(commands):
+        worker.write_text("#!/bin/sh\n" + commands)
+        loop = QEventLoop()
+        timeout = QTimer()
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(loop.quit)
+        panel.setup_stopped.connect(loop.quit)
+        panel.portable.click()
+        assert panel.progress.isVisible() and panel.progress.maximum() == 0
+        timeout.start(5000)
+        loop.exec()
+        panel.setup_stopped.disconnect(loop.quit)
+        assert not panel.running and panel.progress.isHidden() and panel.portable.isEnabled()
+
+    progress = []
+
+    def sample_progress(value):
+        if panel.progress.maximum():
+            progress.append(value)
+            if value == 123:
+                panel.cancel.click()
+
+    panel.progress.valueChanged.connect(sample_progress)
+    run_worker(f"echo {DOWNLOAD_PROGRESS}123\nsleep 30\n")
+    assert progress == [123]
+    assert "canceled" in panel.status.text()
+
+    run_worker(f"echo {DOWNLOAD_PROGRESS}{SIZE}\necho {VERIFYING}\n")
+    assert progress[-1] == SIZE
+    assert "verified" in panel.status.text() and "reopen" in panel.status.text()
+
+    panel._in_docker = True
+    run_worker("exit 0\n")
+    assert "same Docker launcher or Compose command" in panel.status.text()
+
+    run_worker("echo 'integrity check failed' >&2\nexit 1\n")
+    assert "Setup failed" in panel.status.text()
+    assert "integrity check failed" in panel.log.toPlainText()
     panel.close()
     app.processEvents()

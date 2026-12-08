@@ -99,7 +99,7 @@ class LiveCameraSource:
         elif self.usb_watchdog_enabled and self._preferred_was_numbered:
             resolved = self._resolve_same_usb_camera()
         else:
-            resolved = resolve_camera_path(self.preferred_device)
+            resolved = resolve_camera_path(self.preferred_device, quiet=quiet)
         if resolved is None:
             self._wait_for_camera()
             return

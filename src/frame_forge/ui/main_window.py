@@ -9,8 +9,17 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QLibraryInfo, QSettings, QSignalBlocker, Qt, QTimer, QTranslator, Signal
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtCore import (
+    QLibraryInfo,
+    QSettings,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QTimer,
+    QTranslator,
+    Signal,
+)
+from PySide6.QtGui import QGuiApplication, QIcon, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -64,6 +73,7 @@ from frame_forge.ui.preview_widget import PreviewWidget
 from frame_forge.ui.theme import apply_theme
 
 log = get_logger("ui.main_window")
+DEFAULT_WINDOW_SIZE = QSize(1360, 860)
 
 
 class MainWindow(QMainWindow):
@@ -87,7 +97,6 @@ class MainWindow(QMainWindow):
         icon_path = Path(__file__).resolve().parents[1] / "assets" / "frame-forge.png"
         if icon_path.is_file():
             self.setWindowIcon(QIcon(str(icon_path)))
-        self.resize(1360, 860)
         self.config = config
         self.store = preset_store
         self.preset = initial_preset.sanitized()
@@ -111,6 +120,7 @@ class MainWindow(QMainWindow):
         self._last_capabilities = None
         self._build_ui()
         self._sync_ui(refresh_audio=True)
+        self._restore_window_size()
 
         start_mode = "camera"
         if initial_source == "sample_loop":
@@ -245,9 +255,22 @@ class MainWindow(QMainWindow):
         scroll.setWidget(content)
         return scroll
 
+    def _restore_window_size(self) -> None:
+        size = QSettings("Frame Forge", "Frame Forge").value("window_size")
+        if not isinstance(size, QSize) or size.isEmpty():
+            size = DEFAULT_WINDOW_SIZE
+        self.resize(size)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        screen = self.screen()
+        if not event.spontaneous() and screen is not None:
+            frame_size = self.frameGeometry().size() - self.size()
+            available_size = screen.availableGeometry().size() - frame_size
+            self.resize(self.size().boundedTo(available_size))
+        super().showEvent(event)
+
     def _build_ui(self) -> None:
         root = QWidget()
-        self.setCentralWidget(root)
         layout = QVBoxLayout(root)
         top = QHBoxLayout()
         layout.addLayout(top)
@@ -345,6 +368,7 @@ class MainWindow(QMainWindow):
         self._build_audio_tab()
         self.models_setup = ModelsSetup(self.config)
         self.tabs.addTab(self._wrap_scroll(self.models_setup), tr("Models && Setup"))
+        self.setCentralWidget(self._wrap_scroll(root))
         self._update_capabilities()
 
     def _build_effects_tab(self) -> None:
@@ -490,7 +514,15 @@ class MainWindow(QMainWindow):
         t_form.addRow(tr("Post-crop sharpen"), self._pair_row(self.sharpen_amount, self.sharpen_amount_label))
         vbox.addWidget(tune_box)
 
-        self.reset_lighting_button = QPushButton(tr("Reset Lighting && Image Tune"))
+        self.reset_lighting_button = QPushButton(tr("Restore AI Relighting && Image Tune Defaults"))
+        self.reset_lighting_button.setToolTip(
+            tr(
+                "Turns off AI Relighting and Image Tune in the current preset.\n"
+                "AI Relighting: Warm Studio (Wooden), 65% mix, 0° angle, 100% subject brightness.\n"
+                "Image Tune: 0% shadow lift, 0 color temperature, 0% sharpening.\n"
+                "Camera controls, other effects, crop and audio settings are kept."
+            )
+        )
         self.reset_lighting_button.clicked.connect(self._reset_lighting_and_tune)
         vbox.addWidget(self.reset_lighting_button)
         vbox.addStretch(1)
@@ -1203,7 +1235,7 @@ class MainWindow(QMainWindow):
         self.models_setup.set_capabilities(caps)
         for group, available, title, requirement in (
             (self.eye_group, caps.eye_contact_available, tr("Eye Contact"), "NVIDIA AR SDK"),
-            (self.blur_group, caps.blur_available, tr("Background"), tr("VideoFX, TensorRT MODNet or laptop background model")),
+            (self.blur_group, caps.blur_available, tr("Background"), tr("VideoFX, TensorRT MODNet or CPU background model")),
             (self.relight_group, caps.relighting_available, tr("NVIDIA AI Video Relighting"), tr("VideoFX relighting")),
         ):
             enabled = available is True
@@ -1249,6 +1281,7 @@ class MainWindow(QMainWindow):
         if self.record_thread:
             self.record_thread.join()
         self.controller.shutdown()
+        QSettings("Frame Forge", "Frame Forge").setValue("window_size", self.normalGeometry().size())
         event.accept()
 
 

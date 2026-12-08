@@ -124,7 +124,16 @@ hdrs=({aft_lounge,cobblestone_street_night,glasshouse_interior,little_paris_eiff
 ready() { [[ -f "$dest/$1" && -s "$dest/$1" ]]; }
 auth_dir=
 stage=
+progress_pid=
+stop_progress() {
+    if [[ -n $progress_pid ]]; then
+        kill "$progress_pid" 2>/dev/null || true
+        wait "$progress_pid" 2>/dev/null || true
+        progress_pid=
+    fi
+}
 cleanup() {
+    stop_progress
     if [[ -n "$auth_dir" ]]; then rm -rf -- "$auth_dir"; fi
     if [[ -n "$stage" ]]; then rm -rf -- "$stage"; fi
 }
@@ -192,10 +201,20 @@ with open("/opt/nim/etc/default/model_manifest.yaml") as manifest:
             break
 ' "$cap")
         [[ "$profile" =~ ^[0-9a-f]{64}$ ]] || die "No model profile for GPU $gpu (SM $sm) in $image."
+        echo "Downloading the NVIDIA model profile for SM $sm. This can take several minutes."
+        # The profile tool can emit credentials in diagnostics. Report elapsed time independently.
+        (
+            SECONDS=0
+            while sleep 15 >/dev/null 2>&1; do
+                printf 'Still downloading NVIDIA models (%ds elapsed).\n' "$SECONDS"
+            done
+        ) &
+        progress_pid=$!
         NGC_API_KEY="$NGC_API_KEY" "${run[@]}" -e NGC_API_KEY -e HOME=/out \
             --entrypoint create-model-store "$image" --profile "$profile" --model-store /out/store \
             --model-cache-path /out/cache --direct >/dev/null 2>&1 ||
             die "NGC model download failed for SM $sm. Check model access, network and free space."
+        stop_progress
         for file in "${missing[@]}"; do
             local model
             model=$(find -L "$work/store" -type f -name "$file" -print -quit)
@@ -242,7 +261,9 @@ if ((!verify)); then
     if ! ready "$onnx"; then
         prepare
         echo "Downloading MODNet FP16 ONNX"
-        curl -fsSL --retry 2 -o "$stage/modnet.onnx" \
+        curl_progress=(--silent)
+        if [[ -t 2 ]]; then curl_progress=(--progress-bar); fi
+        curl -fSL "${curl_progress[@]}" --retry 2 -o "$stage/modnet.onnx" \
             https://huggingface.co/onnx-community/modnet-webnn/resolve/6af52070d14deafc5e55ce6cc4d752a322cdff76/onnx/model_fp16.onnx
         (cd "$stage" && echo '25f165da9bfd30830a575f1f0490f1acd995975cb349bc02f3d79332e1fe5cf6  modnet.onnx' | sha256sum -c -)
         publish "$stage/modnet.onnx" "$onnx"

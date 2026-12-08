@@ -13,15 +13,40 @@ ask() { printf '%s ' "$1" >&2; IFS= read -r answer || die "Input ended."; }
 yesno() { ask "$1 [y/N]"; [[ ${answer,,} == y || ${answer,,} == yes ]]; }
 
 choose_dir() {
-    ask "$1 [$2]"
+    printf '%s\nDefault: %s\n' "$1" "$2" >&2
+    ask "Press Enter to use the default, or type a path (spaces are allowed):"
     local path=${answer:-$2}
     case "$path" in '~') path=$HOME ;; '~/'*) path="$HOME/${path:2}" ;; esac
     selected=$(realpath -ms -- "$path")
     if [[ ! -d $selected ]]; then
-        yesno "Create $selected?" || die "Directory creation declined."
+        ask "Create directory \"$selected\"? [Y/n]"
+        case ${answer,,} in
+            ''|y|yes) ;;
+            *) die "Directory creation declined." ;;
+        esac
         mkdir -p -- "$selected"
     fi
     [[ -w $selected ]] || die "Directory is not writable: $selected"
+}
+
+check_docker() {
+    local detail
+    if ! command -v docker >/dev/null; then
+        printf '%s\n' "Docker is missing. Install Docker Engine: https://docs.docker.com/engine/install/" >&2
+        return 1
+    fi
+    if detail=$(LC_ALL=C docker info --format '{{.ServerVersion}}' 2>&1); then return 0; fi
+    printf 'Docker reported:\n%s\n' "$detail" >&2
+    case ${detail,,} in
+        *'permission denied'*|*'access denied'*|*'operation not permitted'*|*'unauthorized'*)
+            printf '%s\n' \
+                "This session cannot access Docker. Review https://docs.docker.com/engine/install/linux-postinstall/ or ask your administrator." \
+                "After a change to your Docker access, sign out and back in. In a new terminal, run 'docker info' as your desktop user. Rerun setup once it shows a Server section." >&2 ;;
+        *)
+            printf '%s\n' \
+                "Cannot reach the Docker Engine. Start Docker, check 'docker context show' (and DOCKER_HOST if set), then run 'docker info' as your desktop user before retrying." >&2 ;;
+    esac
+    return 1
 }
 
 # The loopback driver exposes format and max_openers in its virtual sysfs devices.
@@ -143,7 +168,16 @@ write_launcher() {
     chmod 644 "$tmp"
     mv -fT -- "$tmp" "$entry"
     printf '%s\n' "$data" > "$config/data-dir"
-    echo "Open Frame Forge from your application menu."
+}
+
+show_first_start() {
+    printf 'Open Frame Forge from your application menu, or run:\n  %q\n' "$config/start-$mode"
+    if [[ $mode == docker ]]; then
+        printf 'Docker command:\n  '
+        printf '%q ' "${launch[@]}"; printf '\n'
+    fi
+    echo "Select Live Camera and choose your physical camera under Camera (V4L2) to see its preview."
+    echo "Select Activate when you want to send Frame Forge video to the virtual camera."
 }
 
 native_libraries() {
@@ -190,6 +224,7 @@ native_install() {
     uv sync --project "$project" --locked --no-dev --inexact
     native_libraries "$project/.venv"
     local app=$project/.venv/bin/frame-forge
+    [[ -x $app ]] || die "Missing application launcher at $app"
     launch=(env "PATH=$project/.venv/bin:$PATH" "FRAME_FORGE_LOCAL_DIR=$data" "FRAME_FORGE_LOGS_DIR=$data/logs"
         "FRAME_FORGE_VCAM_DEVICE=$camera" "$app")
     write_launcher
@@ -201,27 +236,43 @@ import os
 name, cap = cuda_device(int(os.getenv("FRAME_FORGE_GPU_ID", "0")))
 if cap in _STUDIO_PROFILES: print(name)')
     if [[ -n $gpu ]]; then
-        echo "Supported GPU: $gpu"
+        echo "Studio-compatible NVIDIA GPU: $gpu"
         if ! FRAME_FORGE_LOCAL_DIR="$data" "$project/scripts/setup_nvidia_local.sh" --verify >/dev/null 2>&1 &&
-            yesno "Download missing NVIDIA models now? This requires Docker, gcc and an NGC key."; then
-            local key
-            printf 'NGC key (hidden; press Enter to skip): ' >&2
-            IFS= read -rs key
-            printf '\n'
-            if [[ -n $key ]]; then
-                command -v docker >/dev/null && docker info >/dev/null 2>&1 ||
-                    die "Base installation complete. Install Docker before downloading Studio models."
-                if ! command -v gcc >/dev/null; then
-                    command -v apt-get >/dev/null && yesno "Install the compiler for Studio effects using sudo apt?" ||
-                        die "Base installation complete. Install gcc and libc headers for Studio effects."
-                    sudo apt-get install -y build-essential
-                fi
-                uv sync --project "$project" --locked --no-dev --extra rtx
-                FRAME_FORGE_LOCAL_DIR="$data" NGC_API_KEY="$key" "$project/scripts/setup_nvidia_local.sh"
+            yesno "Download NVIDIA Studio files for Eye Contact, GPU background effects and AI Relighting now? Requires Docker for the download, gcc with libc headers, and an NGC Catalog key."; then
+            if ! install_native_models "$project"; then
+                echo "Desktop base setup completed. NVIDIA Studio setup did not finish." >&2
+                echo "Troubleshoot the error above, then rerun the installer to retry NVIDIA Studio setup."
+                show_first_start
+                return 1
             fi
         fi
     fi
-    echo "Optional models can be installed later in Models & Setup."
+    echo "Manage optional models in Models & Setup."
+    echo "Frame Forge desktop setup is complete."
+    show_first_start
+}
+
+install_native_models() {
+    local project=$1 key
+    printf 'NGC Catalog key (hidden, press Enter to skip): ' >&2
+    IFS= read -rs key || die "Input ended."
+    printf '\n'
+    if [[ -z $key ]]; then
+        echo "NVIDIA Studio download skipped."
+        return 0
+    fi
+    check_docker || return 1
+    if ! command -v gcc >/dev/null; then
+        if ! command -v apt-get >/dev/null || ! yesno "Install the compiler for Studio effects using sudo apt?"; then
+            echo "Install gcc and libc headers before retrying Studio setup." >&2
+            return 1
+        fi
+        sudo apt-get install -y build-essential || return 1
+    fi
+    echo "Installing the NVIDIA runtime, then downloading and verifying Studio files. Downloads and the local model build can take several minutes."
+    uv sync --project "$project" --locked --no-dev --extra rtx || return 1
+    FRAME_FORGE_LOCAL_DIR="$data" NGC_API_KEY="$key" "$project/scripts/setup_nvidia_local.sh" || return 1
+    echo "NVIDIA Studio files verified. Open Frame Forge to load them. If it is already open, close it and start it again."
 }
 
 # Both output formats consume these same typed lists. Environment entries contain
@@ -348,7 +399,9 @@ configure_docker_gpu() {
         esac
     done < <(nvidia-smi --query-gpu=uuid,name,compute_cap --format=csv,noheader 2>/dev/null)
     ((${#supported[@]})) || return 0
-    yesno "Enable NVIDIA GPU access and the on-demand Studio download helper?" || return 0
+    echo "NVIDIA Studio adds Eye Contact, GPU background effects and AI Relighting. GPU access in Docker requires the NVIDIA Container Toolkit."
+    echo "If enabled, use your NGC Catalog key in Models & Setup to download the Studio files inside Frame Forge."
+    yesno "Enable NVIDIA GPU access and prepare the optional Studio download?" || return 0
     if ((${#supported[@]} > 1)); then
         ask "Which GPU should Frame Forge use? [1]"
         choice=${answer:-1}
@@ -431,7 +484,6 @@ YAML
         cmp -s "$tmp/$file" "$folder/$file" || mv -T -- "$tmp/$file" "$folder/$file"
     done
     launch=(docker compose --project-directory "$folder" --env-file "$folder/.env" -f "$folder/compose.yaml" up)
-    printf 'To start from a terminal:\n  cd %q && docker compose up\n' "$folder"
 }
 
 docker_install() {
@@ -456,10 +508,10 @@ docker_install() {
         docker run "${args[@]}" --entrypoint sh "$image" -ec "$device_check" sh "$camera" ||
             die "The container could not access $camera. Check the image, device and Docker permissions."
         launch=(docker run "${args[@]}" "$image")
-        printf 'Copy this command to start Frame Forge:\n'
-        printf '%q ' "${launch[@]}"; printf '\n'
     fi
     write_launcher
+    echo "Frame Forge Docker setup is complete."
+    show_first_start
 }
 
 main() {
@@ -467,12 +519,13 @@ main() {
     [[ $EUID -ne 0 ]] || die "Run as your desktop user. The camera step requests sudo if needed."
     [[ $# == 0 ]] || die "Usage: bash install.sh [--camera-only]"
     echo "Desktop installs the native application. Docker keeps the application and its dependencies in a container."
+    echo "Both include the camera preview, Image Tune and fault simulation without AI downloads."
+    echo "Background Blur and Studio Dim can run on CPU with the optional Portable ONNX background model in Models & Setup. That download needs no NVIDIA GPU or key."
     ask "Install [1] Desktop or [2] Docker?"
     case "${answer,,}" in
         1|desktop) mode=desktop ;;
         2|docker) mode=docker
-            command -v docker >/dev/null || die "Docker is missing. Install it from https://docs.docker.com/engine/install/ and rerun this installer."
-            docker info >/dev/null 2>&1 || die "Cannot connect to Docker. Start the daemon and check your user's access, then rerun." ;;
+            check_docker || return 1 ;;
         *) die "Select 1 or 2." ;;
     esac
     mkdir -p -- "$config"

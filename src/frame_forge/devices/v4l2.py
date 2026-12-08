@@ -127,7 +127,12 @@ def list_capture_cameras(exclude_devices: tuple[str, ...] = ()) -> list[CameraDe
     return devices
 
 
-def resolve_camera_path(preferred: str = DEFAULT_CAMERA_BY_ID, exclude_devices: tuple[str, ...] = ()) -> str | None:
+def resolve_camera_path(
+    preferred: str = DEFAULT_CAMERA_BY_ID,
+    exclude_devices: tuple[str, ...] = (),
+    *,
+    quiet: bool = False,
+) -> str | None:
     """Resolve camera device path: 'auto' discovers the first physical USB/V4L2 capture camera."""
     cleaned = (preferred or "").strip()
     if cleaned.lower() not in {"", "auto"}:
@@ -136,7 +141,8 @@ def resolve_camera_path(preferred: str = DEFAULT_CAMERA_BY_ID, exclude_devices: 
     cameras = list_capture_cameras(exclude_devices=exclude_devices)
     if cameras:
         cam = cameras[0]
-        log.info("Auto-detected V4L2 camera: %s -> %s (%s)", cam.path, cam.real_device, cam.name)
+        if not quiet:
+            log.info("Auto-detected V4L2 camera: %s -> %s (%s)", cam.path, cam.real_device, cam.name)
         return cam.path
     return None
 
