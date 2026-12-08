@@ -1,7 +1,11 @@
 ![Frame Forge](docs/images/frame-forge-github-banner.jpg)
 
-**Like [EasyEffects](https://github.com/wwmm/easyeffects), for Linux video calls.**
-Frame Forge gives you a native Linux desktop window to pre-crop your webcam, tune hardware V4L2 camera controls, blur or dim your background, and optionally run **NVIDIA RTX Eye Contact & AI Studio Relighting** — 100% locally on your computer, exposed as **Frame Forge Camera** for Zoom, Teams, Discord, and browsers.
+**Like [EasyEffects](https://github.com/wwmm/easyeffects), for Linux video calls — 100% local on your PC.**
+Frame Forge gives you a native Linux desktop window to pre-crop your webcam, tune hardware V4L2 camera controls, blur or dim your background, and optionally run **NVIDIA RTX Eye Contact & AI Studio Relighting**, exposed as **Frame Forge Camera** for Zoom, Teams, Discord, and browsers.
+
+**[What works on your PC](#what-works-on-your-machine)** · **[Install (1 Command)](#install-on-linux)** · **[First Call in 3 Steps](#first-call-in-3-steps)** · **[Guides & Docs](#guides--reference)**
+
+---
 
 ## What works on your machine?
 
@@ -9,7 +13,7 @@ Frame Forge gives you a native Linux desktop window to pre-crop your webcam, tun
 | --- | --- | --- |
 | **1. Base App**<br>*(any Linux PC)* | Live preview & **Split Before / After**, Stage-1 Pre-Crop, V4L2 webcam hardware sliders, Image Tune, Sample Loop, YAML presets & **Frame Forge Camera** (`v4l2loopback`) | **None** — 0 extra downloads, no NVIDIA GPU, no Docker, no API key |
 | **2. CPU Background**<br>*(any laptop or desktop)* | **Background Blur (Bokeh)** & **Studio Dim** on CPU (~6 MB 1-click download in **Models & Setup**, loads live without restart) | **None** — no NVIDIA GPU, no Docker, no API key ([details](docs/setup/laptop-blur.md)) |
-| **3. NVIDIA RTX Studio Pack**<br>*(optional advanced AI)* | **Eye Contact** (with optional Mic Gate), **GPU Background Blur / Studio Dim** & **AI Video Relighting** (0 ms live switching) | **Requires all 3:**<br>1. **Supported NVIDIA RTX GPU** *(see list below)*<br>2. **[Docker Engine + user access](docs/setup/docker-setup.md)** *(verified via `docker info`)*<br>3. **[Free personal NVIDIA NGC key](docs/setup/ngc-key-setup.md)** *(~2 min, no credit card)* |
+| **3. NVIDIA RTX Studio Pack**<br>*(optional advanced AI)* | **Eye Contact** (with optional Mic Gate), **GPU Background Blur / Studio Dim** & **AI Video Relighting** (0 ms live switching) | **Requires all 3:**<br>1. **Supported NVIDIA RTX GPU** *(see list below)*<br>2. **[Docker Engine + user access](docs/setup/docker-setup.md)** *(verified via `docker info`)*<br>3. **[Free personal NVIDIA NGC key](docs/setup/ngc-key-setup.md)** *(one-time download only — video stays **100% local**)* |
 
 <details>
 <summary><b>Does my graphics card support the NVIDIA RTX Studio Pack?</b></summary>
@@ -34,21 +38,18 @@ If the number at the end is `7.5`, `8.6`, `8.9`, or `12.0`, your GPU is supporte
 
 </details>
 
-> **Optional audio companion:** If [EasyEffects](https://github.com/wwmm/easyeffects) is installed, Frame Forge presets can automatically switch your EasyEffects audio preset and default PipeWire microphone/headphones together with your camera look. Completely optional.
+> **Optional audio companion:** If [EasyEffects](https://github.com/wwmm/easyeffects) is installed, Frame Forge presets can automatically switch your EasyEffects audio preset and default PipeWire microphone/headphones together with your camera look.
 
 ## Install on Linux
 
-> [!TIP]
-> **No manual ZIP or source-code download needed.** Run the single command below in a terminal — it downloads the latest release, sets up the virtual camera, and adds **Frame Forge** to your Linux application menu. *(Only clone the repository if you want to [develop or test from source](docs/development.md).)*
-
-You need a Linux desktop (Wayland or X11) with `bash`, `curl`, a webcam, and internet access during setup. On Ubuntu and Kubuntu, the installer can install `v4l2loopback` automatically (asks for `sudo`); on other distributions, install `v4l2loopback` for your running kernel if prompted.
+Paste into a terminal and press **Enter** — installs the latest release, sets up the virtual camera, and adds **Frame Forge** to your Linux application menu:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SirNoName2705/frame-forge/main/install.sh | bash
 ```
 
-- **Recommended (`1 — Desktop`):** Type **`1`** and press **Enter** to accept the suggested `[Y/n]` defaults and folders. You can skip the optional NVIDIA Studio download with **Enter** and trigger it anytime later inside the app.
-- **Container option (`2 — Docker`):** Choose **`2`** if you prefer keeping Python and app libraries inside a container (still opens the native desktop window and adds an app-menu launcher). Requires [Docker Engine with user permissions](docs/setup/docker-setup.md) → [Installer flow & Docker options](docs/setup/installer-flow.md).
+- **Recommended (`1 — Desktop`):** Type **`1`** and press **Enter** to accept the suggested `[Y/n]` defaults and folders. *(On Ubuntu/Kubuntu, setup can install `v4l2loopback` via `sudo`; on other distros, install `v4l2loopback` for your kernel if asked.)*
+- **Container option (`2 — Docker`):** Choose **`2`** to keep Python and app libraries inside a container while still opening the native desktop window. Requires [Docker Engine with user permissions](docs/setup/docker-setup.md) → [Installer flow](docs/setup/installer-flow.md).
 
 ## First call in 3 steps
 
