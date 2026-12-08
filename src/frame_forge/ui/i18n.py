@@ -23,6 +23,12 @@ _GERMAN = {
     "Settings": "Einstellungen",
     "Appearance && Language": "Darstellung && Sprache",
     "Language": "Sprache",
+    "Restart required": "Neustart erforderlich",
+    "Restart now": "Jetzt neu starten",
+    "Restart later": "Später neu starten",
+    "Language saved. Restart Frame Forge now to apply the new interface language?": (
+        "Sprache gespeichert. Frame Forge jetzt neu starten, um die neue Oberflächensprache zu übernehmen?"
+    ),
     "Color scheme": "Farbschema",
     "System default": "Systemstandard",
     "Light": "Hell",

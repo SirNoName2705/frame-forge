@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import threading
 from dataclasses import replace
 from functools import partial
@@ -75,6 +77,7 @@ from frame_forge.presets import (
 from frame_forge.ui.i18n import current_language, set_language, tr
 from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.preview_widget import PreviewWidget
+from frame_forge.ui.restart_dialog import prompt_restart
 from frame_forge.ui.theme import apply_theme
 
 log = get_logger("ui.main_window")
@@ -107,6 +110,8 @@ class MainWindow(QMainWindow):
         self.settings_store = AppSettingsStore(config.paths.config_dir / "app.yaml")
         self._settings = app_settings or self.settings_store.load()
         self._theme = theme or self._settings.theme
+        self.restart_requested = False
+        self._changed_cli_settings: set[str] = set()
         self._reset_window_geometry: QSize | None = None
         self.store = preset_store
         self.preset = initial_preset.sanitized()
@@ -416,12 +421,19 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._wrap_scroll(tab), tr("Settings"))
 
     def _change_language(self) -> None:
-        self.settings_store.update(language=self.language_combo.currentData())
+        language = self.language_combo.currentData()
+        self.settings_store.update(language=language)
+        self._changed_cli_settings.add("--language")
+        if language != current_language() and prompt_restart(
+            self, tr("Language saved. Restart Frame Forge now to apply the new interface language?")
+        ):
+            self.request_restart()
 
     def _change_theme(self) -> None:
         theme = self.theme_combo.currentData()
         apply_theme(QApplication.instance(), theme)
         self.settings_store.update(theme=theme)
+        self._changed_cli_settings.add("--theme")
 
     def _reset_window_size(self) -> None:
         if self.isMaximized() or self.isFullScreen():
@@ -1327,6 +1339,10 @@ class MainWindow(QMainWindow):
         self.activate_button.setText(tr("Deactivate") if metrics.active else tr("Activate"))
         self.mic_level.setText(f"{metrics.mic_level_db:.1f} dB · {tr('SPEAKING') if metrics.mic_speaking else tr('quiet')}")
 
+    def request_restart(self) -> None:
+        self.restart_requested = True
+        self.close()
+
     def closeEvent(self, event) -> None:
         if self.models_setup.running:
             self.tabs.setCurrentWidget(self._models_setup_tab)
@@ -1347,6 +1363,25 @@ class MainWindow(QMainWindow):
                 window_height=max(size.height(), MIN_WINDOW_SIZE[1]),
             )
         event.accept()
+
+
+def _restart_arguments(argv: list[str], changed_settings: set[str]) -> list[str]:
+    arguments = iter(argv)
+    clean_argv = []
+    for argument in arguments:
+        if argument == "--":
+            clean_argv.extend((argument, *arguments))
+            break
+        option, equals, _ = argument.partition("=")
+        # argparse accepts unambiguous abbreviations of long options.
+        if len(option) > 2 and option.startswith("--") and any(
+            setting.startswith(option) for setting in changed_settings
+        ):
+            if not equals:
+                next(arguments, None)
+            continue
+        clean_argv.append(argument)
+    return clean_argv
 
 
 def run_gui(
@@ -1391,4 +1426,9 @@ def run_gui(
     signal.signal(signal.SIGINT, _request_close)
     signal.signal(signal.SIGTERM, _request_close)
     window.show()
-    return app.exec()
+    exit_code = app.exec()
+    if window.restart_requested:
+        os.environ.pop("_FRAME_FORGE_ENV_BOOTSTRAPPED", None)
+        clean_argv = _restart_arguments(sys.argv[1:], window._changed_cli_settings)
+        os.execv(sys.executable, [sys.executable, "-m", "frame_forge", *clean_argv])
+    return exit_code

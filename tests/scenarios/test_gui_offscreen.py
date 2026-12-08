@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -11,9 +13,17 @@ import yaml
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QSettings, QSize, QTranslator
+from PySide6.QtCore import QSettings, QSize, QTimer, QTranslator
 from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import QApplication, QComboBox, QInputDialog, QPushButton, QSpinBox
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QInputDialog,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QWidget,
+)
 
 from frame_forge.app_settings import AppSettings, AppSettingsStore
 from frame_forge.config import RuntimeConfig, resolve_paths
@@ -21,6 +31,7 @@ from frame_forge.devices.audio_hooks import AudioNode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
 from frame_forge.ui.main_window import MainWindow, run_gui
+from frame_forge.ui.restart_dialog import prompt_restart
 
 
 @pytest.fixture(autouse=True)
@@ -75,6 +86,13 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
     settings_path = paths.config_dir / "app.yaml"
     config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
 
+    def restart_later(window, _reason):
+        assert yaml.safe_load(settings_path.read_text())["language"] == window.language_combo.currentData()
+        return False
+
+    prompt = Mock(side_effect=restart_later)
+    monkeypatch.setattr("frame_forge.ui.main_window.prompt_restart", prompt)
+
     def launch(expected_language: str, label: str, next_language: str | None = None, **overrides) -> None:
         existing_translators = set(app.findChildren(QTranslator))
 
@@ -89,7 +107,14 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
                 assert window.activate_button.text() == label
                 assert window.theme_combo.currentData() == overrides.get("theme", "auto")
                 if next_language is not None:
+                    shutdown = Mock(wraps=window.controller.shutdown)
+                    monkeypatch.setattr(window.controller, "shutdown", shutdown)
                     selector.setCurrentIndex(selector.findData(next_language))
+                    prompt.assert_called_once()
+                    prompt.reset_mock()
+                    assert window.isVisible()
+                    assert not window.restart_requested
+                    shutdown.assert_not_called()
                     assert window.activate_button.text() == label
                     assert yaml.safe_load(settings_path.read_text())["language"] == next_language
                 return 0
@@ -110,6 +135,83 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
     saved = yaml.safe_load(settings_path.read_text())
     assert (saved["language"], saved["theme"]) == ("en", "auto")
     launch("en", "Activate")
+
+
+@pytest.mark.parametrize("change_theme", [False, True])
+def test_window_language_restart_closes_then_reexecs(tmp_path, monkeypatch, change_theme) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("_FRAME_FORGE_ENV_BOOTSTRAPPED", "1")
+    monkeypatch.setattr("frame_forge.ui.i18n._language", "en")
+    monkeypatch.setattr("signal.signal", Mock())
+    argv = ["frame-forge", "--language", "en", "--preset", "Normal Meeting", "--language=en", "--theme=dark"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr("frame_forge.ui.main_window.prompt_restart", Mock(return_value=True))
+    monkeypatch.setattr("frame_forge.ui.main_window.apply_theme", Mock())
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
+
+    def close_window_for_restart() -> int:
+        window = next(
+            widget for widget in app.topLevelWidgets()
+            if isinstance(widget, MainWindow) and widget.isVisible()
+        )
+        shutdown = Mock(wraps=window.controller.shutdown)
+        monkeypatch.setattr(window.controller, "shutdown", shutdown)
+        if change_theme:
+            window.theme_combo.setCurrentIndex(window.theme_combo.findData("light"))
+        window.language_combo.setCurrentIndex(window.language_combo.findData("de"))
+        assert window.restart_requested
+        assert not window.isVisible()
+        assert not window._timer.isActive()
+        assert not window._v4l2_timer.isActive()
+        assert window.record_cancel.is_set()
+        shutdown.assert_called_once()
+        assert window.settings_store.load().language == "de"
+        assert window.settings_store.load().theme == ("light" if change_theme else "auto")
+        return 0
+
+    def execv(executable, arguments):
+        assert "_FRAME_FORGE_ENV_BOOTSTRAPPED" not in os.environ
+        assert executable == sys.executable
+        expected = [sys.executable, "-m", "frame_forge", "--preset", "Normal Meeting"]
+        if not change_theme:
+            expected.append("--theme=dark")
+        assert arguments == expected
+
+    monkeypatch.setattr(app, "exec", close_window_for_restart)
+    reexec = Mock(side_effect=execv)
+    monkeypatch.setattr(os, "execv", reexec)
+    assert run_gui(config, PresetStore(paths.presets_dir), Preset(), language="en", theme="dark") == 0
+    reexec.assert_called_once()
+
+
+@pytest.mark.parametrize("restart_now", [False, True])
+def test_restart_dialog_buttons(restart_now, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.i18n._language", "de")
+    app = QApplication.instance() or QApplication([])
+    parent = QWidget()
+    observed = {}
+
+    def click_button():
+        dialog = app.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            observed["title"] = dialog.windowTitle()
+            observed["reason"] = dialog.text()
+            observed["default"] = dialog.defaultButton().text()
+            observed["escape"] = dialog.escapeButton().text()
+            button = dialog.defaultButton() if restart_now else dialog.escapeButton()
+            button.click()
+
+    QTimer.singleShot(0, click_button)
+    assert prompt_restart(parent, "Ein Neustart ist nötig.") is restart_now
+    assert observed == {
+        "title": "Neustart erforderlich",
+        "reason": "Ein Neustart ist nötig.",
+        "default": "Jetzt neu starten",
+        "escape": "Später neu starten",
+    }
 
 
 def test_window_size_is_restored_within_available_screen(tmp_path, monkeypatch) -> None:
