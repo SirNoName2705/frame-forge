@@ -1457,9 +1457,11 @@ def run_gui(
     settings = settings_store.load()
     set_language(language or settings.language)
     translator = QTranslator(app)
-    if current_language() != "en":
+    ui_locale = current_language()
+    if ui_locale != "en":
         translations = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
-        if translator.load(f"qtbase_{current_language()}", translations):
+        qt_locale = {"zh-Hans": "zh_CN"}.get(ui_locale, ui_locale)
+        if translator.load(f"qtbase_{qt_locale}", translations):
             app.installTranslator(translator)
     apply_theme(app, theme or settings.theme)
     app.setApplicationName("frame-forge")
