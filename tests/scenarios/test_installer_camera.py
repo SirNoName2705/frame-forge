@@ -9,6 +9,38 @@ import pytest
 INSTALLER = Path(__file__).resolve().parents[2] / "install.sh"
 
 
+def test_camera_only_reuses_requested_device_when_several_exist(tmp_path):
+    sysfs = tmp_path / "sys"
+    dev = tmp_path / "dev"
+    dev.mkdir()
+    for number, name in [(10, "Frame Forge Camera"), (942, "Other loopback")]:
+        device = f"video{number}"
+        sys_device = sysfs / device
+        sys_device.mkdir(parents=True)
+        (sys_device / "format").touch()
+        (sys_device / "max_openers").touch()
+        (sys_device / "name").write_text(name + "\n")
+        (dev / device).symlink_to("/dev/null")
+
+    # Keep argument validation intact and redirect host device discovery into the fixture.
+    contents = INSTALLER.read_text().replace("/sys/devices/virtual/video4linux", "./sys")
+    contents = contents.replace("/dev/${sys##*/}", "./dev/${sys##*/}")
+    contents = contents.replace('[[ $candidate == "$requested_camera" ]]', '[[ $candidate == ".$requested_camera" ]]')
+    installer = tmp_path / "install.sh"
+    installer.write_text(contents)
+    result = subprocess.run(
+        ["bash", str(installer), "--camera-only", "/dev/video942"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        cwd=tmp_path,
+        env=os.environ | {"FRAME_FORGE_VCAM_DEVICE": "./dev/video10"},
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == "Virtual camera: ./dev/video942\n"
+
+
 @pytest.mark.parametrize("module_state", ["installed", "missing", "loaded"])
 def test_camera_only_stream_prompts_on_terminal(tmp_path, module_state):
     log = tmp_path / "commands"
