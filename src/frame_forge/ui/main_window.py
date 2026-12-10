@@ -76,7 +76,7 @@ from frame_forge.presets import (
     PresetStore,
     V4L2Settings,
 )
-from frame_forge.ui.i18n import current_language, set_language, tr
+from frame_forge.ui.i18n import SUPPORTED_LANGUAGES, current_language, set_language, tr
 from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.preview_widget import PreviewWidget
 from frame_forge.ui.restart_dialog import prompt_restart
@@ -383,8 +383,8 @@ class MainWindow(QMainWindow):
         form = QFormLayout(appearance)
         self.language_combo = QComboBox()
         self.language_combo.setToolTip(tr("Language (after restart)"))
-        self.language_combo.addItem("English", "en")
-        self.language_combo.addItem("Deutsch", "de")
+        for code, name in SUPPORTED_LANGUAGES.items():
+            self.language_combo.addItem(name, code)
         self.language_combo.setCurrentIndex(self.language_combo.findData(current_language()))
         self.language_combo.currentIndexChanged.connect(self._change_language)
         form.addRow(tr("Language"), self.language_combo)
@@ -1457,9 +1457,9 @@ def run_gui(
     settings = settings_store.load()
     set_language(language or settings.language)
     translator = QTranslator(app)
-    if current_language() == "de":
+    if current_language() != "en":
         translations = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
-        if translator.load("qtbase_de", translations):
+        if translator.load(f"qtbase_{current_language()}", translations):
             app.installTranslator(translator)
     apply_theme(app, theme or settings.theme)
     app.setApplicationName("frame-forge")

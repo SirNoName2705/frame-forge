@@ -10,6 +10,7 @@ import yaml
 from PySide6.QtCore import QSettings, QSize
 
 from frame_forge.logger import get_logger
+from frame_forge.ui.i18n import SUPPORTED_LANGUAGES
 
 log = get_logger("app_settings")
 DEFAULT_WINDOW_SIZE = (1360, 860)
@@ -34,7 +35,7 @@ class AppSettings:
         height = raw.get("window_height")
         return cls(
             send_comparison_to_vcam=raw.get("send_comparison_to_vcam") is True,
-            language=language if language in ("en", "de") else "en",
+            language=language if isinstance(language, str) and language in SUPPORTED_LANGUAGES else "en",
             theme=theme if theme in ("auto", "light", "dark") else "auto",
             window_width=width if type(width) is int and width >= MIN_WINDOW_SIZE[0] else DEFAULT_WINDOW_SIZE[0],
             window_height=height if type(height) is int and height >= MIN_WINDOW_SIZE[1] else DEFAULT_WINDOW_SIZE[1],

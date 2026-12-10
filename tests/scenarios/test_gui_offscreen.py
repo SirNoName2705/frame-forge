@@ -34,6 +34,7 @@ from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
+from frame_forge.ui.i18n import SUPPORTED_LANGUAGES
 from frame_forge.ui.main_window import MainWindow, run_gui
 from frame_forge.ui.restart_dialog import prompt_restart
 
@@ -173,6 +174,9 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
             try:
                 selector = window.language_combo
                 assert selector.currentData() == expected_language
+                assert [
+                    (selector.itemData(i), selector.itemText(i)) for i in range(selector.count())
+                ] == list(SUPPORTED_LANGUAGES.items())
                 assert window.activate_button.text() == label
                 assert window.theme_combo.currentData() == overrides.get("theme", "auto")
                 if next_language is not None:
@@ -199,7 +203,10 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
                 translator.deleteLater()
 
     launch("en", "Activate", "de")
-    launch("de", "Aktivieren", "en")
+    launch("de", "Aktivieren", "fr")
+    launch("fr", "Activer", "es")
+    launch("es", "Activar", "it")
+    launch("it", "Attiva", "en")
     launch("de", "Aktivieren", language="de", theme="dark")
     saved = yaml.safe_load(settings_path.read_text())
     assert (saved["language"], saved["theme"]) == ("en", "auto")
@@ -348,6 +355,8 @@ def test_app_settings_migrates_qsettings_once(tmp_path, monkeypatch, legacy_sett
     assert store.load() == expected
     store.path.write_text("language: de\ntheme: [dark]\nwindow_width: 100\nfuture_setting: true\n")
     assert store.load() == AppSettings(language="de")
+    store.path.write_text("language: [de]\n")
+    assert store.load() == AppSettings()
 
 
 def test_comparison_setting_requires_explicit_yaml_boolean(tmp_path) -> None:
@@ -1221,7 +1230,7 @@ def test_split_before_after_drag_and_hold_before_comparison(
     ("en", "NVIDIA RTX Studio Pack (Test RTX)", "Not installed",
      "Ready · Eye Contact, GPU Background & AI Relighting active", "Restart Frame Forge now"),
     ("de", "NVIDIA RTX Studio-Paket (Test RTX)", "Nicht installiert",
-     "Bereit · Blickkontakt, GPU-Hintergrundeffekte und KI-Beleuchtung aktiv", "Frame Forge jetzt neu starten"),
+     "Bereit · Blickkontakt, GPU-Hintergrundeffekte & KI-Beleuchtung aktiv", "Frame Forge jetzt neu starten"),
 ])
 def test_models_setup_runs_off_thread_and_preserves_credentials(
     tmp_path, monkeypatch, language, title, missing, ready, restart_text,
