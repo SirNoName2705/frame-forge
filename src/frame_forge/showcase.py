@@ -11,6 +11,7 @@ from time import perf_counter_ns
 
 import cv2
 import numpy as np
+import yaml
 
 from frame_forge.effects.base import EffectChain
 from frame_forge.logger import get_logger
@@ -28,20 +29,56 @@ SHOWCASE = {
     "studio_dim": EffectsSettings(
         blur_enabled=True, blur_mode="studio_dim", studio_dim_darkness=0.65
     ),
-    "relight_warm": EffectsSettings(relight_enabled=True, relight_alpha=0.9),
+    "relight_glasshouse": EffectsSettings(
+        relight_enabled=True, relight_hdr="glasshouse", relight_pan_deg=0, relight_alpha=0.85
+    ),
+    "relight_street_night": EffectsSettings(
+        relight_enabled=True, relight_hdr="street_night", relight_alpha=0.85
+    ),
     "full_studio": replace(
         TUNE,
         eye_contact_enabled=True,
         blur_enabled=True,
         blur_mode="studio_dim",
         relight_enabled=True,
+        relight_hdr="glasshouse",
+        relight_pan_deg=0,
     ),
     "image_tune": TUNE,
 }
 
 
-def select_profiles(args, store):
-    names = list(SHOWCASE) if args.all_showcase or not (args.preset or args.profile) else []
+def parse_overrides(assignments):
+    defaults = EffectsSettings()
+    field_defaults = asdict(defaults)
+    overrides = {}
+    for assignment in assignments:
+        key, sep, raw = assignment.partition("=")
+        if not sep or key not in field_defaults:
+            raise ValueError(
+                f"Expected --set FIELD=VALUE with a known EffectsSettings field: {assignment!r}"
+            )
+        convert = type(field_defaults[key])
+        try:
+            if convert is bool:
+                value = {"true": True, "false": False, "1": True, "0": False}[raw.lower()]
+            else:
+                value = convert(raw)
+            clean = replace(defaults, **{key: value}).sanitized()
+            if getattr(clean, key) != value:
+                raise ValueError
+        except (ValueError, KeyError):
+            raise ValueError(f"Invalid value for --set {key}: {raw!r}") from None
+        overrides[key] = value
+    return overrides
+
+
+def select_profiles(args, store, overrides):
+    names = (
+        list(SHOWCASE)
+        if args.all_showcase or not (args.preset or args.profile or args.preset_file)
+        else []
+    )
     profiles = {}
     for name in [*names, *args.profile]:
         if name not in SHOWCASE:
@@ -49,13 +86,21 @@ def select_profiles(args, store):
         profiles[name] = Preset(name=name, effects=SHOWCASE[name])
     if args.preset:
         store.ensure_defaults()
-    for name in args.preset:
-        preset = store.load(name)
+    presets = [store.load(name) for name in args.preset]
+    for path in args.preset_file:
+        try:
+            presets.append(store.load_file(path))
+        except (yaml.YAMLError, TypeError, AttributeError, ValueError) as exc:
+            raise ValueError(f"Invalid preset file {path}: {exc}") from exc
+    for preset in presets:
         slug = slugify_preset_name(preset.name)
         if slug in profiles and profiles[slug] != preset:
             raise ValueError(f"Conflicting preset filename: {slug}")
         profiles[slug] = preset
-    return profiles
+    return {
+        name: replace(preset, effects=replace(preset.effects, **overrides))
+        for name, preset in profiles.items()
+    }
 
 
 def active_providers(settings, caps):
@@ -84,7 +129,7 @@ def active_providers(settings, caps):
     return active
 
 
-def render_profile(clip, directory, name, preset, crop, cfg, args, write_reference):
+def render_profile(clip, directory, name, preset, crop, cfg, args, fallback_tune, write_reference):
     prefix = f"{clip.stem}__{name}"
     files = {}
     if args.before:
@@ -124,9 +169,18 @@ def render_profile(clip, directory, name, preset, crop, cfg, args, write_referen
         caps = chain.capabilities
         settings = preset.effects
         providers = active_providers(settings, caps)
-        fallback = name in SHOWCASE and not providers
+        fallback = (
+            name in SHOWCASE
+            and not providers
+            and fallback_tune.image_tune_enabled
+            and (
+                (settings.eye_contact_enabled and not caps.eye_contact_available)
+                or (settings.blur_enabled and not caps.blur_available)
+                or (settings.relight_enabled and not caps.relighting_available)
+            )
+        )
         if fallback:
-            settings = TUNE
+            settings = fallback_tune
             providers = active_providers(settings, caps)
         reference = (
             stack.enter_context(video_writer(directory / files["before"], (w, h), fps))
@@ -183,6 +237,7 @@ def render_profile(clip, directory, name, preset, crop, cfg, args, write_referen
         "median_ms_per_frame": median(timings),
         "capabilities": asdict(caps),
         "active_providers": providers,
+        "effective_settings": asdict(settings),
         "image_tune_fallback": fallback,
     }
 
@@ -198,7 +253,9 @@ def render_batch(args, cfg):
     output = args.output_dir.resolve()
     if any(clip.resolve().parent == output for clip in clips):
         raise ValueError("Choose an output directory separate from the input clips")
-    profiles = select_profiles(args, PresetStore(cfg.paths.presets_dir))
+    overrides = parse_overrides(args.overrides)
+    profiles = select_profiles(args, PresetStore(cfg.paths.presets_dir), overrides)
+    fallback_tune = replace(TUNE, **overrides)
     crop = next(iter(profiles.values())).crop
     if args.crop:
         crop = CropRect(True, *args.crop, lock_aspect=False)
@@ -214,7 +271,15 @@ def render_batch(args, cfg):
                 log.info("Rendering %s / %s", clip.name, name)
                 records.append(
                     render_profile(
-                        clip, directory, name, preset, crop, cfg, args, write_reference=index == 0
+                        clip,
+                        directory,
+                        name,
+                        preset,
+                        crop,
+                        cfg,
+                        args,
+                        fallback_tune,
+                        write_reference=index == 0,
                     )
                 )
         manifest = directory / "manifest.json"

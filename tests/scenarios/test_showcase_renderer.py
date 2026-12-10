@@ -67,7 +67,7 @@ def test_synchronized_exports(tmp_path, use_ffmpeg):
         "--max-seconds",
         ".75",
         "--profile",
-        "relight_warm",
+        "relight_glasshouse",
         "--sweep-webp",
         **({} if use_ffmpeg else {"PATH": str(tmp_path)}),
     )
@@ -81,9 +81,9 @@ def test_synchronized_exports(tmp_path, use_ffmpeg):
     assert not record["capabilities"]["relighting_available"]
     assert record["files"] == {
         "before": "source__before.mp4",
-        "after": "source__relight_warm__after.mp4",
-        "hstack": "source__relight_warm__hstack.mp4",
-        "split_sweep": "source__relight_warm__split_sweep.webp",
+        "after": "source__relight_glasshouse__after.mp4",
+        "hstack": "source__relight_glasshouse__hstack.mp4",
+        "split_sweep": "source__relight_glasshouse__split_sweep.webp",
     }
     reference, after, stack = [
         frames(out / record["files"][key]) for key in ("before", "after", "hstack")
@@ -172,3 +172,58 @@ def test_trim_and_select_output(tmp_path):
     assert len(rendered) == 3
     for frame, expected in zip(rendered, frames(source)[3:6]):
         assert np.mean(cv2.absdiff(frame, expected)) < 6
+
+
+def test_external_preset_with_cli_overrides(tmp_path):
+    source = clip(tmp_path / "source.mp4")
+    path = tmp_path / "independent preset.yaml"
+    contents = "name: Custom HDR\neffects:\n  relight_enabled: true\n  relight_hdr: glasshouse\n"
+    path.write_text(contents)
+    result = run_cli(
+        tmp_path,
+        "--input",
+        source,
+        "--preset-file",
+        path,
+        "--set",
+        "relight_hdr=street_night",
+        "--set",
+        "relight_pan_deg=25",
+        "--set",
+        "blur_strength=0.7",
+        "--set",
+        "image_tune_enabled=true",
+        "--set",
+        "color_temp=0.3",
+        "--set",
+        "relight_enabled=false",
+        PATH=str(tmp_path),
+    )
+    assert result.returncode == 0, result.stderr
+    (record,) = json.loads((tmp_path / "out/manifest.json").read_text())["renders"]
+    assert record["profile"] == "custom-hdr"
+    settings = record["effective_settings"]
+    assert settings["relight_hdr"] == "street_night" and settings["relight_pan_deg"] == 25
+    assert settings["blur_strength"] == 0.7 and settings["color_temp"] == 0.3
+    assert settings["relight_enabled"] is False
+    assert record["active_providers"] == {"image_tune": "cpu"}
+    assert path.read_text() == contents
+
+
+def test_override_can_disable_fallback(tmp_path):
+    result = run_cli(
+        tmp_path,
+        "--input",
+        clip(tmp_path / "source.mp4"),
+        "--profile",
+        "relight_glasshouse",
+        "--set",
+        "image_tune_enabled=false",
+        "--no-hstack",
+        "--no-sweep-webp",
+        PATH=str(tmp_path),
+    )
+    assert result.returncode == 0, result.stderr
+    (record,) = json.loads((tmp_path / "out/manifest.json").read_text())["renders"]
+    assert record["active_providers"] == {}
+    assert not record["image_tune_fallback"]

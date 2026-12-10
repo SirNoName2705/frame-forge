@@ -38,17 +38,31 @@ def main():
         "--preset", action="append", default=[], help="saved preset name (repeatable)"
     )
     parser.add_argument(
+        "--preset-file",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="load a Frame Forge YAML preset from PATH (repeatable)",
+    )
+    parser.add_argument(
+        "--set",
+        dest="overrides",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="override an EffectsSettings field for every selected profile (repeatable)",
+    )
+    parser.add_argument(
         "--profile",
         action="append",
         default=[],
         help=(
             "built-in showcase name (repeatable): eye_contact, gpu_blur, studio_dim, "
-            "relight_warm, full_studio, image_tune"
+            "relight_glasshouse, relight_street_night, full_studio, image_tune"
         ),
     )
-    parser.add_argument(
-        "--all-showcase", action="store_true", help="render all six built-in profiles"
-    )
+    parser.add_argument("--all-showcase", action="store_true", help="render all built-in profiles")
     parser.add_argument("--crop", type=crop_rect, help="override preset crop with x,y,width,height")
     parser.add_argument("--max-seconds", type=float)
     parser.add_argument(
