@@ -43,7 +43,14 @@ from frame_forge.ui.restart_dialog import prompt_restart
     ("language", "in_docker", "error", "title", "next_step", "copy"),
     [
         ("en", False, errno.ENOENT, "Set up virtual camera", "select Activate again", "Copy command"),
+        ("de", False, errno.ENOENT, "Virtuelle Kamera einrichten", "Aktivieren", "Befehl kopieren"),
         ("de", True, errno.EACCES, "Virtuelle Kamera einrichten", "Docker-Modus", "Befehl kopieren"),
+        ("fr", False, errno.ENOENT, "Configurer la caméra virtuelle", "sur Activer", "Copier la commande"),
+        ("es", False, errno.ENOENT, "Configurar la cámara virtual", "pulsar Activar", "Copiar comando"),
+        ("it", False, errno.ENOENT, "Configura la videocamera virtuale", "premi di nuovo Attiva", "Copia comando"),
+        ("pt", False, errno.ENOENT, "Configurar a câmara virtual", "em Ativar", "Copiar comando"),
+        ("nl", False, errno.ENOENT, "Virtuele camera instellen", "op Activeren", "Opdracht kopiëren"),
+        ("pl", False, errno.ENOENT, "Skonfiguruj kamerę wirtualną", "kliknij ponownie Włącz", "Kopiuj polecenie"),
     ],
 )
 def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch, language, in_docker, error,
@@ -206,7 +213,10 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
     launch("de", "Aktivieren", "fr")
     launch("fr", "Activer", "es")
     launch("es", "Activar", "it")
-    launch("it", "Attiva", "en")
+    launch("it", "Attiva", "pt")
+    launch("pt", "Ativar", "nl")
+    launch("nl", "Activeren", "pl")
+    launch("pl", "Włącz", "en")
     launch("de", "Aktivieren", language="de", theme="dark")
     saved = yaml.safe_load(settings_path.read_text())
     assert (saved["language"], saved["theme"]) == ("en", "auto")

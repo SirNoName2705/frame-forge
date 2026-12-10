@@ -1,6 +1,6 @@
 """Translate English desktop UI messages using the selected catalog."""
 
-from frame_forge.ui.locales import de, es, fr, it
+from frame_forge.ui.locales import de, es, fr, it, nl, pl, pt
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
     "en": "English",
@@ -8,6 +8,9 @@ SUPPORTED_LANGUAGES: dict[str, str] = {
     "fr": "Français",
     "es": "Español",
     "it": "Italiano",
+    "pt": "Português",
+    "nl": "Nederlands",
+    "pl": "Polski",
 }
 
 _CATALOGS: dict[str, dict[str, str]] = {
@@ -16,6 +19,9 @@ _CATALOGS: dict[str, dict[str, str]] = {
     "fr": fr.MESSAGES,
     "es": es.MESSAGES,
     "it": it.MESSAGES,
+    "pt": pt.MESSAGES,
+    "nl": nl.MESSAGES,
+    "pl": pl.MESSAGES,
 }
 
 _language = "en"
