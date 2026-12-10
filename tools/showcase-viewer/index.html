@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#16131e">
+  <title>Effect showcase · Frame Forge</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header><span class="mark" aria-hidden="true">◧</span> Frame Forge</header>
+  <main>
+    <h1>Effect showcase</h1>
+    <div class="selectors">
+      <label>Clip<select id="clip" disabled></select></label>
+      <label>Effect profile<select id="profile" disabled></select></label>
+    </div>
+    <p id="status" role="status">Loading manifest…</p>
+    <div id="workspace" hidden>
+      <section class="card player" aria-label="Video comparison">
+        <div class="modes" role="group" aria-label="Comparison mode">
+          <button data-mode="canvas">Canvas slider</button>
+          <button data-mode="dual">Dual video</button>
+          <button data-mode="side">Side by side</button>
+        </div>
+        <div id="stage">
+          <div id="media"></div>
+          <span class="badge before">Before</span><span class="badge after">After</span>
+          <div id="handle" aria-hidden="true"><b>‹ ›</b></div>
+          <input id="split" type="range" min="0" max="100" value="50" aria-label="Before and after divider">
+        </div>
+        <div class="transport">
+          <button id="play" disabled>Play</button>
+          <input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Playback position" disabled>
+          <output id="time">0:00 / 0:00</output>
+        </div>
+      </section>
+      <aside class="card">
+        <h2>Render details</h2>
+        <dl id="metrics"></dl>
+        <h3>Active providers</h3><div id="providers"></div>
+        <details><summary>Effective settings</summary><dl id="settings"></dl></details>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>
