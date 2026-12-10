@@ -273,6 +273,10 @@ def bgr_to_yuyv422(bgr: np.ndarray, out_yuyv: np.ndarray | None = None) -> np.nd
     return out_yuyv
 
 
+class VirtualCameraUnavailableError(OSError):
+    """The output device is missing or cannot be opened for writing."""
+
+
 class VirtualCameraSink:
     """Direct V4L2 loopback output writer keeping /dev/video10 continuously open while active."""
 
@@ -298,12 +302,12 @@ class VirtualCameraSink:
         with self._lock:
             if self._fd is not None:
                 return
-            if not Path(self.device).exists():
-                raise FileNotFoundError(
-                    f"Virtual camera {self.device} does not exist. Run scripts/setup_v4l2loopback.sh first."
-                )
-
-            fd = os.open(self.device, os.O_RDWR)
+            try:
+                fd = os.open(self.device, os.O_RDWR)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOENT, errno.ENODEV, errno.ENXIO, errno.EACCES, errno.EPERM, errno.EROFS):
+                    raise
+                raise VirtualCameraUnavailableError(exc.errno, exc.strerror, self.device) from exc
             try:
                 fmt = bytearray(V4L2_FORMAT_STRUCT_SIZE)
                 bytes_per_line = self.width * 2

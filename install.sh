@@ -56,6 +56,10 @@ find_camera() {
     for sys in /sys/devices/virtual/video4linux/video*; do
         [[ -e $sys/format && -e $sys/max_openers && -c /dev/${sys##*/} ]] || continue
         candidate=/dev/${sys##*/}
+        if [[ -n $requested_camera ]]; then
+            if [[ $candidate == "$requested_camera" ]]; then camera=$candidate; return; fi
+            continue
+        fi
         cameras+=("$candidate")
         if [[ $candidate == "${FRAME_FORGE_VCAM_DEVICE:-}" ]]; then camera=$candidate; return; fi
         if [[ $(<"$sys/name") == "Frame Forge Camera" ]]; then camera=$candidate; fi
@@ -72,31 +76,47 @@ find_camera() {
 }
 
 setup_camera() {
+    local requested_camera=${1:-}
+    [[ -z $requested_camera || $requested_camera =~ ^/dev/video(0|[1-9][0-9]{0,2})$ ]] ||
+        die "Specify a virtual camera such as /dev/video10."
     camera=
     find_camera
-    if [[ -z $camera ]]; then
-        if ! modinfo v4l2loopback >/dev/null 2>&1; then
-            command -v apt-get >/dev/null || die "Install v4l2loopback for $(uname -r) and rerun setup."
-            yesno "The kernel module is missing. Install v4l2loopback-dkms and kernel headers using sudo apt?" || die "Camera setup cancelled."
-            as_root apt-get update
-            as_root apt-get install -y v4l2loopback-dkms "linux-headers-$(uname -r)"
-            udevadm settle
-            find_camera
-        fi
+    if [[ -z $camera && -n $requested_camera && ( -e $requested_camera || -L $requested_camera ) ]]; then
+        die "$requested_camera is already in use by a different device."
+    fi
+    if [[ -z $camera && ! -d /sys/module/v4l2loopback ]] && ! modinfo v4l2loopback >/dev/null 2>&1; then
+        command -v apt-get >/dev/null || die "Install v4l2loopback for $(uname -r) and rerun setup."
+        yesno "The kernel module is missing. Install v4l2loopback-dkms and kernel headers using sudo apt?" || die "Camera setup cancelled."
+        as_root apt-get update
+        as_root apt-get install -y v4l2loopback-dkms "linux-headers-$(uname -r)"
+        udevadm settle
+        find_camera
     fi
     if [[ -z $camera ]]; then
-        local nr=${FRAME_FORGE_VIDEO_NR:-10}
-        [[ $nr =~ ^(0|[1-9][0-9]{0,2})$ ]] || die "Invalid virtual camera number."
-        while [[ -e /dev/video$nr ]]; do ((nr+=1)); done
-        yesno "Load v4l2loopback and configure /dev/video$nr at boot using sudo?" || die "Camera setup cancelled."
-        # Do not unload another application's module.
-        [[ ! -d /sys/module/v4l2loopback ]] || die "v4l2loopback is loaded without a usable device. Check its configuration and rerun."
+        local nr=${requested_camera#/dev/video}
+        if [[ -z $nr ]]; then
+            nr=${FRAME_FORGE_VIDEO_NR:-10}
+            [[ $nr =~ ^(0|[1-9][0-9]{0,2})$ ]] || die "Invalid virtual camera number."
+            while [[ -e /dev/video$nr ]]; do ((nr+=1)); done
+        fi
         local label=${FRAME_FORGE_CARD_LABEL:-Frame Forge Camera}
         [[ $label =~ ^[[:alnum:]_.\ -]+$ ]] || die "Invalid virtual camera label."
-        as_root modprobe v4l2loopback devices=1 video_nr="$nr" "card_label=$label" exclusive_caps=1
-        printf '%s\n' v4l2loopback | as_root tee /etc/modules-load.d/frame-forge-v4l2loopback.conf >/dev/null
-        printf 'options v4l2loopback devices=1 video_nr=%s card_label="%s" exclusive_caps=1\n' "$nr" "$label" |
-            as_root tee /etc/modprobe.d/frame-forge-v4l2loopback.conf >/dev/null
+        if [[ -d /sys/module/v4l2loopback ]]; then
+            if ! command -v v4l2loopback-ctl >/dev/null; then
+                command -v apt-get >/dev/null || die "Install v4l2loopback-ctl and rerun setup."
+                yesno "Install the missing v4l2loopback-utils package using sudo apt?" || die "Camera setup cancelled."
+                as_root apt-get update
+                as_root apt-get install -y v4l2loopback-utils
+            fi
+            yesno "Add /dev/video$nr to the running v4l2loopback module for this boot using sudo?" || die "Camera setup cancelled."
+            as_root v4l2loopback-ctl add -n "$label" -x 1 "/dev/video$nr"
+        else
+            yesno "Load v4l2loopback and configure /dev/video$nr at boot using sudo?" || die "Camera setup cancelled."
+            as_root modprobe v4l2loopback devices=1 video_nr="$nr" "card_label=$label" exclusive_caps=1
+            printf '%s\n' v4l2loopback | as_root tee /etc/modules-load.d/frame-forge-v4l2loopback.conf >/dev/null
+            printf 'options v4l2loopback devices=1 video_nr=%s card_label="%s" exclusive_caps=1\n' "$nr" "$label" |
+                as_root tee /etc/modprobe.d/frame-forge-v4l2loopback.conf >/dev/null
+        fi
         udevadm settle
         find_camera
     fi
@@ -519,9 +539,14 @@ docker_install() {
 }
 
 main() {
-    if [[ ${1:-} == --camera-only ]]; then setup_camera; return; fi
+    local usage="Usage: bash install.sh [--camera-only [/dev/videoN]]"
+    if [[ ${1:-} == --camera-only ]]; then
+        [[ $# -le 2 ]] || die "$usage"
+        setup_camera "${2:-}"
+        return
+    fi
     [[ $EUID -ne 0 ]] || die "Run as your desktop user. The camera step requests sudo if needed."
-    [[ $# == 0 ]] || die "Usage: bash install.sh [--camera-only]"
+    [[ $# == 0 ]] || die "$usage"
     echo "Desktop installs the native application. Docker keeps the application and its dependencies in a container."
     echo "Both include the camera preview, Image Tune and fault simulation without AI downloads."
     echo "Background Blur and Studio Dim can run on CPU with the optional Portable ONNX background model in Models & Setup. That download needs no NVIDIA GPU or key."
@@ -545,7 +570,8 @@ main() {
 # At top level BASH_SOURCE is empty for a script streamed to Bash.
 # Keep stdin available for scripted answers when running a saved install.sh.
 if [[ -z ${BASH_SOURCE[0]:-} && ! -t 0 ]]; then
-    main "$@" </dev/tty
+    { exec {tty_fd}<>/dev/tty; } 2>/dev/null || die "Run this command from a terminal on the Linux host."
+    main "$@" <&"$tty_fd"
 else
     main "$@"
 fi

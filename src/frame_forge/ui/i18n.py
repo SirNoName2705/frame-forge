@@ -45,6 +45,28 @@ _GERMAN = {
     "heavy_pixelation": "Starke Verpixelung",
     "artifact_storm": "Bildartefakte",
     "Activate": "Aktivieren",
+    "Set up virtual camera": "Virtuelle Kamera einrichten",
+    "Frame Forge could not open {device} for writing. Run this command in a terminal on the Linux host:": (
+        "Frame Forge konnte {device} nicht zum Schreiben öffnen. "
+        "Führe diesen Befehl in einem Terminal auf dem Linux-Host aus:"
+    ),
+    (
+        "The setup asks before installing missing packages. It requests sudo to install packages, "
+        "load or configure the kernel module, or grant access to the device."
+    ): (
+        "Das Setup fragt vor der Installation fehlender Pakete nach. Beim Installieren von Paketen, "
+        "beim Laden oder Einrichten des Kernelmoduls und beim Freigeben des Geräts kann sudo nötig sein."
+    ),
+    "After setup completes, select Activate again.": "Wähle nach der Einrichtung erneut Aktivieren.",
+    (
+        "After host setup, rerun the Frame Forge installer in Docker mode to recreate the container "
+        "with the virtual camera device, then select Activate."
+    ): (
+        "Starte nach der Einrichtung auf dem Host den Frame Forge Installer erneut im Docker-Modus, "
+        "um den Container mit der virtuellen Kamera neu zu erstellen. Wähle dann Aktivieren."
+    ),
+    "Copy command": "Befehl kopieren",
+    "Close": "Schließen",
     "Deactivate": "Deaktivieren",
     "Starting preview…": "Vorschau startet…",
     "Save": "Speichern",

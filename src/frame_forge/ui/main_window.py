@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 from dataclasses import replace
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QMainWindow,
     QMessageBox,
@@ -60,7 +62,7 @@ from frame_forge.devices.audio_hooks import (
     resolve_easyeffects_cmd,
 )
 from frame_forge.devices.camera_controls import CameraControl
-from frame_forge.devices.v4l2 import list_capture_cameras
+from frame_forge.devices.v4l2 import VirtualCameraUnavailableError, list_capture_cameras
 from frame_forge.effects.base import EffectCapabilities
 from frame_forge.logger import get_logger
 from frame_forge.pipeline import PipelineController
@@ -81,6 +83,8 @@ from frame_forge.ui.restart_dialog import prompt_restart
 from frame_forge.ui.theme import apply_theme
 
 log = get_logger("ui.main_window")
+
+INSTALL_COMMAND = "curl -fsSL https://raw.githubusercontent.com/SirNoName2705/frame-forge/main/install.sh | bash"
 
 
 class MainWindow(QMainWindow):
@@ -1244,8 +1248,56 @@ class MainWindow(QMainWindow):
             else:
                 self.controller.deactivate(stop_preview=False)
             self._refresh_status()
+        except VirtualCameraUnavailableError as exc:
+            self._show_virtual_camera_setup(exc.filename)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Frame Forge", str(exc))
+
+    def _show_virtual_camera_setup(self, device: str) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("Set up virtual camera"))
+        layout = QVBoxLayout(dialog)
+        instructions = QLabel(
+            tr("Frame Forge could not open {device} for writing. Run this command in a terminal on the Linux host:")
+            .format(device=device)
+        )
+        instructions.setTextFormat(Qt.TextFormat.PlainText)
+        instructions.setWordWrap(True)
+        layout.addWidget(instructions)
+
+        command = f"{INSTALL_COMMAND} -s -- --camera-only"
+        if re.fullmatch(r"/dev/video(?:0|[1-9][0-9]{0,2})", device):
+            command = f"{command} {device}"
+        command_field = QLineEdit(command)
+        command_field.setReadOnly(True)
+        layout.addWidget(command_field)
+
+        permissions = QLabel(tr(
+            "The setup asks before installing missing packages. It requests sudo to install packages, "
+            "load or configure the kernel module, or grant access to the device."
+        ))
+        permissions.setWordWrap(True)
+        layout.addWidget(permissions)
+
+        if Path("/.dockerenv").exists():
+            next_step_text = tr(
+                "After host setup, rerun the Frame Forge installer in Docker mode to recreate the container "
+                "with the virtual camera device, then select Activate."
+            )
+        else:
+            next_step_text = tr("After setup completes, select Activate again.")
+        next_step = QLabel(next_step_text)
+        next_step.setWordWrap(True)
+        layout.addWidget(next_step)
+
+        buttons = QDialogButtonBox()
+        copy = buttons.addButton(tr("Copy command"), QDialogButtonBox.ButtonRole.ActionRole)
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(command))
+        buttons.addButton(tr("Close"), QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(640, dialog.sizeHint().height())
+        dialog.exec()
 
     def _collect_audio_hooks(self) -> AudioHookSettings:
         return AudioHookSettings(

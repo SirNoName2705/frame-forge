@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 from dataclasses import replace
@@ -18,7 +19,10 @@ from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
     QInputDialog,
+    QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -32,6 +36,71 @@ from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
 from frame_forge.ui.main_window import MainWindow, run_gui
 from frame_forge.ui.restart_dialog import prompt_restart
+
+
+@pytest.mark.parametrize(
+    ("language", "in_docker", "error", "title", "next_step", "copy"),
+    [
+        ("en", False, errno.ENOENT, "Set up virtual camera", "select Activate again", "Copy command"),
+        ("de", True, errno.EACCES, "Virtuelle Kamera einrichten", "Docker-Modus", "Befehl kopieren"),
+    ],
+)
+def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch, language, in_docker, error,
+                                              title, next_step, copy) -> None:
+    monkeypatch.setattr("frame_forge.ui.i18n._language", language)
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    device = "/dev/video942"
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", vcam_device=device)
+    window = MainWindow(config, PresetStore(paths.presets_dir), Preset())
+    path_exists = Path.exists
+    open_device = os.open
+    available = False
+
+    def exists(path):
+        return in_docker if path == Path("/.dockerenv") else path_exists(path)
+
+    def open_virtual_camera(path, *args, **kwargs):
+        if path == device:
+            if not available:
+                raise OSError(error, os.strerror(error), device)
+            return open_device("/dev/null", *args, **kwargs)
+        return open_device(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    monkeypatch.setattr(os, "open", open_virtual_camera)
+    monkeypatch.setattr(window.controller, "start_preview", Mock())
+    checked = Mock()
+
+    def inspect_dialog(dialog):
+        assert dialog.windowTitle() == title
+        labels = [label.text() for label in dialog.findChildren(QLabel)]
+        assert any(device in label for label in labels)
+        assert any(next_step in label for label in labels)
+        field = dialog.findChild(QLineEdit)
+        assert field.isReadOnly()
+        assert field.text() == (
+            "curl -fsSL https://raw.githubusercontent.com/SirNoName2705/frame-forge/main/install.sh "
+            "| bash -s -- --camera-only /dev/video942"
+        )
+        app.clipboard().clear()
+        next(button for button in dialog.findChildren(QPushButton) if button.text() == copy).click()
+        assert app.clipboard().text() == field.text()
+        checked()
+
+    monkeypatch.setattr(QDialog, "exec", inspect_dialog)
+    try:
+        window.activate_button.click()
+        checked.assert_called_once()
+        assert not window.controller.is_active
+        available = True
+        monkeypatch.setattr("frame_forge.devices.v4l2.fcntl.ioctl", Mock())
+        window.activate_button.click()
+        assert window.controller.is_active
+    finally:
+        window.close()
 
 
 @pytest.fixture(autouse=True)
