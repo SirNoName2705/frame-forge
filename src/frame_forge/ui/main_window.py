@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import (
     QLibraryInfo,
+    QLocale,
     QSignalBlocker,
     QSize,
     Qt,
@@ -1269,6 +1270,8 @@ class MainWindow(QMainWindow):
         if re.fullmatch(r"/dev/video(?:0|[1-9][0-9]{0,2})", device):
             command = f"{command} {device}"
         command_field = QLineEdit(command)
+        command_field.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        command_field.setAlignment(Qt.AlignmentFlag.AlignLeft)
         command_field.setReadOnly(True)
         layout.addWidget(command_field)
 
@@ -1463,6 +1466,7 @@ def run_gui(
         qt_locale = {"zh-Hans": "zh_CN"}.get(ui_locale, ui_locale)
         if translator.load(f"qtbase_{qt_locale}", translations):
             app.installTranslator(translator)
+    app.setLayoutDirection(QLocale(ui_locale).textDirection())
     apply_theme(app, theme or settings.theme)
     app.setApplicationName("frame-forge")
     app.setApplicationDisplayName("Frame Forge")
