@@ -34,27 +34,29 @@ from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
-from frame_forge.ui.i18n import SUPPORTED_LANGUAGES
+from frame_forge.ui.i18n import SUPPORTED_LANGUAGES, _CATALOGS
 from frame_forge.ui.main_window import MainWindow, run_gui
 from frame_forge.ui.restart_dialog import prompt_restart
 
 
-@pytest.mark.parametrize(
-    ("language", "in_docker", "error", "title", "next_step", "copy"),
-    [
-        ("en", False, errno.ENOENT, "Set up virtual camera", "select Activate again", "Copy command"),
-        ("de", False, errno.ENOENT, "Virtuelle Kamera einrichten", "Aktivieren", "Befehl kopieren"),
-        ("de", True, errno.EACCES, "Virtuelle Kamera einrichten", "Docker-Modus", "Befehl kopieren"),
-        ("fr", False, errno.ENOENT, "Configurer la caméra virtuelle", "sur Activer", "Copier la commande"),
-        ("es", False, errno.ENOENT, "Configurar la cámara virtual", "pulsar Activar", "Copiar comando"),
-        ("it", False, errno.ENOENT, "Configura la videocamera virtuale", "premi di nuovo Attiva", "Copia comando"),
-        ("pt", False, errno.ENOENT, "Configurar a câmara virtual", "em Ativar", "Copiar comando"),
-        ("nl", False, errno.ENOENT, "Virtuele camera instellen", "op Activeren", "Opdracht kopiëren"),
-        ("pl", False, errno.ENOENT, "Skonfiguruj kamerę wirtualną", "kliknij ponownie Włącz", "Kopiuj polecenie"),
-    ],
-)
-def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch, language, in_docker, error,
-                                              title, next_step, copy) -> None:
+def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch) -> None:
+    for language in SUPPORTED_LANGUAGES:
+        with monkeypatch.context() as patch:
+            _check_camera_setup(tmp_path / language, patch, language, in_docker=False)
+    with monkeypatch.context() as patch:
+        _check_camera_setup(tmp_path / "docker", patch, "de", in_docker=True)
+
+
+def _check_camera_setup(tmp_path, monkeypatch, language, in_docker) -> None:
+    catalog = _CATALOGS[language]
+    title = "Set up virtual camera"
+    copy = "Copy command"
+    next_step = (
+        "After host setup, rerun the Frame Forge installer in Docker mode to recreate the container "
+        "with the virtual camera device, then select Activate."
+        if in_docker else "After setup completes, select Activate again."
+    )
+    error = errno.EACCES if in_docker else errno.ENOENT
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
@@ -83,10 +85,10 @@ def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch, language, 
     checked = Mock()
 
     def inspect_dialog(dialog):
-        assert dialog.windowTitle() == title
+        assert dialog.windowTitle() == catalog.get(title, title), language
         labels = [label.text() for label in dialog.findChildren(QLabel)]
         assert any(device in label for label in labels)
-        assert any(next_step in label for label in labels)
+        assert catalog.get(next_step, next_step) in labels, language
         field = dialog.findChild(QLineEdit)
         assert field.isReadOnly()
         assert field.text() == (
@@ -94,7 +96,7 @@ def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch, language, 
             "| bash -s -- --camera-only /dev/video942"
         )
         app.clipboard().clear()
-        next(button for button in dialog.findChildren(QPushButton) if button.text() == copy).click()
+        next(button for button in dialog.findChildren(QPushButton) if button.text() == catalog.get(copy, copy)).click()
         assert app.clipboard().text() == field.text()
         checked()
 
@@ -209,14 +211,9 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
                 app.removeTranslator(translator)
                 translator.deleteLater()
 
-    launch("en", "Activate", "de")
-    launch("de", "Aktivieren", "fr")
-    launch("fr", "Activer", "es")
-    launch("es", "Activar", "it")
-    launch("it", "Attiva", "pt")
-    launch("pt", "Ativar", "nl")
-    launch("nl", "Activeren", "pl")
-    launch("pl", "Włącz", "en")
+    languages = list(SUPPORTED_LANGUAGES)
+    for code, next_code in zip(languages, languages[1:] + languages[:1], strict=True):
+        launch(code, _CATALOGS[code].get("Activate", "Activate"), next_code)
     launch("de", "Aktivieren", language="de", theme="dark")
     saved = yaml.safe_load(settings_path.read_text())
     assert (saved["language"], saved["theme"]) == ("en", "auto")

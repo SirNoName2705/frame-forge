@@ -44,8 +44,13 @@ def test_registered_languages_have_catalogs() -> None:
     assert _CATALOGS.keys() == SUPPORTED_LANGUAGES.keys()
 
 
-@pytest.mark.parametrize("language", [code for code in SUPPORTED_LANGUAGES if code != "en"])
-def test_translation_catalog_parity(language: str, source_messages: set[str]) -> None:
+def test_translation_catalog_parity(source_messages: set[str]) -> None:
+    for language in SUPPORTED_LANGUAGES:
+        if language != "en":
+            _check_catalog(language, source_messages)
+
+
+def _check_catalog(language: str, source_messages: set[str]) -> None:
     catalog = _CATALOGS[language]
     # The German catalog also contains messages passed through variables in the UI.
     required_messages = source_messages | _CATALOGS["de"].keys()
