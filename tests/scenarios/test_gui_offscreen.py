@@ -281,6 +281,17 @@ def test_app_settings_migrates_qsettings_once(tmp_path, monkeypatch, legacy_sett
     assert store.load() == AppSettings(language="de")
 
 
+def test_comparison_setting_requires_explicit_yaml_boolean(tmp_path) -> None:
+    store = AppSettingsStore(tmp_path / "app.yaml")
+    for value in ("{}", "send_comparison_to_vcam: 'false'", "send_comparison_to_vcam: 'true'",
+                  "send_comparison_to_vcam: 1"):
+        store.path.write_text(value)
+        assert not store.load().send_comparison_to_vcam
+    for enabled in (True, False):
+        store.update(send_comparison_to_vcam=enabled)
+        assert store.load().send_comparison_to_vcam is enabled
+
+
 def test_app_settings_location_for_system_install(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("frame_forge.config.detect_portable_root", lambda: None)
     monkeypatch.delenv("FRAME_FORGE_LOCAL_DIR", raising=False)
@@ -967,6 +978,7 @@ def test_split_before_after_drag_and_hold_before_comparison(
 
     from frame_forge.pipeline import PipelineController, sources
     from frame_forge.presets import CropRect
+    from frame_forge.ui.i18n import tr
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr("frame_forge.ui.main_window.list_easyeffects_presets", lambda: ([], []))
@@ -1028,6 +1040,27 @@ def test_split_before_after_drag_and_hold_before_comparison(
         # 1. Processed mode: entire 200x120 pre-cropped frame has warm shift (R > 140, B < 115)
         wait_preview(lambda f: f.shape == (120, 200, 3) and int(f[60, 20, 2]) > 140 and int(f[60, 20, 0]) < 115)
 
+        # Keep the last capture fixed while exercising the independent camera writer.
+        controller.stop_preview()
+        app.processEvents()
+        writes = []
+        def write_one(frame):
+            writes.append(frame.copy())
+            controller._vcam_stop.set()
+            return True
+
+        monkeypatch.setattr(controller.vcam_sink, "write_frame", write_one)
+
+        def camera_frame():
+            controller._vcam_stop.clear()
+            controller._vcam_writer_loop()
+            return writes.pop()
+
+        checkbox = window.send_comparison_to_vcam
+        settings_tab = next(window.tabs.widget(i) for i in range(window.tabs.count())
+                            if window.tabs.tabText(i) == tr("Settings"))
+        assert settings_tab.isAncestorOf(checkbox)
+        assert not checkbox.isChecked()
         original = preview.current_frame.copy()
         window.mirror_preview.click()
         np.testing.assert_array_equal(preview.current_frame, original[:, ::-1])
@@ -1048,6 +1081,17 @@ def test_split_before_after_drag_and_hold_before_comparison(
         vcam_buf, _ = controller.frame_buffer.latest()
         assert int(vcam_buf[60, 20, 2]) > 140
 
+        np.testing.assert_array_equal(camera_frame(), original)
+        window.before_hold_button.pressed.emit()
+        np.testing.assert_array_equal(camera_frame(), original)
+        window.before_hold_button.released.emit()
+
+        checkbox.click()
+        assert window.settings_store.load().send_comparison_to_vcam
+        half = camera_frame()
+        np.testing.assert_array_equal(half, preview.current_frame)
+        assert (half[:, 100] == 255).all()
+
         # 3. Dragging split wipe line to ~25% moves the boundary left so x=80 becomes processed
         rect = preview._image_rect()
         p_quarter = QPoint(rect.x() + rect.width() // 4, rect.y() + rect.height() // 2)
@@ -1057,19 +1101,47 @@ def test_split_before_after_drag_and_hold_before_comparison(
         assert 0.20 <= preview.split_ratio <= 0.30
         assert int(preview.current_frame[60, 80, 2]) > 140
 
+        quarter = camera_frame()
+        np.testing.assert_array_equal(quarter, preview.current_frame)
+        assert (quarter[:, round(200 * preview.split_ratio)] == 255).all()
+        window.mirror_preview.click()
+        np.testing.assert_array_equal(camera_frame(), quarter)
+
         # 4. Press & Hold "Hold: Before" shows full raw pre-cropped frame; release restores Split mode
         window.before_hold_button.pressed.emit()
         app.processEvents()
         assert window.effective_preview_mode == "before_hold"
         assert abs(int(preview.current_frame[60, 180, 2]) - 128) <= 2
 
+        held = camera_frame()
+        expected = NeutralGrayCamera().read()[30:150, 60:260]
+        np.testing.assert_array_equal(held, expected)
+        np.testing.assert_array_equal(preview.current_frame, expected[:, ::-1])
+
         window.before_hold_button.released.emit()
         app.processEvents()
         assert window.effective_preview_mode == "split"
         assert int(preview.current_frame[60, 180, 2]) > 140
+        np.testing.assert_array_equal(camera_frame(), quarter)
+        window.edit_crop_button.setChecked(True)
+        np.testing.assert_array_equal(camera_frame(), original)
+        window.edit_crop_button.setChecked(False)
+        window.set_preview_mode("raw")
+        np.testing.assert_array_equal(camera_frame(), original)
+        window.set_preview_mode("split")
+        checkbox.click()
+        np.testing.assert_array_equal(camera_frame(), original)
+        checkbox.click()
     finally:
         window.close()
         app.processEvents()
+
+    reopened = MainWindow(config, store, initial)
+    try:
+        assert reopened.send_comparison_to_vcam.isChecked()
+    finally:
+        reopened.close()
+
 
 
 

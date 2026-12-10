@@ -41,6 +41,19 @@ def apply_pre_crop(frame: np.ndarray, crop: CropRect) -> np.ndarray:
     return np.ascontiguousarray(frame[y : y + ch, x : x + cw])
 
 
+def compose_comparison(before: np.ndarray, after: np.ndarray, mode: str, ratio: float) -> np.ndarray:
+    if mode == "before_hold":
+        return before
+    if mode != "split":
+        return after
+    width = after.shape[1]
+    split = min(width - 1, max(1, round(width * ratio)))
+    combined = after.copy()
+    combined[:, :split] = before[:, :split]
+    combined[:, split] = 255
+    return combined
+
+
 def _describe_sample_path(sample_path: Path | tuple[Path, ...]) -> str:
     if isinstance(sample_path, Path):
         return str(sample_path)
@@ -83,12 +96,16 @@ class LastGoodFrameBuffer:
             cv2.LINE_AA,
         )
         self._frame: np.ndarray = standby
+        self._before_frame = standby
         self._raw_frame: np.ndarray = standby
         self._seq: int = 0
         self._updated_at: float = time.monotonic()
 
-    def update(self, raw_frame: np.ndarray, processed_frame: np.ndarray) -> int:
+    def update(
+        self, raw_frame: np.ndarray, processed_frame: np.ndarray, *, before_frame: np.ndarray | None = None
+    ) -> int:
         with self._lock:
+            self._before_frame = processed_frame if before_frame is None else before_frame
             self._raw_frame = raw_frame
             self._frame = processed_frame
             self._seq += 1
@@ -98,6 +115,10 @@ class LastGoodFrameBuffer:
     def latest(self) -> tuple[np.ndarray, int]:
         with self._lock:
             return (self._frame, self._seq)
+
+    def comparison_pair(self) -> tuple[np.ndarray, np.ndarray]:
+        with self._lock:
+            return self._before_frame, self._frame
 
     def latest_raw(self) -> np.ndarray:
         with self._lock:
@@ -140,6 +161,8 @@ class PipelineController:
         )
         self.v4l2_controller = V4L2Controller(device=config.camera_device)
 
+        self._comparison_lock = threading.Lock()
+        self._vcam_comparison = ("processed", 0.5)
         self._state_lock = threading.Lock()
         self._source_mode: str = "camera"
         self._sample_path: Path | tuple[Path, ...] = config.paths.samples_dir / "sample.mp4"
@@ -516,6 +539,7 @@ class PipelineController:
 
                 t0 = time.perf_counter()
                 cropped = apply_pre_crop(raw_frame, self._crop)
+                before = cropped.copy()
                 effects = self.effect_chain.get_settings()
                 if effects.eye_contact_mic_gate:
                     with self._mic_lock:
@@ -530,7 +554,9 @@ class PipelineController:
                     processed = self.effect_chain.process(cropped)
                 self._last_process_ms = (time.perf_counter() - t0) * 1000.0
 
-                self.frame_buffer.update(raw_frame=raw_frame, processed_frame=processed)
+                if before.shape[:2] != processed.shape[:2]:
+                    before = cv2.resize(before, (processed.shape[1], processed.shape[0]))
+                self.frame_buffer.update(raw_frame=raw_frame, processed_frame=processed, before_frame=before)
                 self._frames_captured += 1
                 fps_window_count += 1
 
@@ -558,6 +584,10 @@ class PipelineController:
             with self._state_lock:
                 self._active_source = None
 
+    def set_vcam_comparison(self, mode: str, split_ratio: float) -> None:
+        with self._comparison_lock:
+            self._vcam_comparison = (mode, split_ratio)
+
     def _vcam_writer_loop(self) -> None:
         interval = 1.0 / max(1, self.config.fps)
         next_tick = time.monotonic()
@@ -575,6 +605,9 @@ class PipelineController:
             else:
                 next_tick += interval
 
-            frame, _ = self.frame_buffer.latest()
+            with self._comparison_lock:
+                mode, ratio = self._vcam_comparison
+            before, after = self.frame_buffer.comparison_pair()
+            frame = compose_comparison(before, after, mode, ratio)
             if self.vcam_sink.write_frame(frame):
                 self._frames_written += 1

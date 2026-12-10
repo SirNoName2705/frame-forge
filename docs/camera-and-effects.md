@@ -5,7 +5,7 @@ Open **Frame Forge** from your application menu. You can try changes in the prev
 | What you want to do | Where to go |
 | --- | --- |
 | Frame your face | Click **Edit Crop**, then drag or resize the rectangle on the original image. Use the arrow keys to nudge it. Cropping happens before any effects. |
-| Compare a change | Select **Split Before / After** and drag the dividing line, or press and hold **Hold: Before**. **Raw Source** shows the original input. The comparison and **Mirror local preview** affect only your own preview. |
+| Compare a change | Select **Split Before / After** and drag the dividing line, or press and hold **Hold: Before**. **Raw Source** shows the original input. Comparisons stay local by default. To share Split and Hold in a call, enable **Send Before/After comparison** in **Settings**. Raw Source and **Mirror local preview** stay local. |
 | Fix a dark or cool image | In **Lighting & Color**, enable **Image Tune**, then adjust shadow lift, color temperature or sharpening. These work on the CPU. |
 | Adjust the physical webcam | In **Camera (V4L2)**, select your camera and change the exposure, focus, white balance or other controls it offers. Presets remember the controls you change. |
 | Try a setting while away from the camera | Choose a recording duration (5–60 seconds, initially 10), record a sample, then switch **Input source** to **Sample Loop**. Use **Choose clips…** for a single clip or playlist. |

@@ -22,6 +22,7 @@ class AppSettings:
     theme: str = "auto"
     window_width: int = DEFAULT_WINDOW_SIZE[0]
     window_height: int = DEFAULT_WINDOW_SIZE[1]
+    send_comparison_to_vcam: bool = False
 
     @classmethod
     def from_mapping(cls, raw: object) -> "AppSettings":
@@ -32,6 +33,7 @@ class AppSettings:
         width = raw.get("window_width")
         height = raw.get("window_height")
         return cls(
+            send_comparison_to_vcam=raw.get("send_comparison_to_vcam") is True,
             language=language if language in ("en", "de") else "en",
             theme=theme if theme in ("auto", "light", "dark") else "auto",
             window_width=width if type(width) is int and width >= MIN_WINDOW_SIZE[0] else DEFAULT_WINDOW_SIZE[0],

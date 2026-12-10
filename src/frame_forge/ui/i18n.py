@@ -21,6 +21,9 @@ def tr(message: str) -> str:
 _GERMAN = {
     "Language (after restart)": "Sprache (nach Neustart)",
     "Settings": "Einstellungen",
+    "Send Before/After comparison (Split and Hold: Before) to virtual camera": (
+        "Vorher/Nachher-Vergleich (geteiltes Bild und gedrückte Original-Taste) an die virtuelle Kamera senden"
+    ),
     "Appearance && Language": "Darstellung && Sprache",
     "Language": "Sprache",
     "Restart required": "Neustart erforderlich",

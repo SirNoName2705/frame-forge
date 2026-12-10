@@ -275,9 +275,6 @@ class PreviewWidget(QWidget):
         painter.drawPixmap(rect, self._pixmap)
 
         if self._split_enabled and not self._editing and rect.width() > 40:
-            split_wx = rect.x() + round(rect.width() * self._split_ratio)
-            painter.setPen(QPen(QColor(255, 255, 255, 230), 2))
-            painter.drawLine(split_wx, rect.y(), split_wx, rect.y() + rect.height())
             pill_bg = QColor(16, 18, 22, 185)
             painter.fillRect(QRect(rect.x() + 10, rect.y() + 10, 74, 24), pill_bg)
             painter.fillRect(QRect(rect.x() + rect.width() - 84, rect.y() + 10, 74, 24), pill_bg)

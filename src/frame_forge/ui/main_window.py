@@ -9,7 +9,6 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
-import cv2
 import numpy as np
 from PySide6.QtCore import (
     QLibraryInfo,
@@ -65,7 +64,7 @@ from frame_forge.devices.v4l2 import list_capture_cameras
 from frame_forge.effects.base import EffectCapabilities
 from frame_forge.logger import get_logger
 from frame_forge.pipeline import PipelineController
-from frame_forge.pipeline.controller import apply_pre_crop
+from frame_forge.pipeline.controller import compose_comparison
 from frame_forge.presets import (
     BLUR_MODE_CHOICES,
     RELIGHT_HDR_CHOICES,
@@ -130,7 +129,7 @@ class MainWindow(QMainWindow):
         self._preview.setParent(self)
         self.frame_ready.connect(self._consume_latest_frame, Qt.ConnectionType.QueuedConnection)
         self._preview.crop_changed.connect(self._on_crop_changed)
-        self._preview.split_ratio_changed.connect(lambda _r: self._consume_latest_frame())
+        self._preview.split_ratio_changed.connect(self._comparison_changed)
         self.controller.register_preview_callback(self._on_raw_preview_frame, raw=True)
         self.controller.register_preview_callback(self._on_processed_preview_frame, raw=False)
         self._last_capabilities = None
@@ -214,12 +213,10 @@ class MainWindow(QMainWindow):
         if emit:
             self.frame_ready.emit()
 
-    def _compose_before_frame(self, raw_frame: np.ndarray, target_shape: tuple[int, int] | None = None) -> np.ndarray:
-        before = apply_pre_crop(raw_frame, self.preset.crop)
-        if target_shape is not None and before.shape[:2] != target_shape:
-            th, tw = target_shape
-            before = cv2.resize(before, (tw, th), interpolation=cv2.INTER_LINEAR)
-        return before
+    def _comparison_changed(self) -> None:
+        mode = self.effective_preview_mode if self.send_comparison_to_vcam.isChecked() else "processed"
+        self.controller.set_vcam_comparison(mode, self._preview.split_ratio)
+        self._consume_latest_frame()
 
     def _consume_latest_frame(self) -> None:
         with self._frame_lock:
@@ -239,24 +236,13 @@ class MainWindow(QMainWindow):
                 self._preview.set_frame(display(raw))
             return
 
-        if mode == "before_hold":
-            self._preview.set_split_mode(False, badge_text=tr("BEFORE (RAW)"))
-            if raw is not None:
-                target_hw = proc.shape[:2] if proc is not None else None
-                self._preview.set_frame(display(self._compose_before_frame(raw, target_hw)))
-            return
-
-        if mode == "split":
-            self._preview.set_split_mode(True)
-            if proc is not None and raw is not None:
-                h, w = proc.shape[:2]
-                before = self._compose_before_frame(raw, (h, w))
-                split_x = max(1, min(w - 1, round(w * self._preview.split_ratio)))
-                combined = display(proc).copy()
-                combined[:, :split_x] = display(before)[:, :split_x]
-                self._preview.set_frame(combined)
-            elif proc is not None:
-                self._preview.set_frame(display(proc))
+        if mode in {"before_hold", "split"}:
+            badge = tr("BEFORE (RAW)") if mode == "before_hold" else ""
+            self._preview.set_split_mode(mode == "split", badge_text=badge)
+            if proc is not None:
+                before, after = self.controller.frame_buffer.comparison_pair()
+                frame = compose_comparison(display(before), display(after), mode, self._preview.split_ratio)
+                self._preview.set_frame(frame)
             return
 
         self._preview.set_split_mode(False)
@@ -406,6 +392,13 @@ class MainWindow(QMainWindow):
         form.addRow(tr("Color scheme"), self.theme_combo)
         layout.addWidget(appearance)
 
+        self.send_comparison_to_vcam = QCheckBox(
+            tr("Send Before/After comparison (Split and Hold: Before) to virtual camera")
+        )
+        self.send_comparison_to_vcam.setChecked(self._settings.send_comparison_to_vcam)
+        self.send_comparison_to_vcam.toggled.connect(self._change_comparison_setting)
+        layout.addWidget(self.send_comparison_to_vcam)
+
         storage = QGroupBox(tr("Window && Storage"))
         storage_layout = QVBoxLayout(storage)
         note = QLabel(tr("Window size is saved automatically when closing Frame Forge."))
@@ -422,6 +415,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(storage)
         layout.addStretch()
         self.tabs.addTab(self._wrap_scroll(tab), tr("Settings"))
+
+    def _change_comparison_setting(self, enabled: bool) -> None:
+        self._comparison_changed()
+        self.settings_store.update(send_comparison_to_vcam=enabled)
 
     def _change_language(self) -> None:
         language = self.language_combo.currentData()
@@ -1047,19 +1044,19 @@ class MainWindow(QMainWindow):
             blocker = QSignalBlocker(self.preview_mode_combo)
             self.preview_mode_combo.setCurrentIndex(max(self.preview_mode_combo.findData(mode), 0))
             del blocker
-            self._consume_latest_frame()
+            self._comparison_changed()
 
     def _on_preview_mode_changed(self, _index: int = 0) -> None:
         mode = self.preview_mode_combo.currentData()
         if mode in {"processed", "raw", "split"}:
             self._preview_mode = mode
-            self._consume_latest_frame()
+            self._comparison_changed()
 
     def _set_before_hold(self, holding: bool) -> None:
         if self._holding_before == holding:
             return
         self._holding_before = holding
-        self._consume_latest_frame()
+        self._comparison_changed()
 
     def _on_crop_changed(self, crop: CropRect) -> None:
         self.preset.crop = crop
@@ -1079,7 +1076,7 @@ class MainWindow(QMainWindow):
         self._preview.set_crop(self.preset.crop, enabled)
         if enabled:
             self._preview.setFocus()
-        self._consume_latest_frame()
+        self._comparison_changed()
 
     def _reset_crop(self) -> None:
         w, h = self.config.width, self.config.height
