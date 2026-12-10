@@ -9,11 +9,11 @@ Frame Forge gives you a native Linux desktop window to pre-crop your webcam, tun
 
 ## What works on your machine?
 
-| Tier | What you get | Extra requirements |
+| Tier | Included features | Extra requirements |
 | --- | --- | --- |
-| **1. Base App**<br>*(any Linux PC)* | Live preview & **Split Before / After**, Stage-1 Pre-Crop, V4L2 webcam hardware sliders, Image Tune, Sample Loop, YAML presets & **Frame Forge Camera** (`v4l2loopback`) | **None** — 0 extra downloads, no NVIDIA GPU, no Docker, no API key |
-| **2. CPU Background**<br>*(any laptop or desktop)* | **Background Blur (Bokeh)** & **Studio Dim** on CPU (~6 MB 1-click download in **Models & Setup**, loads live without restart) | **None** — no NVIDIA GPU, no Docker, no API key ([details](docs/setup/laptop-blur.md)) |
-| **3. NVIDIA RTX Studio Pack**<br>*(optional advanced AI)* | **Eye Contact** (with optional Mic Gate), **GPU Background Blur / Studio Dim** & **AI Video Relighting** (0 ms live switching) | **Requires all 3:**<br>1. **Supported NVIDIA RTX GPU** *(see list below)*<br>2. **[Docker Engine + user access](docs/setup/docker-setup.md)** *(verified via `docker info`)*<br>3. **[Free personal NVIDIA NGC key](docs/setup/ngc-key-setup.md)** *(one-time download only — video stays **100% local**)* |
+| **1. Base App** | Live preview, Before/After split, Pre-Crop, V4L2 camera sliders, Image Tune, Sample Loop, presets, **Frame Forge Camera** | **None** |
+| **2. CPU Background** | **Background Blur** & **Studio Dim** on CPU ([details](docs/setup/laptop-blur.md)) | **None** *(~6 MB in-app download)* |
+| **3. NVIDIA RTX Studio Pack** | **Eye Contact** (incl. Mic Gate), **GPU Background Blur / Studio Dim**, **AI Video Relighting** | **All 3 required:**<br>1. Supported **NVIDIA RTX GPU** *(below)*<br>2. **[Docker Engine](docs/setup/docker-setup.md)**<br>3. **[Free NVIDIA NGC key](docs/setup/ngc-key-setup.md)** *(download only)* |
 
 <details>
 <summary><b>Does my graphics card support the NVIDIA RTX Studio Pack?</b></summary>

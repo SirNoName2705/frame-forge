@@ -40,7 +40,7 @@ flowchart LR
 
 ## Latency on the development machine
 
-The following measurements used an RTX 4090 at 1920×1080 with all stages in one process. They measure processing time per frame. Capture and delivery to the call app add their own latency.
+The following measurements were recorded on an NVIDIA RTX desktop GPU at 1920×1080 with all stages in one process. They measure processing time per frame. Capture and delivery to the call app add their own latency.
 
 | Stage | Median | 95th percentile |
 | --- | ---: | ---: |
