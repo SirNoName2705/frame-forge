@@ -8,6 +8,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Runtime dependencies for PySide6 (Wayland/XCB), OpenCV, NVIDIA's SDKs, and V4L2.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+      fonts-noto-cjk \
+      fonts-noto-core \
       libdbus-1-3 \
       libegl1 \
       libfontconfig1 \
