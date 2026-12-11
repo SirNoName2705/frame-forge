@@ -183,7 +183,7 @@ MESSAGES: dict[str, str] = {
     "Setup script missing from this installation.": "Bu Frame Forge kurulumunda gerekli betik bulunamadı.",
     "Built-in without downloads: Camera preview, Pre-Crop, Image Tune & Fault simulation.": (
         "İndirme gerektirmeyen özellikler: Kamera önizlemesi, efektlerden önce kırpma, görüntü ayarı "
-        "ve arıza simülasyonu."
+        "& arıza simülasyonu."
     ),
     "Standard / CPU Pack (No NVIDIA GPU or key needed)": "Standart / CPU paketi (NVIDIA GPU veya anahtar gerekmez)",
     "NVIDIA RTX Studio Pack": "NVIDIA RTX Studio paketi",
@@ -191,9 +191,9 @@ MESSAGES: dict[str, str] = {
     "Status:": "Durum:",
     "Effects:": "Efektler:",
     "Requires:": "Gereksinimler:",
-    "Background Blur & Studio Dim on CPU": "CPU ile arka plan bulanıklığı ve stüdyo karartma",
+    "Background Blur & Studio Dim on CPU": "CPU ile arka plan bulanıklığı & stüdyo karartma",
     "Eye Contact, fast GPU Background & AI Video Relighting": (
-        "Göz teması, GPU ile hızlı arka plan efektleri ve yapay zekâ destekli video aydınlatma"
+        "Göz teması, GPU ile hızlı arka plan efektleri & yapay zekâ destekli video aydınlatma"
     ),
     "Docker + free NGC Catalog key": "Docker + ücretsiz NGC Catalog anahtarı",
     "NGC API key:": "NGC API anahtarı:",
@@ -213,7 +213,7 @@ MESSAGES: dict[str, str] = {
     "Installed · verify model": "Yüklü · modeli doğrulayın",
     "Not installed · ~6 MB download": "Yüklü değil · ~6 MB indirme",
     "Ready · Eye Contact, GPU Background & AI Relighting active": (
-        "Hazır · Göz teması, GPU arka plan efektleri ve yapay zekâ aydınlatma etkin"
+        "Hazır · Göz teması, GPU arka plan efektleri & yapay zekâ aydınlatma etkin"
     ),
     "Run GPU setup from the host launcher": "GPU kurulumunu ana sistemdeki başlatıcıdan çalıştırın",
     "Eye Contact: {eye} · GPU Background: {background} · AI Relighting: {relighting}": (

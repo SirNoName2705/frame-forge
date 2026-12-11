@@ -14,7 +14,7 @@ import yaml
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QSettings, QSize, QTimer, QTranslator
+from PySide6.QtCore import QLocale, QSettings, QSize, Qt, QTimer, QTranslator
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QApplication,
@@ -34,7 +34,7 @@ from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
-from frame_forge.ui.i18n import SUPPORTED_LANGUAGES, _CATALOGS
+from frame_forge.ui.i18n import _CATALOGS, SUPPORTED_LANGUAGES
 from frame_forge.ui.main_window import MainWindow, run_gui
 from frame_forge.ui.restart_dialog import prompt_restart
 
@@ -65,6 +65,7 @@ def _check_camera_setup(tmp_path, monkeypatch, language, in_docker) -> None:
     device = "/dev/video942"
     config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", vcam_device=device)
     window = MainWindow(config, PresetStore(paths.presets_dir), Preset())
+    window.setLayoutDirection(QLocale(language).textDirection())
     path_exists = Path.exists
     open_device = os.open
     available = False
@@ -91,6 +92,7 @@ def _check_camera_setup(tmp_path, monkeypatch, language, in_docker) -> None:
         assert catalog.get(next_step, next_step) in labels, language
         field = dialog.findChild(QLineEdit)
         assert field.isReadOnly()
+        assert field.layoutDirection() == Qt.LayoutDirection.LeftToRight
         assert field.text() == (
             "curl -fsSL https://raw.githubusercontent.com/SirNoName2705/frame-forge/main/install.sh "
             "| bash -s -- --camera-only /dev/video942"
@@ -183,6 +185,7 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
             try:
                 selector = window.language_combo
                 assert selector.currentData() == expected_language
+                assert window.layoutDirection() == QLocale(expected_language).textDirection(), expected_language
                 assert [
                     (selector.itemData(i), selector.itemText(i)) for i in range(selector.count())
                 ] == list(SUPPORTED_LANGUAGES.items())

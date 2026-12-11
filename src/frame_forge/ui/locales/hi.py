@@ -184,7 +184,7 @@ MESSAGES: dict[str, str] = {
     "Stop waiting": "इंतज़ार बंद करें",
     "Setup script missing from this installation.": "इस इंस्टॉलेशन में सेटअप स्क्रिप्ट मौजूद नहीं है।",
     "Built-in without downloads: Camera preview, Pre-Crop, Image Tune & Fault simulation.": (
-        "बिना डाउनलोड के उपलब्ध: कैमरे का पूर्वावलोकन, इफ़ेक्ट से पहले क्रॉप, तस्वीर में सुधार और खराब "
+        "बिना डाउनलोड के उपलब्ध: कैमरे का पूर्वावलोकन, इफ़ेक्ट से पहले क्रॉप, तस्वीर में सुधार & खराब "
         "वीडियो की नकल।"
     ),
     "Standard / CPU Pack (No NVIDIA GPU or key needed)": (
@@ -195,9 +195,9 @@ MESSAGES: dict[str, str] = {
     "Status:": "स्थिति:",
     "Effects:": "इफ़ेक्ट:",
     "Requires:": "ज़रूरतें:",
-    "Background Blur & Studio Dim on CPU": "CPU पर बैकग्राउंड धुंधला या गहरा करें",
+    "Background Blur & Studio Dim on CPU": "CPU पर बैकग्राउंड ब्लर & स्टूडियो डिमिंग",
     "Eye Contact, fast GPU Background & AI Video Relighting": (
-        "नज़र कैमरे की ओर, तेज़ GPU बैकग्राउंड इफ़ेक्ट और AI वीडियो की रोशनी"
+        "नज़र कैमरे की ओर, तेज़ GPU बैकग्राउंड इफ़ेक्ट & AI वीडियो की रोशनी"
     ),
     "Docker + free NGC Catalog key": "Docker + NGC Catalog की मुफ़्त कुंजी",
     "NGC API key:": "NGC API कुंजी:",
@@ -217,7 +217,7 @@ MESSAGES: dict[str, str] = {
     "Installed · verify model": "इंस्टॉल है · मॉडल की जाँच करें",
     "Not installed · ~6 MB download": "इंस्टॉल नहीं है · लगभग 6 MB का डाउनलोड",
     "Ready · Eye Contact, GPU Background & AI Relighting active": (
-        "तैयार · नज़र सुधार, GPU बैकग्राउंड इफ़ेक्ट और AI रोशनी चालू हैं"
+        "तैयार · नज़र सुधार, GPU बैकग्राउंड इफ़ेक्ट & AI रोशनी चालू हैं"
     ),
     "Run GPU setup from the host launcher": "होस्ट लॉन्चर से GPU का सेटअप चलाएँ",
     "Eye Contact: {eye} · GPU Background: {background} · AI Relighting: {relighting}": (

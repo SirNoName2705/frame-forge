@@ -181,7 +181,7 @@ MESSAGES: dict[str, str] = {
     "Setup script missing from this installation.": "В этой установке отсутствует скрипт настройки.",
     "Built-in without downloads: Camera preview, Pre-Crop, Image Tune & Fault simulation.": (
         "Без загрузок доступны предпросмотр камеры, предварительное кадрирование, "
-        "коррекция изображения и имитация сбоев."
+        "коррекция изображения & имитация сбоев."
     ),
     "Standard / CPU Pack (No NVIDIA GPU or key needed)": "Стандартный пакет / CPU (GPU NVIDIA и ключ не нужны)",
     "NVIDIA RTX Studio Pack": "Пакет NVIDIA RTX Studio",
@@ -189,9 +189,9 @@ MESSAGES: dict[str, str] = {
     "Status:": "Состояние:",
     "Effects:": "Эффекты:",
     "Requires:": "Требования:",
-    "Background Blur & Studio Dim on CPU": "Размытие и затемнение фона на CPU",
+    "Background Blur & Studio Dim on CPU": "Размытие & затемнение фона на CPU",
     "Eye Contact, fast GPU Background & AI Video Relighting": (
-        "Зрительный контакт, быстрая обработка фона на GPU и коррекция освещения с ИИ"
+        "Зрительный контакт, быстрая обработка фона на GPU & коррекция освещения с ИИ"
     ),
     "Docker + free NGC Catalog key": "Docker + бесплатный ключ NGC Catalog",
     "NGC API key:": "Ключ API NGC:",
@@ -211,7 +211,7 @@ MESSAGES: dict[str, str] = {
     "Installed · verify model": "Установлено · проверьте модель",
     "Not installed · ~6 MB download": "Не установлено · загрузка около 6 МБ",
     "Ready · Eye Contact, GPU Background & AI Relighting active": (
-        "Готово · коррекция взгляда, обработка фона на GPU и коррекция освещения с ИИ активны"
+        "Готово · коррекция взгляда, обработка фона на GPU & коррекция освещения с ИИ активны"
     ),
     "Run GPU setup from the host launcher": "Запустите настройку GPU через ярлык на хосте",
     "Eye Contact: {eye} · GPU Background: {background} · AI Relighting: {relighting}": (

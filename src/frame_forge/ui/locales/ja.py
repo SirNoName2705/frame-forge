@@ -180,7 +180,7 @@ MESSAGES: dict[str, str] = {
     "Stop waiting": "待機を終了",
     "Setup script missing from this installation.": "セットアップスクリプトが見つかりません。",
     "Built-in without downloads: Camera preview, Pre-Crop, Image Tune & Fault simulation.": (
-        "ダウンロード不要の機能: カメラのプレビュー、事前切り抜き、画質調整、映像の乱れの再現。"
+        "ダウンロード不要の機能: カメラのプレビュー、事前切り抜き、画質調整 & 映像の乱れの再現。"
     ),
     "Standard / CPU Pack (No NVIDIA GPU or key needed)": "標準 / CPU パック（NVIDIA GPU とキーは不要）",
     "NVIDIA RTX Studio Pack": "NVIDIA RTX Studio パック",
@@ -188,8 +188,8 @@ MESSAGES: dict[str, str] = {
     "Status:": "状態:",
     "Effects:": "エフェクト:",
     "Requires:": "動作要件:",
-    "Background Blur & Studio Dim on CPU": "CPU による背景ぼかしとスタジオ調の背景",
-    "Eye Contact, fast GPU Background & AI Video Relighting": "視線補正、GPU による高速な背景処理、AI 照明補正",
+    "Background Blur & Studio Dim on CPU": "CPU による背景ぼかし & スタジオ減光",
+    "Eye Contact, fast GPU Background & AI Video Relighting": "視線補正、GPU による高速な背景処理 & AI 照明補正",
     "Docker + free NGC Catalog key": "Docker + 無料の NGC Catalog キー",
     "NGC API key:": "NGC API キー:",
     "Leave blank to use saved key": "空欄のままにすると、保存済みのキーを使用します",
@@ -207,7 +207,7 @@ MESSAGES: dict[str, str] = {
     "Installed · verify model": "インストール済み · モデルを検証",
     "Not installed · ~6 MB download": "未インストール · 約 6 MB のダウンロード",
     "Ready · Eye Contact, GPU Background & AI Relighting active": (
-        "準備完了 · 視線補正、GPU 背景処理、AI 照明補正を使用できます"
+        "準備完了 · 視線補正、GPU 背景処理 & AI 照明補正を使用できます"
     ),
     "Run GPU setup from the host launcher": "ホスト側のランチャーから GPU セットアップを実行",
     "Eye Contact: {eye} · GPU Background: {background} · AI Relighting: {relighting}": (
