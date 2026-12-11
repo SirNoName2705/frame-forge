@@ -259,7 +259,7 @@ if cap in _STUDIO_PROFILES: print(name)')
         if ! FRAME_FORGE_LOCAL_DIR="$data" "$project/scripts/setup_nvidia_local.sh" --verify >/dev/null 2>&1; then
             printf '%s\n' "NVIDIA ${gpu#NVIDIA } detected — optional Studio pack:" \
                 "  • Effects:  Eye Contact, GPU Background, AI Relighting" \
-                "  • Requires: Docker, gcc, free NGC key (can also be added later in the app)"
+                "  • Requires: gcc and a free NGC key. You can also add models later in Settings / Models & Setup."
             if yesno "Download NVIDIA Studio pack now?" && ! install_native_models "$project"; then
                 echo "Desktop base setup completed. NVIDIA Studio setup did not finish." >&2
                 echo "Troubleshoot the error above, then rerun the installer to retry NVIDIA Studio setup."
@@ -282,7 +282,22 @@ install_native_models() {
         echo "NVIDIA Studio download skipped."
         return 0
     fi
-    check_docker || return 1
+    local -a options=(--cores vfx,ar)
+    if ! command -v ngc >/dev/null && [[ ! -x $HOME/.local/bin/ngc ]]; then
+        if ! yesno "Install official NVIDIA NGC CLI to ~/.local/bin/ngc?"; then
+            echo "NVIDIA Studio download skipped."
+            return 0
+        fi
+        options+=(--install-ngc-cli)
+    fi
+    ask "[1] Recommended Video Effects + Eye Contact (default)  [2] Video Effects only  [3] All VFX + AR features  [4] SDK cores only"
+    case $answer in
+        ""|1) ;;
+        2) options+=(--ar-features none) ;;
+        3) options+=(--vfx-features all --ar-features all) ;;
+        4) options+=(--vfx-features none --ar-features none) ;;
+        *) echo "Invalid feature selection." >&2; return 1 ;;
+    esac
     if ! command -v gcc >/dev/null; then
         if ! command -v apt-get >/dev/null || ! yesno "Install the compiler for Studio effects using sudo apt?"; then
             echo "Install gcc and libc headers before retrying Studio setup." >&2
@@ -292,7 +307,7 @@ install_native_models() {
     fi
     echo "Installing the NVIDIA runtime, then downloading and verifying Studio files. Downloads and the local model build can take several minutes."
     uv sync --project "$project" --locked --no-dev --extra rtx || return 1
-    FRAME_FORGE_LOCAL_DIR="$data" NGC_API_KEY="$key" "$project/scripts/setup_nvidia_local.sh" || return 1
+    FRAME_FORGE_LOCAL_DIR="$data" NGC_CLI_API_KEY="$key" NGC_API_KEY="$key" "$project/scripts/setup_nvidia_local.sh" "${options[@]}" || return 1
     echo "NVIDIA Studio files verified. Open Frame Forge to load them. If it is already open, close it and start it again."
 }
 

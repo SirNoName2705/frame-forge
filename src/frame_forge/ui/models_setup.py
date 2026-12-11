@@ -35,8 +35,8 @@ from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING, model
 from frame_forge.ui.i18n import tr
 from frame_forge.ui.restart_dialog import prompt_restart
 
-# Compute capabilities in the two default NIM images' default/model_manifest.yaml.
-_STUDIO_PROFILES = {(7, 5), (8, 6), (8, 9), (12, 0)}
+# Native Maxine feature profiles supported by the installer.
+_STUDIO_PROFILES = {(7, 5), (8, 6), (8, 9), (9, 0), (12, 0)}
 
 
 def cuda_device(index: int) -> tuple[str, tuple[int, int] | None]:
@@ -119,7 +119,7 @@ class ModelsSetup(QWidget):
             self.nvidia_card.setTitle(tr("NVIDIA RTX Studio Pack ({gpu})").format(gpu=self.gpu))
             nvidia_form.addRow(tr("Status:"), self.nvidia_status)
             nvidia_form.addRow(tr("Effects:"), _label(tr("Eye Contact, fast GPU Background & AI Video Relighting")))
-            nvidia_form.addRow(tr("Requires:"), _label(tr("Docker + free NGC Catalog key")))
+            nvidia_form.addRow(tr("Requires:"), _label(tr("NGC CLI and a free NGC Catalog key")))
             nvidia_form.addRow(tr("NGC API key:"), self.key)
             nvidia_form.addRow(self.start)
             nvidia_form.addRow(self.restart)
@@ -247,6 +247,7 @@ class ModelsSetup(QWidget):
         args = [str(self.script)]
         if self.env_file.is_file():
             args.extend(["--env-file", str(self.env_file)])
+        args.append("--install-ngc-cli")
         self._begin_setup(tr("Checking NVIDIA files. Downloads and model builds can take several minutes."))
         self.process.start("bash", args)
 

@@ -30,10 +30,12 @@ packages = ["src/frame_forge"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "scripts/setup_nvidia_local.sh" = "frame_forge/scripts/setup_nvidia_local.sh"
+"scripts/native_install.py" = "frame_forge/scripts/native_install.py"
+"scripts/setup_modnet_local.sh" = "frame_forge/scripts/setup_modnet_local.sh"
 "scripts/osrelease_shim.c" = "frame_forge/scripts/osrelease_shim.c"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/frame_forge", "tests", "scripts/setup_nvidia_local.sh", "scripts/osrelease_shim.c", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "pyproject.toml"]
+include = ["src/frame_forge", "tests", "scripts/native_install.py", "scripts/setup_modnet_local.sh", "scripts/setup_nvidia_local.sh", "scripts/osrelease_shim.c", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "pyproject.toml"]
 
 [dependency-groups]
 dev = [
