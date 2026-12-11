@@ -250,6 +250,10 @@ if cap in _STUDIO_PROFILES: print(name)')
 
 install_native_models() {
     local project=$1 key
+    if [[ $accept_nvidia_eula != yes ]] && ! confirm_nvidia_terms "$project"; then
+        echo "NVIDIA Studio download skipped."
+        return 0
+    fi
     printf 'NGC Catalog key (hidden, press Enter to skip): ' >&2
     IFS= read -rs key || die "Input ended."
     printf '\n'
@@ -258,6 +262,10 @@ install_native_models() {
         return 0
     fi
     local -a options=(--cores vfx,ar)
+    # Older pinned releases predate the flag. Consent was already obtained above.
+    if "$project/scripts/setup_nvidia_local.sh" --help | grep -q -- '--accept-nvidia-eula'; then
+        options+=(--accept-nvidia-eula)
+    fi
     if ! command -v ngc >/dev/null && [[ ! -x $HOME/.local/bin/ngc ]]; then
         if ! yesno "Install official NVIDIA NGC CLI to ~/.local/bin/ngc?"; then
             echo "NVIDIA Studio download skipped."
@@ -286,14 +294,41 @@ install_native_models() {
     echo "NVIDIA Studio files verified. Open Frame Forge to load them. If it is already open, close it and start it again."
 }
 
+confirm_nvidia_terms() {
+    local project=$1 license_url=https://www.nvidia.com/en-us/agreements/enterprise-software
+    printf '%s\n' \
+        "Review the NVIDIA terms before downloading Maxine SDKs, models or the NGC CLI." \
+        "Software License Agreement: $license_url/nvidia-software-license-agreement/" \
+        "AI Product Terms: $license_url/product-specific-terms-for-ai-products/" \
+        "Open Model License (VFX): $license_url/nvidia-open-model-license/" \
+        "Community Model License (AR): https://www.nvidia.com/content/dam/en-zz/Solutions/license-agreements/enterprise-software/NVIDIA-Models-Community-License-2025-04-15-FINAL.pdf" \
+        "NGC Terms of Use: https://ngc.nvidia.com/legal/terms" \
+        "See $project/THIRD_PARTY_NOTICES.md and the license PDFs included in the SDKs and model packages." >&2
+    if [[ ! -t 0 ]]; then
+        echo "Review the NVIDIA terms and pass --accept-nvidia-eula to authorize downloads." >&2
+        return 1
+    fi
+    printf '%s ' "Do you accept the NVIDIA Maxine SDK, Model License and NGC terms? [y/N]" >&2
+    IFS= read -r answer && [[ ${answer,,} == y || ${answer,,} == yes ]]
+}
+
 # [DOCKER-ARCHIVED: BL-0084 — re-enable in BL-0089]
 # The previous Docker installer and socket helper are preserved in Git history.
 main() {
-    local usage="Usage: bash install.sh [--camera-only [/dev/videoN]]"
+    local usage="Usage: bash install.sh [--accept-nvidia-eula] | --camera-only [/dev/videoN]"
+    if [[ ${1:-} == --help ]]; then
+        printf '%s\n' "$usage"
+        return
+    fi
     if [[ ${1:-} == --camera-only ]]; then
         [[ $# -le 2 ]] || die "$usage"
         setup_camera "${2:-}"
         return
+    fi
+    local accept_nvidia_eula=no
+    if [[ ${1:-} == --accept-nvidia-eula ]]; then
+        accept_nvidia_eula=yes
+        shift
     fi
     [[ $EUID -ne 0 ]] || die "Run as your desktop user. The camera step requests sudo if needed."
     [[ $# == 0 ]] || die "$usage"

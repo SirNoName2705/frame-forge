@@ -39,6 +39,9 @@ def test_setup_credentials_and_read_only_verify(tmp_path):
     assert result.returncode and "libVideoFXLocal" in result.stderr
     assert not dest.exists() and not attempts.exists()
     result = run()
+    assert result.returncode and "--accept-nvidia-eula" in result.stderr
+    assert not attempts.exists()
+    result = run("--accept-nvidia-eula")
     assert result.returncode and "NGC request failed" in result.stderr
     assert attempts.read_text().splitlines() == [primary, alternate]
     for key in (primary, alternate):

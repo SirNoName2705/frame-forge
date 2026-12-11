@@ -1324,6 +1324,7 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
             'IFS= read -r stdin_key\n'
             'test "$1" = --env-file && test -r "$2" || exit 3\n'
             'echo "$*" | grep -q -- "--from-gui --cores ar --ar-features recommended" || exit 4\n'
+            'echo "$*" | grep -qw -- "--accept-nvidia-eula" || exit 6\n'
             'test "$stdin_key" = "test-secret" || exit 5\n'
             'printf "[1/2] checking %s" "$stdin_key"; sleep 0.05; echo; sleep 0.15\n'
         )
@@ -1334,6 +1335,9 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
         timer.start(10)
         panel.setup_stopped.connect(loop.quit)
         QTimer.singleShot(5000, loop, loop.quit)
+        panel.ar_tab.core_card.recommended_button.click()
+        assert not panel.running and not panel.nvidia_consent.isChecked()
+        panel.nvidia_consent.click()
         before = time.monotonic()
         panel.ar_tab.core_card.recommended_button.click()
         loop.exec()

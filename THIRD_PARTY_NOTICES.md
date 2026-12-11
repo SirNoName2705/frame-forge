@@ -34,7 +34,7 @@ When local GPU setup is executed (`scripts/setup_nvidia_local.sh`), Frame Forge 
 - **Poly Haven Studio & Outdoor HDRI Environments (`glasshouse_interior_1k.hdr`, `cobblestone_street_night_1k.hdr`, plus optional user-selected HDRIs)**
   - **Source:** [Poly Haven](https://polyhaven.com/hdris) (`dl.polyhaven.org` / `api.polyhaven.com`)
   - **Asset License:** `CC0-1.0` (<https://polyhaven.com/license>)
-  - **Local Usage:** Downloaded directly from Poly Haven into git-ignored `./local/nvidia/vfxsdk/hdr/` with explicit application `User-Agent` identification and SHA-256 / MD5 verification. Not redistributed in this repository.
+  - **Local Usage:** Downloaded directly from Poly Haven into git-ignored `./local/nvidia/hdr/` with explicit application `User-Agent` identification and SHA-256 / MD5 verification. Not redistributed in this repository.
 - **MODNet — Real-Time Trimap-Free Portrait Matting via Objective Decomposition** *(optional `SKIP_VFX_SDK=1` fallback)*
   - **Authors:** Zhanghan Ke, Jiayu Sun, Kaican Li, Qiong Yan, Rynson W.H. Lau (*AAAI 2022*)
   - **Upstream Repository:** <https://github.com/ZHKKKe/MODNet>
@@ -48,17 +48,17 @@ When local GPU setup is executed (`scripts/setup_nvidia_local.sh`), Frame Forge 
 
 ## 3. Optional User-Provisioned NVIDIA Runtimes & Models (Bring Your Own Key)
 
-Frame Forge provides optional native `ctypes` bindings and a local provisioning helper (`scripts/setup_nvidia_local.sh` / **Models & Setup** tab) for NVIDIA RTX users. **None of the following NVIDIA software, models, or assets are included in or distributed by Frame Forge.**
+Frame Forge retrieves the native Maxine SDK cores and selected feature packages from NGC using the user's own credentials. The libraries and model weights stay under the git-ignored `local/nvidia/` directory. The installer and the Models & Setup tab ask for consent before requesting NVIDIA downloads.
 
-To use these optional features, each user authenticates directly with NVIDIA GPU Cloud (`nvcr.io` / NGC Catalog) using their own personal `NGC_API_KEY` and extracts the artifacts strictly for local execution in `./local/nvidia/`:
+| Component | Source and applicable terms |
+| --- | --- |
+| NGC CLI and catalog access | The optional CLI comes from NVIDIA's [NGC CLI resource](https://catalog.ngc.nvidia.com/orgs/nvidia/teams/ngc-apps/resources/ngc_cli). NVIDIA publishes the [NGC Terms of Use](https://ngc.nvidia.com/legal/terms). A catalog resource can also require acceptance in the user's NGC organization. |
+| Maxine VFX 1.3 and AR 1.2 SDKs, feature libraries and bundled dependencies | The native `nvidia/maxine/vfx_sdk_core` and `ar_sdk_core` resources supply the libraries and shared dependencies. Their May 5, 2025 license bundle includes the [NVIDIA Software License Agreement](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement/) and [Product-Specific Terms for NVIDIA AI Products](https://www.nvidia.com/en-us/agreements/enterprise-software/product-specific-terms-for-ai-products/). Section 8.5 restricts redistribution, including via public repositories, except where expressly granted. Section 1.2.8 of the packaged AI terms limits enterprise software supplied under the developer program to internal evaluation, development and testing. |
+| VFX feature models, including segmentation and relighting | The packaged October 24, 2025 [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) permits commercial and non-commercial use subject to its conditions. |
+| AR feature models for face detection, landmarks and eye contact | Section 1.2(i) of the packaged April 15, 2025 [NVIDIA Community Model License](https://www.nvidia.com/content/dam/en-zz/Solutions/license-agreements/enterprise-software/NVIDIA-Models-Community-License-2025-04-15-FINAL.pdf) provides an exception to the production NIM/subscription requirement for designated RTX models on RTX PCs or workstations, excluding commercial kiosks, servers and similar multi-user systems. SDK terms apply separately. |
+| TensorRT Python bindings (optional RTX extra) | The installer retrieves the bindings from the [NVIDIA package on PyPI](https://pypi.org/project/tensorrt-cu12-bindings/10.9.0.34/). Consult the license supplied with that release. |
 
-| Local Component (`./local/nvidia/`) | Upstream Source (Fetched by User) | Governing Upstream Terms |
-| --- | --- | --- |
-| **NVIDIA Maxine Eye Contact Runtime & Models** (`arsdk/libnvAR*`, `libNVCVImage*`, FaceBox / Landmark / Gaze Redirection models) | `nvcr.io/nim/nvidia/maxine-eye-contact` ([NVIDIA Maxine Eye Contact NIM](https://docs.nvidia.com/nim/maxine/eye-contact/getting-started)) | **NVIDIA Software License Agreement**, **Product-Specific Terms for NVIDIA AI Products**, and **NVIDIA Community Model License** |
-| **NVIDIA Maxine VideoFX & Relighting Runtime & Models** (`vfxsdk/libVideoFX*`, `libnvVFX{BackgroundBlur,GreenScreen,Relighting}.so`, AIGS & Relighting models) | `nvcr.io/nim/nvidia/relighting` ([NVIDIA Maxine Relighting NIM](https://docs.nvidia.com/nim/maxine/relighting/getting-started)) | **NVIDIA Software License Agreement**, **Product-Specific Terms for NVIDIA AI Products**, and **NVIDIA Open Model License** / **NVIDIA Community Model License** |
-| **CUDA, cuDNN, NPP & TensorRT Runtime Libraries** (`arsdk/deps/`, `vfxsdk/deps/`, plus optional `tensorrt-cu12-bindings` PyPI extra when `SKIP_VFX_SDK=1`) | Extracted from the user-pulled NGC containers (and optional PyPI `--extra rtx` wheel [`tensorrt-cu12-bindings`](https://pypi.org/project/tensorrt-cu12-bindings/) for `SKIP_VFX_SDK=1` builds) | **NVIDIA Software License Agreement** and **CUDA / cuDNN / TensorRT Supplement Terms** |
-
-> **Important Note on NVIDIA Licensing:** Personal developer evaluation via an NGC account and commercial production deployment (which may require an **NVIDIA AI Enterprise** entitlement) are governed exclusively by your agreement with NVIDIA Corporation. Users are solely responsible for reviewing and complying with NVIDIA's current terms on [NGC](https://catalog.ngc.nvidia.com/).
+Read the license files for the exact release under `{arsdk,vfxsdk}/share/` and `features/<feature>/license/` in each SDK. The AFX 3.0 preview package also carries Software License Agreement and AI Product Terms PDFs under `Audio_Effects_SDK/licenses/`. AFX is currently a catalog preview in Frame Forge.
 
 ---
 
@@ -66,6 +66,7 @@ To use these optional features, each user authenticates directly with NVIDIA GPU
 
 At runtime, Frame Forge interacts with standard Linux desktop interfaces and optional command-line utilities if they are installed on the host system (none are bundled):
 
+- **GCC** (GPL-3.0-or-later) compiles the local compatibility shim during Studio setup. [GCC licensing](https://gcc.gnu.org/onlinedocs/gcc/Copying.html)
 - **`v4l2loopback`** (`GPL-2.0`, kernel module providing the virtual webcam device `/dev/video10`) — <https://github.com/v4l2loopback/v4l2loopback>
 - **`v4l-utils` (`v4l2-ctl`)** (`LGPL-2.1+` / `GPL-2.0+`, V4L2 device inspection and loopback diagnostics) — <https://git.linuxtv.org/v4l-utils.git/>
 - **PipeWire & WirePlumber (`pw-cat`, `wpctl`) / PulseAudio (`parec`)** (`MIT` / `LGPL-2.1+`, optional default audio device switching and read-only microphone gate metering) — <https://pipewire.org/>

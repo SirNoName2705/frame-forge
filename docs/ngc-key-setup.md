@@ -14,7 +14,7 @@ Frame Forge starts out of the box on Linux without an NVIDIA GPU or API key. Add
 | **Sample Loop** & in-app clip recorder, **Fault simulation ("Kaputt")**, YAML presets, **EasyEffects** / PipeWire audio hooks & USB watchdog | **Local GPU processing** after the initial model download |
 
 > **Why is a personal key needed for RTX effects?**
-> NVIDIA's proprietary Maxine libraries and models cannot be redistributed inside public GitHub repositories. Instead, Frame Forge uses a clean **Bring-Your-Own-Key (BYOK)** workflow: you create a free personal key on NVIDIA NGC and Frame Forge downloads the matching GPU files straight into your local, git-ignored `./local/nvidia/` directory. See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) for license details.
+> Frame Forge downloads native Maxine libraries and models into your local, git-ignored `local/nvidia/` directory using your own NGC account. Review the SDK and model terms before accepting in Models & Setup or the command-line installer. The developer program restricts covered enterprise software to internal evaluation, development and testing. For unattended setup after reviewing the terms, pass `--accept-nvidia-eula` to `scripts/setup_nvidia_local.sh`. [Third-party notices](../THIRD_PARTY_NOTICES.md)
 
 ---
 

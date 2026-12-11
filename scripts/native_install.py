@@ -111,6 +111,37 @@ def copy_tree(source, target):
                     name.unlink(missing_ok=True)
 
 
+def require_nvidia_consent(args):
+    if args.accept_nvidia_eula:
+        return
+    legal = "https://www.nvidia.com/en-us/agreements/enterprise-software"
+    community_pdf = (
+        "https://www.nvidia.com/content/dam/en-zz/Solutions/license-agreements/enterprise-software/"
+        "NVIDIA-Models-Community-License-2025-04-15-FINAL.pdf"
+    )
+    print(
+        "Review the NVIDIA terms before downloading Maxine SDKs, models or the NGC CLI.\n"
+        f"Software License Agreement: {legal}/nvidia-software-license-agreement/\n"
+        f"AI Product Terms: {legal}/product-specific-terms-for-ai-products/\n"
+        f"Open Model License (VFX): {legal}/nvidia-open-model-license/\n"
+        f"Community Model License (AR): {community_pdf}\n"
+        "NGC Terms of Use: https://ngc.nvidia.com/legal/terms\n"
+        "See THIRD_PARTY_NOTICES.md and the license PDFs included in the SDKs and model packages.",
+        file=sys.stderr,
+    )
+    if args.from_gui or not sys.stdin.isatty():
+        raise ValueError("Pass --accept-nvidia-eula after reviewing the NVIDIA terms.")
+    print(
+        "Do you accept the NVIDIA Maxine SDK, Model License and NGC terms? [y/N] ",
+        end="",
+        file=sys.stderr,
+        flush=True,
+    )
+    if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+        raise ValueError("NVIDIA terms declined. Download cancelled.")
+    args.accept_nvidia_eula = True
+
+
 def ngc_cli(work, automatic):
     binary = shutil.which("ngc")
     if binary:
@@ -192,7 +223,7 @@ def core_missing(sdk, kind):
     )
 
 
-def install_core(kind, sdk, cache, source, work, keys, automatic):
+def install_core(kind, sdk, cache, source, work, keys, args):
     folder, version, *_ = CORES[kind]
     stage = work / folder
     if source.is_dir():
@@ -218,7 +249,8 @@ def install_core(kind, sdk, cache, source, work, keys, automatic):
         filename = f"{kind.upper()}SDK_linux_{version}.tgz"
         archive = next(cache.rglob(filename), None)
         if not archive:
-            binary = ngc_cli(work, automatic)
+            require_nvidia_consent(args)
+            binary = ngc_cli(work, args.install_ngc_cli or args.from_gui)
             cache.mkdir(parents=True, exist_ok=True)
             download = work / "download"
             download.mkdir(exist_ok=True)
@@ -318,7 +350,7 @@ def publish_model(sdk, feature, model, work):
     pending_link.replace(link)
 
 
-def install_feature(sdk, source, feature, sm, work, keys):
+def install_feature(sdk, source, feature, sm, work, keys, args):
     if feature_ready(sdk, feature, sm):
         return
     target = sdk / "features" / feature
@@ -336,6 +368,7 @@ def install_feature(sdk, source, feature, sm, work, keys):
         link_plugin(sdk, lib)
     if feature_ready(sdk, feature, sm):
         return
+    require_nvidia_consent(args)
     # The vendor script writes downloads directly to their final filenames. Give
     # it a private SDK tree so interruption cannot publish a truncated engine.
     with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -434,15 +467,14 @@ def provision(args, settings, keys, dest, work):
             if work is None:
                 raise ValueError(f"Missing or invalid: {missing[0]}")
             log.info("[%s] Installing SDK core", kind.upper())
-            install_core(
-                kind, sdk, cache, source, work, keys, args.install_ngc_cli or args.from_gui
-            )
+            install_core(kind, sdk, cache, source, work, keys, args)
         selection = getattr(args, kind + "_features")
         if selection == "all":
             manifest = sdk / "features/.available"
             if work is None:
                 features = manifest.read_text().splitlines()
             else:
+                require_nvidia_consent(args)
                 output = authenticated(
                     [
                         "bash",
@@ -467,7 +499,7 @@ def provision(args, settings, keys, dest, work):
                 raise ValueError(f"Invalid {kind} feature name")
             if work:
                 log.info("[%s] Checking %s (SM %s)", kind.upper(), feature, sm)
-                install_feature(sdk, source, feature, sm, work, keys)
+                install_feature(sdk, source, feature, sm, work, keys, args)
             if not feature_ready(sdk, feature, sm):
                 raise ValueError(f"Missing {feature} libraries or models for SM {sm}")
         if kind == "vfx" and ":" not in args.scope:
@@ -496,6 +528,9 @@ def provision(args, settings, keys, dest, work):
         model_dir = dest / "models"
         engine = model_dir / f"modnet_512x288_gpu{gpu}_fp16.engine"
         if work:
+            if not ready(engine):
+                # Building the fallback can fetch NVIDIA TensorRT bindings via uv.
+                require_nvidia_consent(args)
             subprocess.run(
                 ["bash", ROOT / "scripts/setup_modnet_local.sh", dest, work, str(gpu)], check=True
             )
@@ -516,6 +551,11 @@ def main():
         "--ar-features", default="recommended", help="CSV, recommended, all or none"
     )
     parser.add_argument("--install-ngc-cli", action="store_true")
+    parser.add_argument(
+        "--accept-nvidia-eula",
+        action="store_true",
+        help="Confirm acceptance of the NVIDIA Maxine SDK, Model License and NGC terms",
+    )
     parser.add_argument(
         "--from-gui", action="store_true", help="Read session key from standard input"
     )

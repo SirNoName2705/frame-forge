@@ -13,6 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QGroupBox,
@@ -379,6 +380,25 @@ class ModelsSetup(QWidget):
         ngc_row.addWidget(self.configure_key_button)
         layout.addWidget(self.ngc_key_box)
 
+        license_base = "https://www.nvidia.com/en-us/agreements/enterprise-software/"
+        community_pdf = (
+            "https://www.nvidia.com/content/dam/en-zz/Solutions/license-agreements/"
+            "enterprise-software/NVIDIA-Models-Community-License-2025-04-15-FINAL.pdf"
+        )
+        terms = [
+            (tr("NGC Terms of Use"), "https://ngc.nvidia.com/legal/terms"),
+            (tr("Software License Agreement"), license_base + "nvidia-software-license-agreement/"),
+            (tr("AI Product Terms"), license_base + "product-specific-terms-for-ai-products/"),
+            (tr("VFX Model License"), license_base + "nvidia-open-model-license/"),
+            (tr("AR Model License"), community_pdf),
+        ]
+        links = QLabel(" · ".join(f'<a href="{url}">{label}</a>' for label, url in terms))
+        links.setOpenExternalLinks(True)
+        links.setWordWrap(True)
+        layout.addWidget(links)
+        self.nvidia_consent = QCheckBox(tr("I accept the applicable NVIDIA terms for this session."))
+        layout.addWidget(self.nvidia_consent)
+
         # 4 Reusable Sub-Tabs
         self.subtabs = QTabWidget(self)
         self.base_tab = self._build_base_hdris_tab()
@@ -740,10 +760,15 @@ class ModelsSetup(QWidget):
             self.status.setText(tr("Could not read NGC credentials from .env."))
             return
 
+        if not self.nvidia_consent.isChecked():
+            self.status.setText(tr("Review and accept the NVIDIA terms above to start NVIDIA setup."))
+            self.nvidia_consent.setFocus()
+            return
+
         args = [str(self.script)]
         if self.env_file.is_file():
             args.extend(["--env-file", str(self.env_file)])
-        args.extend(["--install-ngc-cli", "--from-gui", "--cores", cores])
+        args.extend(["--accept-nvidia-eula", "--install-ngc-cli", "--from-gui", "--cores", cores])
         if cores == "vfx":
             args.extend(["--vfx-features", features_arg])
         elif cores == "ar":
