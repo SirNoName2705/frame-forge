@@ -389,6 +389,8 @@ class MainWindow(QMainWindow):
         self.models_setup = ModelsSetup(self.config)
         self.models_setup.cpu_model_verified.connect(self._reload_background_fallback)
         self.models_setup.restart_requested.connect(self.request_restart)
+        self.models_setup.open_settings_requested.connect(self.open_ngc_key_settings)
+        self.models_setup.hdri_installed.connect(self._on_models_hdri_installed)
         self.ngc_key_changed.connect(self.models_setup.refresh_ngc_key_status)
         self._models_setup_tab = self._wrap_scroll(self.models_setup)
         self.tabs.addTab(self._models_setup_tab, tr("Models && Setup"))
@@ -1278,9 +1280,15 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
 
         self._refresh_relight_hdr_choices()
+        self.models_setup.refresh_hdri_status()
         self._select_combo_data(self.relight_hdr_combo, offer.choice_slug)
         self._update_effect(relight_hdr=offer.choice_slug)
         self.polyhaven_id_input.clear()
+
+    def _on_models_hdri_installed(self, choice_slug: str) -> None:
+        self._refresh_relight_hdr_choices()
+        self._select_combo_data(self.relight_hdr_combo, choice_slug)
+        self._update_effect(relight_hdr=choice_slug)
 
     def _reset_lighting_and_tune(self) -> None:
         self._update_effect(

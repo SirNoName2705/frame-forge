@@ -1226,14 +1226,12 @@ def test_split_before_after_drag_and_hold_before_comparison(
 
 
 
-@pytest.mark.parametrize(("language", "title", "missing", "ready", "restart_text"), [
-    ("en", "NVIDIA RTX Studio Pack (Test RTX)", "Not installed",
-     "Ready · Eye Contact, GPU Background & AI Relighting active", "Restart Frame Forge now"),
-    ("de", "NVIDIA RTX Studio-Paket (Test RTX)", "Nicht installiert",
-     "Bereit · Blickkontakt, GPU-Hintergrundeffekte & KI-Beleuchtung aktiv", "Frame Forge jetzt neu starten"),
+@pytest.mark.parametrize(("language", "missing", "restart_text"), [
+    ("en", "Not installed", "Restart Frame Forge now"),
+    ("de", "Nicht installiert", "Frame Forge jetzt neu starten"),
 ])
 def test_models_setup_runs_off_thread_and_preserves_credentials(
-    tmp_path, monkeypatch, language, title, missing, ready, restart_text,
+    tmp_path, monkeypatch, language, missing, restart_text,
 ):
     import time
 
@@ -1242,75 +1240,155 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
 
     from frame_forge.effects.base import EffectCapabilities
     from frame_forge.effects.providers import Provider
-    from frame_forge.ui.models_setup import ModelsSetup
+    from frame_forge.ngc_credentials import set_session_ngc_key
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.delenv("NGC_CLI_API_KEY", raising=False)
+    monkeypatch.delenv("NGC_API_KEY", raising=False)
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
     monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda index: ("Test RTX", (8, 9)))
     restart_prompt = Mock(return_value=False)
     monkeypatch.setattr("frame_forge.ui.models_setup.prompt_restart", restart_prompt)
+    set_session_ngc_key(None)
     app = QApplication.instance() or QApplication([])
     paths = replace(resolve_paths(tmp_path / "local"), portable_root=tmp_path)
+    paths.ensure_dirs()
     script = tmp_path / "scripts" / "setup_nvidia_local.sh"
     script.parent.mkdir()
     script.touch()
-    panel = ModelsSetup(RuntimeConfig(paths))
-    panel.show()
-    assert panel.nvidia_card.title() == title
-    assert panel.nvidia_status.text() == missing
-    panel.set_capabilities(EffectCapabilities(True, True, True, True, Provider.NVIDIA_VFX))
-    assert panel.nvidia_status.text() == ready
-    panel.set_capabilities(EffectCapabilities(False, False))
-    assert panel.key.echoMode() == QLineEdit.EchoMode.Password
-    panel.env_file.write_text("KEEP=value\nexport NGC_API_KEY=old\n")
-    panel.script.write_text(
-        'test "$1" = --env-file && test -r "$2" || exit 3\n'
-        'printf "[1/6] checking %s" "$NGC_API_KEY"; sleep 0.05; echo; sleep 0.3\n'
+    window = MainWindow(
+        RuntimeConfig(paths, camera_device="/dev/nonexistent"),
+        PresetStore(paths.presets_dir),
+        Preset(),
     )
-    panel.key.setText("test-secret")
-    loop = QEventLoop()
-    live_status = []
-    timer = QTimer()
-    timer.timeout.connect(lambda: live_status.append(panel.status.text()) if panel.running else None)
-    timer.start(10)
-    panel.process.finished.connect(loop.quit)
-    QTimer.singleShot(5000, loop, loop.quit)
-    before = time.monotonic()
-    panel.start.click()
-    loop.exec()
-    timer.stop()
-    assert time.monotonic() - before < 5
-    assert "[1/6] checking [redacted]" in live_status
-    assert "test-secret" not in panel.log.toPlainText()
-    restart_prompt.assert_called_once()
-    assert panel.log.isHidden() and panel.start.isEnabled()
-    assert panel.restart.isVisible() and panel.restart.text() == restart_text
-    restart = Mock()
-    panel.restart_requested.connect(restart)
-    panel.restart.click()
-    restart.assert_called_once()
-    assert panel.env_file.stat().st_mode & 0o777 == 0o600
-    assert panel.env_file.read_text().splitlines() == [
-        "KEEP=value", "NGC_CLI_API_KEY=test-secret", "NGC_API_KEY=test-secret",
-    ]
-    panel.script.write_text("echo 'NVIDIA setup error' >&2\nexit 1\n")
-    panel.start.click()
-    loop.exec()
-    assert panel.log.isVisible()
-    assert "NVIDIA setup error" in panel.log.toPlainText()
-    restart_prompt.assert_called_once()
-    panel.close()
-    app.processEvents()
+    window._timer.stop()
+    window.show()
+    panel = window.models_setup
+
+    try:
+        # Verify 4 modular sub-tabs and absence of inline NGC key input inside ModelsSetup
+        assert [panel.subtabs.tabText(i) for i in range(panel.subtabs.count())] == [
+            "Base && HDRIs",
+            "Video Effects (VFX)",
+            "Eye Contact && AR",
+            "Audio Effects (AFX)",
+        ]
+        assert not any(
+            edit.echoMode() == QLineEdit.EchoMode.Password
+            for edit in panel.findChildren(QLineEdit)
+        )
+        assert "Test RTX" in panel.vfx_tab.core_card.title()
+        assert "Test RTX" in panel.ar_tab.core_card.title()
+        assert panel.vfx_tab.core_card.status_label.text() == missing
+        assert panel.ar_tab.core_card.status_label.text() == missing
+        assert not panel.afx_tab.core_card.core_button.isEnabled()
+        assert all(
+            not card.action_button.isEnabled()
+            for card in panel.afx_tab.cards_by_id.values()
+        )
+
+        panel.set_capabilities(EffectCapabilities(True, True, True, True, Provider.NVIDIA_VFX))
+        assert "GPU Background" in panel.vfx_tab.core_card.status_label.text()
+        assert "Eye Contact" in panel.ar_tab.core_card.status_label.text()
+        panel.set_capabilities(EffectCapabilities(False, False))
+
+        # Jump button from Models & Setup switches straight to Settings NGC key input
+        panel.configure_key_button.click()
+        assert window.tabs.currentWidget() is window._settings_tab
+        assert window.ngc_key_input.echoMode() == QLineEdit.EchoMode.Password
+
+        # Session-only key overrides .env without persisting until Remember is checked
+        panel.env_file.write_text("KEEP=value\nexport NGC_API_KEY=old-file-key\n")
+        window._refresh_ngc_key_status()
+        window.ngc_key_remember.setChecked(False)
+        window.ngc_key_input.setText("session-only-secret")
+        window.ngc_key_save_button.click()
+        assert "session-only-secret" not in window.ngc_key_status.text()
+        assert "session-only-secret" not in panel.ngc_key_status_label.text()
+        assert "Active for this session (UI)" in panel.ngc_key_status_label.text()
+        assert panel.env_file.read_text().splitlines() == ["KEEP=value"]
+
+        # Persist key across restarts (0600) via Remember checkbox, then return to Models & Setup
+        window.ngc_key_remember.setChecked(True)
+        window.ngc_key_input.setText("test-secret")
+        window.ngc_key_save_button.click()
+        assert panel.env_file.stat().st_mode & 0o777 == 0o600
+        assert panel.env_file.read_text().splitlines() == [
+            "KEEP=value",
+            "NGC_CLI_API_KEY=test-secret",
+            "NGC_API_KEY=test-secret",
+        ]
+        window.tabs.setCurrentWidget(window._models_setup_tab)
+
+        panel.script.write_text(
+            'IFS= read -r stdin_key\n'
+            'test "$1" = --env-file && test -r "$2" || exit 3\n'
+            'echo "$*" | grep -q -- "--from-gui --cores ar --ar-features recommended" || exit 4\n'
+            'test "$stdin_key" = "test-secret" || exit 5\n'
+            'printf "[1/2] checking %s" "$stdin_key"; sleep 0.05; echo; sleep 0.15\n'
+        )
+        loop = QEventLoop()
+        live_status = []
+        timer = QTimer()
+        timer.timeout.connect(lambda: live_status.append(panel.status.text()) if panel.running else None)
+        timer.start(10)
+        panel.setup_stopped.connect(loop.quit)
+        QTimer.singleShot(5000, loop, loop.quit)
+        before = time.monotonic()
+        panel.ar_tab.core_card.recommended_button.click()
+        loop.exec()
+        timer.stop()
+        assert time.monotonic() - before < 5
+        assert "[1/2] checking [redacted]" in live_status
+        assert "test-secret" not in panel.log.toPlainText()
+        restart_prompt.assert_called_once()
+        assert panel.log.isHidden() and panel.ar_tab.core_card.recommended_button.isEnabled()
+        assert panel.restart.isVisible() and panel.restart.text() == restart_text
+        panel.restart_requested.disconnect(window.request_restart)
+        restart = Mock()
+        panel.restart_requested.connect(restart)
+        panel.restart.click()
+        restart.assert_called_once()
+
+        # Dual-key automatic retry when NGC_CLI_API_KEY and NGC_API_KEY differ in .env
+        set_session_ngc_key(None)
+        panel.env_file.write_text(
+            "NGC_CLI_API_KEY=stale-first-key\nNGC_API_KEY=valid-second-key\n"
+        )
+        attempts_file = tmp_path / "gui_attempts.txt"
+        panel.script.write_text(
+            f'IFS= read -r stdin_key\n'
+            f'echo "$stdin_key" >> "{attempts_file}"\n'
+            'if [ "$stdin_key" = "stale-first-key" ]; then\n'
+            '  echo "401 Unauthorized for $stdin_key" >&2\n'
+            '  exit 1\n'
+            'fi\n'
+            'echo "[VFX] Verified with $stdin_key"\n'
+        )
+        panel.vfx_tab.core_card.recommended_button.click()
+        loop.exec()
+        assert attempts_file.read_text().splitlines() == ["stale-first-key", "valid-second-key"]
+        log_text = panel.log.toPlainText()
+        assert "stale-first-key" not in log_text and "valid-second-key" not in log_text
+        assert not panel.log.isVisible()
+
+        panel.script.write_text("echo 'NVIDIA setup error' >&2\nexit 1\n")
+        panel.vfx_tab.core_card.recommended_button.click()
+        loop.exec()
+        assert panel.log.isVisible()
+        assert "NVIDIA setup error" in panel.log.toPlainText()
+    finally:
+        set_session_ngc_key(None)
+        window.close()
+        app.processEvents()
 
 
-@pytest.mark.parametrize(("language", "title", "download", "verify", "ready", "unavailable"), [
-    ("en", "Standard / CPU Pack (No NVIDIA GPU or key needed)", "Download CPU Background Model",
-     "Verify CPU Background Model", "Ready on CPU", "Not available on this device"),
-    ("de", "Standard / CPU-Paket (ohne NVIDIA-GPU oder Schlüssel)", "CPU-Hintergrundmodell herunterladen",
-     "CPU-Hintergrundmodell prüfen", "Auf CPU bereit", "Keine unterstützte NVIDIA RTX-GPU erkannt"),
+@pytest.mark.parametrize(("language", "download", "verify", "ready"), [
+    ("en", "Download CPU Background Model", "Verify CPU Background Model", "Ready on CPU"),
+    ("de", "CPU-Hintergrundmodell herunterladen", "CPU-Hintergrundmodell prüfen", "Auf CPU bereit"),
 ])
 def test_portable_model_setup_progress_and_outcomes(
-    tmp_path, monkeypatch, language, title, download, verify, ready, unavailable,
+    tmp_path, monkeypatch, language, download, verify, ready,
 ):
     from PySide6.QtCore import QEventLoop, QTimer
 
@@ -1333,11 +1411,12 @@ def test_portable_model_setup_progress_and_outcomes(
     window.tabs.setCurrentWidget(window._models_setup_tab)
     window.show()
     panel = window.models_setup
-    assert panel.cpu_card.title() == title
+    assert panel.cpu_card.title() == "Standard / CPU Background Pack (ONNX)"
     assert panel.portable.text() == download
-    assert not panel.nvidia_card.isEnabled()
-    assert panel.nvidia_status.text().startswith(unavailable)
-    assert not panel.start.isEnabled() and not window.blur_group.isEnabled()
+    assert not panel.vfx_tab.core_card.recommended_button.isEnabled()
+    assert not panel.ar_tab.core_card.recommended_button.isEnabled()
+    assert panel.vfx_tab.notice_label.text().startswith("Not available on this device")
+    assert not window.blur_group.isEnabled()
     worker = tmp_path / "model-worker"
     worker.touch(mode=0o700)
     monkeypatch.setattr("frame_forge.ui.models_setup.sys.executable", str(worker))
