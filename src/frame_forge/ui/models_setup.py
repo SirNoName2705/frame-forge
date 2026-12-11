@@ -27,6 +27,7 @@ from frame_forge.effects.base import EffectCapabilities
 from frame_forge.effects.providers import Provider
 from frame_forge.ngc_credentials import (
     build_ngc_child_env,
+    resolve_dotenv_path,
     resolve_ngc_keys,
     save_persisted_ngc_key,
     set_session_ngc_key,
@@ -72,7 +73,7 @@ class ModelsSetup(QWidget):
         self.config = config
         paths = config.paths
         root = paths.portable_root
-        self.env_file = (root or paths.presets_dir.parent) / ".env"
+        self.env_file = resolve_dotenv_path(paths)
         packaged = Path(__file__).resolve().parents[1] / "scripts/setup_nvidia_local.sh"
         checkout_script = root / "scripts/setup_nvidia_local.sh" if root else None
         self.script = checkout_script if checkout_script and checkout_script.is_file() else packaged
@@ -155,6 +156,11 @@ class ModelsSetup(QWidget):
     def _toggle_log(self, show: bool) -> None:
         self.log.setVisible(show)
         self.log_toggle.setText(tr("Hide setup log") if show else tr("Show setup log"))
+
+    def refresh_ngc_key_status(self) -> None:
+        """Refresh credential availability state when updated from Settings."""
+        if not self.running:
+            self.start.setEnabled(self._can_setup_nvidia())
 
     @property
     def _supported_gpu(self) -> bool:

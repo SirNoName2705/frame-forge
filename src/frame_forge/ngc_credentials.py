@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from frame_forge.config import NGC_KEY_ENV_VARS, detect_portable_root, read_dotenv_values
+from frame_forge.config import NGC_KEY_ENV_VARS, AppPaths, detect_portable_root, read_dotenv_values
 from frame_forge.logger import get_logger
 
 _KEY_FORMAT = re.compile(r"[A-Za-z0-9._+/=~-]+")
@@ -20,6 +20,29 @@ _session_key: str | None = None
 def _validate_key(key: str) -> None:
     if not _KEY_FORMAT.fullmatch(key):
         raise ValueError("Enter a key without spaces, quotes or line breaks.")
+
+
+def resolve_dotenv_path(paths: AppPaths) -> Path:
+    """Return the Portable-First (or isolated local/XDG fallback) .env path."""
+    root = paths.portable_root
+    if root is not None and paths.local_dir == (root / "local").resolve():
+        return root / ".env"
+    return paths.presets_dir.parent / ".env"
+
+
+def has_persisted_ngc_key(dotenv_path: Path) -> bool:
+    """Return True if dotenv_path contains a valid non-placeholder NGC key."""
+    if not dotenv_path.is_file():
+        return False
+    try:
+        file_values = read_dotenv_values(dotenv_path)
+    except (OSError, UnicodeError):
+        return False
+    for name in NGC_KEY_ENV_VARS:
+        key = file_values.get(name)
+        if key and key != _PLACEHOLDER and _KEY_FORMAT.fullmatch(key):
+            return True
+    return False
 
 
 def set_session_ngc_key(key: str | None) -> None:

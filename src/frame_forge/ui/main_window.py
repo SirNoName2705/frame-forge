@@ -73,6 +73,14 @@ from frame_forge.integrations.polyhaven import (
     is_offer_installed,
 )
 from frame_forge.logger import get_logger
+from frame_forge.ngc_credentials import (
+    get_session_ngc_key,
+    has_persisted_ngc_key,
+    resolve_dotenv_path,
+    resolve_ngc_keys,
+    save_persisted_ngc_key,
+    set_session_ngc_key,
+)
 from frame_forge.pipeline import PipelineController
 from frame_forge.pipeline.controller import compose_comparison
 from frame_forge.presets import (
@@ -102,6 +110,7 @@ class MainWindow(QMainWindow):
     record_progress = Signal(int)
     record_finished = Signal(str)
     crop_changed = Signal(object)
+    ngc_key_changed = Signal()
 
     def __init__(
         self,
@@ -380,6 +389,7 @@ class MainWindow(QMainWindow):
         self.models_setup = ModelsSetup(self.config)
         self.models_setup.cpu_model_verified.connect(self._reload_background_fallback)
         self.models_setup.restart_requested.connect(self.request_restart)
+        self.ngc_key_changed.connect(self.models_setup.refresh_ngc_key_status)
         self._models_setup_tab = self._wrap_scroll(self.models_setup)
         self.tabs.addTab(self._models_setup_tab, tr("Models && Setup"))
         self._build_settings_tab()
@@ -406,6 +416,52 @@ class MainWindow(QMainWindow):
         form.addRow(tr("Color scheme"), self.theme_combo)
         layout.addWidget(appearance)
 
+        self._dotenv_path = resolve_dotenv_path(self.config.paths)
+        self.ngc_key_group = QGroupBox(tr("NVIDIA NGC API Key"))
+        ngc_layout = QVBoxLayout(self.ngc_key_group)
+        ngc_hint = QLabel(
+            tr(
+                "Used to download official NVIDIA Maxine SDK packages in Models & Setup. "
+                "A key saved here applies immediately to this session and overrides .env."
+            )
+        )
+        ngc_hint.setTextFormat(Qt.TextFormat.PlainText)
+        ngc_hint.setWordWrap(True)
+        ngc_layout.addWidget(ngc_hint)
+
+        key_row = QHBoxLayout()
+        self.ngc_key_input = QLineEdit()
+        self.ngc_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ngc_key_input.setPlaceholderText(tr("Enter NVIDIA NGC API key"))
+        self.ngc_key_input.returnPressed.connect(self._save_ngc_key)
+        key_row.addWidget(self.ngc_key_input, 1)
+        self.ngc_key_show_button = QPushButton(tr("Show"))
+        self.ngc_key_show_button.setCheckable(True)
+        self.ngc_key_show_button.toggled.connect(self._toggle_ngc_key_visibility)
+        key_row.addWidget(self.ngc_key_show_button)
+        ngc_layout.addLayout(key_row)
+
+        self.ngc_key_remember = QCheckBox(tr("Remember key across restarts"))
+        self.ngc_key_remember.setChecked(has_persisted_ngc_key(self._dotenv_path))
+        ngc_layout.addWidget(self.ngc_key_remember)
+
+        action_row = QHBoxLayout()
+        self.ngc_key_save_button = QPushButton(tr("Save Key"))
+        self.ngc_key_save_button.clicked.connect(self._save_ngc_key)
+        action_row.addWidget(self.ngc_key_save_button)
+        self.ngc_key_clear_button = QPushButton(tr("Clear Key"))
+        self.ngc_key_clear_button.clicked.connect(self._clear_ngc_key)
+        action_row.addWidget(self.ngc_key_clear_button)
+        action_row.addStretch(1)
+        ngc_layout.addLayout(action_row)
+
+        self.ngc_key_status = QLabel()
+        self.ngc_key_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.ngc_key_status.setWordWrap(True)
+        ngc_layout.addWidget(self.ngc_key_status)
+        self._refresh_ngc_key_status()
+        layout.addWidget(self.ngc_key_group)
+
         self.send_comparison_to_vcam = QCheckBox(
             tr("Send Before/After comparison (Split and Hold: Before) to virtual camera")
         )
@@ -428,7 +484,92 @@ class MainWindow(QMainWindow):
         storage_layout.addWidget(config_path)
         layout.addWidget(storage)
         layout.addStretch()
-        self.tabs.addTab(self._wrap_scroll(tab), tr("Settings"))
+        self._settings_tab = self._wrap_scroll(tab)
+        self.tabs.addTab(self._settings_tab, tr("Settings"))
+
+    def open_ngc_key_settings(self) -> None:
+        self.tabs.setCurrentWidget(self._settings_tab)
+        self.ngc_key_input.setFocus()
+
+    def _toggle_ngc_key_visibility(self, show: bool) -> None:
+        self.ngc_key_input.setEchoMode(QLineEdit.EchoMode.Normal if show else QLineEdit.EchoMode.Password)
+        self.ngc_key_show_button.setText(tr("Hide") if show else tr("Show"))
+
+    def _refresh_ngc_key_status(self) -> None:
+        session_active = get_session_ngc_key() is not None
+        persisted = has_persisted_ngc_key(self._dotenv_path)
+        try:
+            resolved = resolve_ngc_keys(self._dotenv_path)
+        except (OSError, UnicodeError):
+            resolved = ()
+
+        if session_active and persisted:
+            status = tr("Active for this session (UI) · saved across restarts (.env)")
+        elif session_active:
+            status = tr("Active for this session (UI)")
+        elif persisted and resolved:
+            status = tr("Loaded from saved configuration (.env)")
+        elif resolved:
+            status = tr("Loaded from environment")
+        else:
+            status = tr("Not configured")
+        self.ngc_key_status.setText(tr("Status: {status}").format(status=status))
+
+    def _save_ngc_key(self) -> None:
+        raw_key = self.ngc_key_input.text().strip()
+        remember = self.ngc_key_remember.isChecked()
+        session_key = get_session_ngc_key()
+        persisted_before = has_persisted_ngc_key(self._dotenv_path)
+
+        if raw_key:
+            try:
+                set_session_ngc_key(raw_key)
+                save_persisted_ngc_key(self._dotenv_path, raw_key if remember else None)
+            except (OSError, ValueError) as exc:
+                self.ngc_key_status.setText(tr("Could not save NGC key: {error}").format(error=exc))
+                return
+            self.ngc_key_input.clear()
+            if self.ngc_key_show_button.isChecked():
+                self.ngc_key_show_button.setChecked(False)
+            self._refresh_ngc_key_status()
+            self.ngc_key_changed.emit()
+            return
+
+        if session_key is not None:
+            try:
+                save_persisted_ngc_key(self._dotenv_path, session_key if remember else None)
+            except (OSError, ValueError) as exc:
+                self.ngc_key_status.setText(tr("Could not save NGC key: {error}").format(error=exc))
+                return
+            self._refresh_ngc_key_status()
+            self.ngc_key_changed.emit()
+            return
+
+        if not remember and persisted_before:
+            try:
+                save_persisted_ngc_key(self._dotenv_path, None)
+            except OSError as exc:
+                self.ngc_key_status.setText(tr("Could not save NGC key: {error}").format(error=exc))
+                return
+            self._refresh_ngc_key_status()
+            self.ngc_key_changed.emit()
+            return
+
+        self.ngc_key_status.setText(tr("Enter an NGC API key first."))
+
+    def _clear_ngc_key(self) -> None:
+        set_session_ngc_key(None)
+        try:
+            save_persisted_ngc_key(self._dotenv_path, None)
+        except OSError as exc:
+            self.ngc_key_status.setText(tr("Could not clear NGC key: {error}").format(error=exc))
+            return
+        self.ngc_key_input.clear()
+        if self.ngc_key_show_button.isChecked():
+            self.ngc_key_show_button.setChecked(False)
+        self.ngc_key_remember.setChecked(False)
+        self._refresh_ngc_key_status()
+        self.ngc_key_changed.emit()
 
     def _change_comparison_setting(self, enabled: bool) -> None:
         self._comparison_changed()
