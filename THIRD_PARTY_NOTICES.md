@@ -19,7 +19,6 @@ Frame Forge's own source code is licensed under the **GNU General Public License
 | **PySide6 / Qt for Python** (`PySide6-Essentials`, `shiboken6`) | [The Qt Company — Qt for Python](https://doc.qt.io/qtforpython-6/) | `LGPL-3.0-only` *(also offered upstream under `GPL-2.0-only` / `GPL-3.0-only` / commercial terms)* | Native Linux/Wayland desktop GUI, preview canvas, and asynchronous setup runner (dynamically imported unmodified from PyPI wheels). |
 | **OpenCV** (`opencv-python-headless`) | [OpenCV Team](https://opencv.org/) · [`opencv/opencv-python`](https://github.com/opencv/opencv-python) | `Apache-2.0` | Video frame decoding, color-space conversion, morphological/Feather compositing, and CPU `Image Tune` filters (`CLAHE`, color temperature LUT, unsharp mask). |
 | **NumPy** (`numpy`) | [NumPy Developers](https://numpy.org/) · [`numpy/numpy`](https://github.com/numpy/numpy) | `BSD-3-Clause` *(with permissive subcomponents under `0BSD`, `MIT`, `Zlib`, `CC0-1.0`)* | Zero-copy frame buffers, YUYV packing for `v4l2loopback`, audio RMS metering, and real-time pixel math. |
-| **linuxpy** | [linuxpy](https://github.com/tiagocoutinho/linuxpy) | `GPL-3.0-or-later` | V4L2 control discovery and individual hardware writes. |
 | **PyYAML** (`pyyaml`) | [PyYAML Contributors](https://github.com/yaml/pyyaml) | `MIT` | Reading and writing human-editable YAML presets (`local/presets/*.yaml`). |
 
 ### Qt / PySide6 LGPLv3 Notice

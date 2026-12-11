@@ -12,7 +12,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from linuxpy.video.device import set_control
 
 from frame_forge.config import (
     DEFAULT_CAMERA_BY_ID,
@@ -20,7 +19,7 @@ from frame_forge.config import (
     DEFAULT_VCAM_DEVICE,
     DEFAULT_WIDTH,
 )
-from frame_forge.devices.camera_controls import CameraControl, discover_controls
+from frame_forge.devices.camera_controls import CameraControl, discover_controls, set_control
 from frame_forge.logger import get_logger
 from frame_forge.presets import V4L2Settings
 
