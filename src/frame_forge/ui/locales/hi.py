@@ -114,13 +114,13 @@ MESSAGES: dict[str, str] = {
         "AI रोशनी && तस्वीर सुधार की डिफ़ॉल्ट सेटिंग्स बहाल करें"
     ),
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "मौजूदा प्रीसेट में AI रोशनी और तस्वीर सुधार बंद कर देता है।\nAI रोशनी: गर्म स्टूडियो प्रकाश "
-        "(लकड़ी), 65% मिश्रण, 0° कोण, मुख्य विषय की चमक 100%।\nतस्वीर सुधार: छाया की चमक 0%, रंग का "
-        "तापमान 0, शार्पनेस 0%।\nकैमरा नियंत्रण, बाकी इफ़ेक्ट, क्रॉप और ऑडियो सेटिंग्स बनी रहती हैं।"
+        "मौजूदा प्रीसेट में AI रोशनी और तस्वीर सुधार बंद कर देता है।\nAI रोशनी: दिन की रोशनी (ग्रीनहाउस), "
+        "65% मिश्रण, 0° कोण, मुख्य विषय की चमक 100%।\nतस्वीर सुधार: छाया की चमक 0%, रंग का तापमान 0, "
+        "शार्पनेस 0%।\nकैमरा नियंत्रण, बाकी इफ़ेक्ट, क्रॉप और ऑडियो सेटिंग्स बनी रहती हैं।"
     ),
     "Lighting && Color": "रोशनी && रंग",
     "Refresh physical V4L2 webcams": "V4L2 वेबकैम की सूची रीफ़्रेश करें",

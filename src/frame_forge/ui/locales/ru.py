@@ -113,14 +113,14 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "Повышение резкости после кадрирования",
     "Restore AI Relighting && Image Tune Defaults": "Сбросить настройки освещения && изображения",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "Отключает коррекцию освещения с ИИ и коррекцию изображения в текущем профиле.\n"
-        "Освещение с ИИ: тёплая студия (дерево), интенсивность 65%, угол 0°, яркость объекта 100%.\n"
-        "Коррекция изображения: осветление теней 0%, цветовая температура 0, повышение резкости 0%.\n"
-        "Настройки камеры, остальных эффектов, кадрирования и звука сохраняются."
+        "Отключает коррекцию освещения с ИИ и коррекцию изображения в текущем профиле.\nОсвещение с ИИ: "
+        "дневной свет (оранжерея), интенсивность 65%, угол 0°, яркость объекта 100%.\nКоррекция "
+        "изображения: осветление теней 0%, цветовая температура 0, повышение резкости 0%.\nНастройки "
+        "камеры, остальных эффектов, кадрирования и звука сохраняются."
     ),
     "Lighting && Color": "Освещение && цвет",
     "Refresh physical V4L2 webcams": "Обновить список физических веб-камер V4L2",

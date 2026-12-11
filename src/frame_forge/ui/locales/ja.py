@@ -111,14 +111,12 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "切り抜き後に輪郭を強調",
     "Restore AI Relighting && Image Tune Defaults": "AI 照明補正 && 画質調整を初期値に戻す",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "現在のプリセットの AI 照明補正と画質調整を無効にします。\n"
-        "AI 照明補正: 暖色のスタジオ（木目）、適用量 65%、角度 0°、被写体の明るさ 100%。\n"
-        "画質調整: 暗部補正 0%、色温度 0、輪郭強調 0%。\n"
-        "カメラ、その他のエフェクト、切り抜き、音声の設定は保持されます。"
+        "現在のプリセットの AI 照明補正と画質調整を無効にします。\nAI 照明補正: 昼の自然光（温室）、適用量 65%、角度 0°、被写体の明るさ 100%。\n画質調整: 暗部補正 "
+        "0%、色温度 0、輪郭強調 0%。\nカメラ、その他のエフェクト、切り抜き、音声の設定は保持されます。"
     ),
     "Lighting && Color": "照明 && 色",
     "Refresh physical V4L2 webcams": "V4L2 対応の実カメラ一覧を更新",

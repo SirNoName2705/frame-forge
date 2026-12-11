@@ -113,14 +113,14 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "Kırpma sonrası keskinleştirme",
     "Restore AI Relighting && Image Tune Defaults": "Yapay zekâ aydınlatma && görüntü ayarını sıfırla",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "Geçerli profilde yapay zekâ aydınlatmayı ve görüntü ayarını kapatır.\nYapay zekâ aydınlatma: "
-        "Sıcak stüdyo (Ahşap), %65 karışım, 0° ışık açısı, %100 kişi parlaklığı.\nGörüntü ayarı: "
-        "%0 gölge aydınlatma, 0 renk sıcaklığı, %0 keskinleştirme.\nKamera ayarları, diğer efektler, "
-        "kırpma ve ses ayarları korunur."
+        "Geçerli profilde yapay zekâ aydınlatmayı ve görüntü ayarını kapatır.\nYapay zekâ aydınlatma: Gün "
+        "ışığı (Sera), %65 karışım, 0° ışık açısı, %100 kişi parlaklığı.\nGörüntü ayarı: %0 gölge "
+        "aydınlatma, 0 renk sıcaklığı, %0 keskinleştirme.\nKamera ayarları, diğer efektler, kırpma ve ses "
+        "ayarları korunur."
     ),
     "Lighting && Color": "Aydınlatma && Renk",
     "Refresh physical V4L2 webcams": "Fiziksel V4L2 kamera listesini yenile",

@@ -105,14 +105,14 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "Accentuer la netteté après recadrage",
     "Restore AI Relighting && Image Tune Defaults": "Rétablir les réglages par défaut du rééclairage par IA && de l’image",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "Désactive le rééclairage par IA et les réglages de l’image dans le profil actuel.\nRééclairage par "
-        "IA : Studio chaleureux (bois), dosage à 65 %, angle de 0°, luminosité du sujet à 100 %.\nRéglages de "
-        "l’image : ombres à 0 %, température de couleur à 0, netteté à 0 %.\nLes réglages de la caméra, les "
-        "autres effets, le recadrage et les paramètres audio sont conservés."
+        "Désactive le rééclairage par IA et les réglages de l’image dans le profil actuel.\nRééclairage "
+        "par IA : Lumière du jour (serre), dosage à 65 %, angle de 0°, luminosité du sujet à 100 "
+        "%.\nRéglages de l’image : ombres à 0 %, température de couleur à 0, netteté à 0 %.\nLes réglages "
+        "de la caméra, les autres effets, le recadrage et les paramètres audio sont conservés."
     ),
     "Lighting && Color": "Éclairage && couleur",
     "Refresh physical V4L2 webcams": "Actualiser les webcams V4L2",

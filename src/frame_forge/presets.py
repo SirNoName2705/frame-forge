@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -106,13 +107,116 @@ BLUR_MODE_CHOICES: tuple[tuple[str, str], ...] = (
     ("studio_dim", "Studio Dim (Dark + Blur)"),
 )
 
+DEFAULT_RELIGHT_HDR = "glasshouse"
+POLYHAVEN_HDR_MANIFEST = "polyhaven_installed.json"
+
 RELIGHT_HDR_CHOICES: dict[str, tuple[str, str]] = {
-    "wooden_studio": ("Warm Studio (Wooden)", "wooden_studio_13_4k.hdr"),
-    "glasshouse": ("Daylight (Glasshouse)", "glasshouse_interior_4k.hdr"),
-    "aft_lounge": ("Soft Lounge (Indoor)", "aft_lounge_4k.hdr"),
-    "eiffel_tower": ("Outdoor Golden Sky", "little_paris_eiffel_tower_4k.hdr"),
-    "street_night": ("Warm Night Street", "cobblestone_street_night_4k.hdr"),
+    # Commented out (BL-0076): visually unflattering default lighting environments.
+    # "wooden_studio": ("Warm Studio (Wooden)", "wooden_studio_13_1k.hdr"),
+    "glasshouse": ("Daylight (Glasshouse)", "glasshouse_interior_1k.hdr"),
+    # "aft_lounge": ("Soft Lounge (Indoor)", "aft_lounge_1k.hdr"),
+    # "eiffel_tower": ("Outdoor Golden Sky", "little_paris_eiffel_tower_1k.hdr"),
+    "street_night": ("Warm Night Street", "cobblestone_street_night_1k.hdr"),
 }
+
+_BUILTIN_HDR_ASSET_IDS: dict[str, str] = {
+    "glasshouse": "glasshouse_interior",
+    "street_night": "cobblestone_street_night",
+}
+_LEGACY_REMOVED_HDR_SLUGS = frozenset({"wooden_studio", "eiffel_tower"})
+_LEGACY_LEFTOVER_4K_FILES = frozenset(
+    {
+        "wooden_studio_13_4k.hdr",
+        "aft_lounge_4k.hdr",
+        "little_paris_eiffel_tower_4k.hdr",
+    }
+)
+_HDR_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,79}$")
+_HDR_STEM_RES_RE = re.compile(r"^([a-z0-9][a-z0-9_-]*?)_(1k|2k|4k|8k|16k)$", re.IGNORECASE)
+
+
+def normalize_relight_hdr_slug(raw_slug: str) -> str:
+    """Normalize a preset HDRI slug, migrating old defaults while preserving custom Poly Haven IDs."""
+    cleaned = str(raw_slug or "").strip().lower()
+    if cleaned in RELIGHT_HDR_CHOICES:
+        return cleaned
+    if not cleaned or cleaned in _LEGACY_REMOVED_HDR_SLUGS or not _HDR_SLUG_RE.match(cleaned):
+        return DEFAULT_RELIGHT_HDR
+    return cleaned
+
+
+def list_available_relight_hdrs(hdr_dir: Path | None = None) -> dict[str, tuple[str, str]]:
+    """Return built-in HDRI choices plus any locally installed custom `.hdr` files."""
+    choices: dict[str, tuple[str, str]] = dict(RELIGHT_HDR_CHOICES)
+    if hdr_dir is None or not hdr_dir.is_dir():
+        return choices
+
+    covered_files = {filename for _, filename in choices.values()}
+    for asset_id in _BUILTIN_HDR_ASSET_IDS.values():
+        for res in ("1k", "2k", "4k", "8k"):
+            covered_files.add(f"{asset_id}_{res}.hdr")
+
+    manifest_path = hdr_dir / POLYHAVEN_HDR_MANIFEST
+    if manifest_path.is_file():
+        try:
+            raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            raw_manifest = {}
+        if isinstance(raw_manifest, dict):
+            for slug, meta in raw_manifest.items():
+                norm = str(slug or "").strip().lower()
+                if not _HDR_SLUG_RE.match(norm) or not isinstance(meta, dict):
+                    continue
+                filename = str(meta.get("filename") or "").strip()
+                label = str(meta.get("label") or norm.replace("_", " ").title()).strip()
+                if filename and (hdr_dir / filename).is_file():
+                    choices[norm] = (label, filename)
+                    covered_files.add(filename)
+
+    for hdr_file in sorted(hdr_dir.glob("*.hdr")):
+        name = hdr_file.name
+        if name in covered_files or name in _LEGACY_LEFTOVER_4K_FILES:
+            continue
+        stem = hdr_file.stem
+        match = _HDR_STEM_RES_RE.match(stem)
+        if match:
+            slug = match.group(1).lower()
+            res_tag = match.group(2).upper()
+            label = f"{slug.replace('_', ' ').title()} ({res_tag})"
+        else:
+            slug = re.sub(r"[^a-z0-9_-]+", "_", stem.lower()).strip("_")
+            label = stem.replace("_", " ").title()
+        if _HDR_SLUG_RE.match(slug) and slug not in choices:
+            choices[slug] = (label, name)
+            covered_files.add(name)
+
+    return choices
+
+
+def resolve_relight_hdr_path(hdr_dir: Path, hdr_slug: str) -> tuple[str, Path] | None:
+    """Resolve an HDRI slug to `(resolved_slug, path)` with legacy 4K fallback for built-ins."""
+    choices = list_available_relight_hdrs(hdr_dir)
+    slug = hdr_slug if hdr_slug in choices else DEFAULT_RELIGHT_HDR
+    _, filename = choices[slug]
+    primary = hdr_dir / filename
+    if primary.is_file():
+        return slug, primary
+
+    asset_id = _BUILTIN_HDR_ASSET_IDS.get(slug)
+    if asset_id:
+        legacy_4k = hdr_dir / f"{asset_id}_4k.hdr"
+        if legacy_4k.is_file():
+            return slug, legacy_4k
+        matches = sorted(hdr_dir.glob(f"{asset_id}_*.hdr"))
+        if matches:
+            return slug, matches[0]
+
+    candidates = [
+        path for path in sorted(hdr_dir.glob("*.hdr")) if path.name not in _LEGACY_LEFTOVER_4K_FILES
+    ] or sorted(hdr_dir.glob("*.hdr"))
+    if candidates:
+        return slug, candidates[0]
+    return None
 
 
 @dataclass(slots=True)
@@ -134,7 +238,7 @@ class EffectsSettings:
     studio_dim_darkness: float = 0.45
     relight_enabled: bool = False
     relight_alpha: float = 0.65
-    relight_hdr: str = "wooden_studio"
+    relight_hdr: str = DEFAULT_RELIGHT_HDR
     relight_pan_deg: int = 0
     relight_brightness: float = 1.0
     image_tune_enabled: bool = False
@@ -164,7 +268,7 @@ class EffectsSettings:
             studio_dim_darkness=clamp_float(self.studio_dim_darkness, 0.0, 0.85),
             relight_enabled=bool(self.relight_enabled),
             relight_alpha=clamp_float(self.relight_alpha, 0.0, 1.0),
-            relight_hdr=self.relight_hdr if self.relight_hdr in RELIGHT_HDR_CHOICES else "wooden_studio",
+            relight_hdr=normalize_relight_hdr_slug(self.relight_hdr),
             relight_pan_deg=clamp_int(self.relight_pan_deg, -180, 180),
             relight_brightness=clamp_float(self.relight_brightness, 0.5, 2.0),
             image_tune_enabled=bool(self.image_tune_enabled),
@@ -353,7 +457,7 @@ class PresetStore:
                     studio_dim_darkness=0.45,
                     relight_enabled=True,
                     relight_alpha=0.55,
-                    relight_hdr="wooden_studio",
+                    relight_hdr=DEFAULT_RELIGHT_HDR,
                     relight_pan_deg=-25,
                     relight_brightness=1.05,
                     fault_sim_enabled=False,

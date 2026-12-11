@@ -70,12 +70,14 @@ from frame_forge.pipeline import PipelineController
 from frame_forge.pipeline.controller import compose_comparison
 from frame_forge.presets import (
     BLUR_MODE_CHOICES,
+    DEFAULT_RELIGHT_HDR,
     RELIGHT_HDR_CHOICES,
     AudioHookSettings,
     CropRect,
     Preset,
     PresetStore,
     V4L2Settings,
+    list_available_relight_hdrs,
 )
 from frame_forge.ui.i18n import SUPPORTED_LANGUAGES, current_language, set_language, tr
 from frame_forge.ui.models_setup import ModelsSetup
@@ -547,8 +549,7 @@ class MainWindow(QMainWindow):
         r_form.addRow(self.relight_enabled)
 
         self.relight_hdr_combo = QComboBox()
-        for slug, (label, _filename) in RELIGHT_HDR_CHOICES.items():
-            self.relight_hdr_combo.addItem(tr(label), slug)
+        self._refresh_relight_hdr_choices()
         self.relight_hdr_combo.currentIndexChanged.connect(self._on_relight_hdr_changed)
         r_form.addRow(tr("Environment HDRI"), self.relight_hdr_combo)
 
@@ -594,7 +595,7 @@ class MainWindow(QMainWindow):
         self.reset_lighting_button.setToolTip(
             tr(
                 "Turns off AI Relighting and Image Tune in the current preset.\n"
-                "AI Relighting: Warm Studio (Wooden), 65% mix, 0° angle, 100% subject brightness.\n"
+                "AI Relighting: Daylight (Glasshouse), 65% mix, 0° angle, 100% subject brightness.\n"
                 "Image Tune: 0% shadow lift, 0 color temperature, 0% sharpening.\n"
                 "Camera controls, other effects, crop and audio settings are kept."
             )
@@ -938,6 +939,7 @@ class MainWindow(QMainWindow):
             readout.setText(f"{value}{suffix}")
 
         self._select_combo_data(self.blur_mode_combo, fx.blur_mode)
+        self._refresh_relight_hdr_choices()
         self._select_combo_data(self.relight_hdr_combo, fx.relight_hdr)
         self._select_combo_data(self.fault_mode, fx.fault_sim_mode)
         blocker = QSignalBlocker(self.watchdog)
@@ -948,6 +950,19 @@ class MainWindow(QMainWindow):
             self._refresh_camera_choices(inspect=False)
         self._sync_audio_ui(refresh_choices=refresh_audio)
         self._sync_v4l2_ui()
+
+    def _refresh_relight_hdr_choices(self) -> None:
+        hdr_dir = self.config.paths.vfxsdk_dir / "hdr"
+        choices = list_available_relight_hdrs(hdr_dir)
+        blocker = QSignalBlocker(self.relight_hdr_combo)
+        current = str(self.relight_hdr_combo.currentData() or self.preset.effects.relight_hdr or DEFAULT_RELIGHT_HDR)
+        self.relight_hdr_combo.clear()
+        for slug, (label, _filename) in choices.items():
+            display = tr(label) if slug in RELIGHT_HDR_CHOICES else label
+            self.relight_hdr_combo.addItem(display, slug)
+        target = current if current in choices else DEFAULT_RELIGHT_HDR
+        self._select_combo_data(self.relight_hdr_combo, target)
+        del blocker
 
     def _refresh_camera_choices(self, *, inspect: bool = True) -> None:
         blocker = QSignalBlocker(self.camera_device_combo)
@@ -1007,14 +1022,14 @@ class MainWindow(QMainWindow):
         self._update_effect(blur_mode=mode)
 
     def _on_relight_hdr_changed(self, _index: int = 0) -> None:
-        slug = str(self.relight_hdr_combo.currentData() or "wooden_studio")
+        slug = str(self.relight_hdr_combo.currentData() or DEFAULT_RELIGHT_HDR)
         self._update_effect(relight_hdr=slug)
 
     def _reset_lighting_and_tune(self) -> None:
         self._update_effect(
             relight_enabled=False,
             relight_alpha=0.65,
-            relight_hdr="wooden_studio",
+            relight_hdr=DEFAULT_RELIGHT_HDR,
             relight_pan_deg=0,
             relight_brightness=1.0,
             image_tune_enabled=False,

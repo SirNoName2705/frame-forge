@@ -112,14 +112,14 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "Wyostrz po kadrowaniu",
     "Restore AI Relighting && Image Tune Defaults": "Przywróć domyślne ustawienia oświetlenia AI && korekcji obrazu",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "Wyłącza oświetlenie AI i korekcję obrazu w bieżącym profilu.\nOświetlenie AI: Ciepłe studio "
-        "(drewno), siła 65%, kąt 0°, jasność postaci 100%.\nKorekcja obrazu: rozjaśnienie cieni 0%, "
-        "temperatura barwowa 0, wyostrzanie 0%.\nZachowuje ustawienia kamery, pozostałych efektów, kadrowania "
-        "i dźwięku."
+        "Wyłącza oświetlenie AI i korekcję obrazu w bieżącym profilu.\nOświetlenie AI: Światło dzienne "
+        "(szklarnia), siła 65%, kąt 0°, jasność postaci 100%.\nKorekcja obrazu: rozjaśnienie cieni 0%, "
+        "temperatura barwowa 0, wyostrzanie 0%.\nZachowuje ustawienia kamery, pozostałych efektów, "
+        "kadrowania i dźwięku."
     ),
     "Lighting && Color": "Oświetlenie && kolor",
     "Refresh physical V4L2 webcams": "Odśwież listę fizycznych kamer V4L2",

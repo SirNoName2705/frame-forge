@@ -103,15 +103,15 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "Aumenta la nitidezza dopo il ritaglio",
     "Restore AI Relighting && Image Tune Defaults": "Ripristina i valori predefiniti di reilluminazione con IA && regolazione immagine",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
         "Disattiva la reilluminazione con IA e la regolazione dell’immagine nel profilo "
-        "corrente.\nReilluminazione con IA: Studio caldo (legno), intensità al 65%, angolo di 0°, luminosità "
-        "del soggetto al 100%.\nRegolazione immagine: schiarimento ombre allo 0%, temperatura colore a 0 e "
-        "nitidezza allo 0%.\nI controlli della videocamera, gli altri effetti, il ritaglio e le impostazioni "
-        "audio vengono mantenuti."
+        "corrente.\nReilluminazione con IA: Luce diurna (serra), intensità al 65%, angolo di 0°, "
+        "luminosità del soggetto al 100%.\nRegolazione immagine: schiarimento ombre allo 0%, temperatura "
+        "colore a 0 e nitidezza allo 0%.\nI controlli della videocamera, gli altri effetti, il ritaglio e "
+        "le impostazioni audio vengono mantenuti."
     ),
     "Lighting && Color": "Illuminazione && colore",
     "Refresh physical V4L2 webcams": "Aggiorna le webcam V4L2",

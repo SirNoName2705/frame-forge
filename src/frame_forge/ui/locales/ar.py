@@ -109,14 +109,14 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "زيادة الحدة بعد الاقتصاص",
     "Restore AI Relighting && Image Tune Defaults": "استعادة الإعدادات الافتراضية لإعادة الإضاءة && ضبط الصورة",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "يوقف إعادة الإضاءة بالذكاء الاصطناعي وضبط الصورة في الإعداد المسبق الحالي.\n"
-        "إعادة الإضاءة: استوديو دافئ (خشبي)، نسبة المزج 65%، زاوية الإضاءة 0°، وسطوع العنصر الرئيسي 100%.\n"
-        "ضبط الصورة: تفتيح الظلال 0%، حرارة اللون 0، وزيادة الحدة 0%.\n"
-        "تبقى عناصر التحكم في الكاميرا والتأثيرات الأخرى والاقتصاص وإعدادات الصوت كما هي."
+        "يوقف إعادة الإضاءة بالذكاء الاصطناعي وضبط الصورة في الإعداد المسبق الحالي.\nإعادة الإضاءة: ضوء "
+        "النهار (بيت زجاجي)، نسبة المزج 65%، زاوية الإضاءة 0°، وسطوع العنصر الرئيسي 100%.\nضبط الصورة: "
+        "تفتيح الظلال 0%، حرارة اللون 0، وزيادة الحدة 0%.\nتبقى عناصر التحكم في الكاميرا والتأثيرات "
+        "الأخرى والاقتصاص وإعدادات الصوت كما هي."
     ),
     "Lighting && Color": "الإضاءة && اللون",
     "Refresh physical V4L2 webcams": "تحديث قائمة كاميرات الويب الفعلية عبر V4L2",

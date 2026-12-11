@@ -102,13 +102,12 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "裁剪后锐化",
     "Restore AI Relighting && Image Tune Defaults": "恢复 AI 重新布光 && 画面调整的默认设置",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "关闭当前预设中的 AI 重新布光和画面调整。\nAI 重新布光：暖光影棚（木质），混合比例 65%，"
-        "光线角度 0°，主体亮度 100%。\n画面调整：阴影提亮 0%，色温 0，锐化 0%。\n"
-        "摄像头控制、其他效果、裁剪和音频设置会保留。"
+        "关闭当前预设中的 AI 重新布光和画面调整。\nAI 重新布光：日光（玻璃温室），混合比例 65%，光线角度 0°，主体亮度 100%。\n画面调整：阴影提亮 0%，色温 0，锐化 "
+        "0%。\n摄像头控制、其他效果、裁剪和音频设置会保留。"
     ),
     "Lighting && Color": "光线 && 色彩",
     "Refresh physical V4L2 webcams": "刷新 V4L2 实体摄像头列表",

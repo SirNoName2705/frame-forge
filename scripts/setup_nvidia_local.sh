@@ -108,18 +108,28 @@ shim=arsdk/libosrelease_shim.so
 
 ar_libs=(libNVCVImage.so{,.1,.1.2,.1.2.0} libnvARPoseLocal.so{,.1,.1.2,.1.2.0}
     libnvAR{FaceBoxDetection,LandmarkDetection,GazeRedirection}.so)
-ar_deps=(libcudart.so.12 libcublas{,Lt}.so.12 libcufft.so.11 libnpp{c,ial,icc,idei,if,ig,im,isu}.so.12
+ar_deps=(libcudart.so.12 libcublas{,Lt}.so.12 libnpp{c,ial,icc,idei,if,ig,im,isu}.so.12
     libcudnn{,_graph,_ops,_cnn,_adv,_heuristic,_engines_precompiled,_engines_runtime_compiled}.so.9
-    libnvinfer{,_dispatch,_plugin}.so.10 libnvonnxparser.so.10 libnvinfer_builder_resource.so.10.9.0
-    libnvrtc.so.12 libnvrtc-builtins.so.12.8{,.93})
+    libnvinfer{,_dispatch,_plugin}.so.10
+    libnvrtc.so.12 libnvrtc-builtins.so.12.8)
+# [MODNET-FALLBACK-GATE: BL-0076] Only fetch the 1.83 GiB TensorRT builder resource + ONNX parser
+# and build the MODNet fallback engine when NVIDIA VideoFX AIGS is explicitly skipped (SKIP_VFX_SDK=1).
+modnet_build_deps=(libnvonnxparser.so.10 libnvinfer_builder_resource.so.10.9.0)
+if [[ "${SKIP_VFX_SDK:-0}" == 1 ]]; then
+    ar_deps+=("${modnet_build_deps[@]}")
+fi
 ar_models=(face_and_landmark_detector_119_fp32 face_detection_multiprofile
     faceland_fp16_multiprofile_{68,126}_mode{0,1} gazeredir_{encoder,decoder}_fp16_multiprofile)
 ar_models=("${ar_models[@]/%/_${sm}.engine.trtpkg}")
 vfx_libs=(libNVCVImage.so{,.1,.1.1,.1.1.0} libVideoFXLocal.so{,.1,.1.1,.1.1.0}
-    libnvVFX{AIGSRelighting,BackgroundBlur,Denoising,GreenScreen,Relighting,SuperRes,Transfer,Upscale}.so)
+    libnvVFX{BackgroundBlur,GreenScreen,Relighting}.so)
 vfx_deps=(libnppist.so.12 libnppitc.so.12)
 vfx_models=("AIGS_288x512_${sm}_m2.engine.trtpkg" relight_{0th,nth}frame_perf_"${sm}".engine.trtpkg)
-hdrs=({aft_lounge,cobblestone_street_night,glasshouse_interior,little_paris_eiffel_tower}_4k.hdr wooden_studio_13_4k.hdr)
+polyhaven_user_agent="FrameForge/0.1.0 (+https://github.com/SirNoName2705/frame-forge)"
+polyhaven_hdrs=(
+    "glasshouse_interior_1k.hdr|glasshouse_interior_4k.hdr|b15f510134f09a63409f063151f9d650f0265b5c6a3f92c1533e4efad5ac8235"
+    "cobblestone_street_night_1k.hdr|cobblestone_street_night_4k.hdr|d12d245f4202d9fafe426c2b100f10e9a64981023ed762b24ec568c29289a326"
+)
 
 ready() { [[ -f "$dest/$1" && -s "$dest/$1" ]]; }
 auth_dir=
@@ -238,51 +248,91 @@ with open("/opt/nim/etc/default/model_manifest.yaml") as manifest:
     rm -rf -- "$work"
 }
 
+polyhaven_hdr_inventory() {
+    local entry hdr_1k hdr_4k sha
+    for entry in "${polyhaven_hdrs[@]}"; do
+        IFS='|' read -r hdr_1k hdr_4k sha <<< "$entry"
+        if ((verify)); then
+            if ready "vfxsdk/hdr/$hdr_1k" || ready "vfxsdk/hdr/$hdr_4k"; then
+                continue
+            fi
+            echo "Missing or empty: vfxsdk/hdr/$hdr_1k" >&2
+            incomplete=1
+            continue
+        fi
+        ready "vfxsdk/hdr/$hdr_1k" && continue
+        [[ ! -e "$dest/vfxsdk/hdr/$hdr_1k" && ! -L "$dest/vfxsdk/hdr/$hdr_1k" ]] ||
+            die "Existing vfxsdk/hdr/$hdr_1k is empty or invalid. Inspect it or install to a fresh directory."
+        prepare
+        echo "Downloading CC0 1K HDRI $hdr_1k from Poly Haven"
+        local -a curl_progress=(--silent)
+        if [[ -t 2 ]]; then curl_progress=(--progress-bar); fi
+        curl -fSL "${curl_progress[@]}" --retry 2 -A "$polyhaven_user_agent" \
+            -o "$stage/$hdr_1k" \
+            "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/$hdr_1k"
+        (cd "$stage" && printf '%s  %s\n' "$sha" "$hdr_1k" | sha256sum -c -)
+        publish "$stage/$hdr_1k" "vfxsdk/hdr/$hdr_1k"
+    done
+}
+
 inventory() {
-    if ((!verify)); then echo "[1/6] Checking Eye Contact files"; fi
+    local total_steps=4
+    if [[ "${SKIP_VFX_SDK:-0}" == 1 ]]; then total_steps=5; fi
+    if ((!verify)); then echo "[1/$total_steps] Checking Eye Contact files"; fi
     group arsdk "$ar_image" "$ar_src" "${ar_libs[@]}"
     group arsdk/models "$ar_image" "$ar_src/models" face_model3.nvf
     group arsdk/deps "$ar_image" deps "${ar_deps[@]}"
+    if ((!verify)) && ready "arsdk/deps/libnvrtc-builtins.so.12.8" &&
+        [[ ! -e "$dest/arsdk/deps/libnvrtc-builtins.so.12.8.93" && ! -L "$dest/arsdk/deps/libnvrtc-builtins.so.12.8.93" ]]; then
+        ln -s libnvrtc-builtins.so.12.8 "$dest/arsdk/deps/libnvrtc-builtins.so.12.8.93"
+    fi
     group arsdk/models "$ar_image" profile "${ar_models[@]}"
     if [[ "${SKIP_VFX_SDK:-0}" != 1 ]]; then
-        if ((!verify)); then echo "[2/6] Checking GPU Background and AI Relighting files"; fi
+        if ((!verify)); then echo "[2/$total_steps] Checking GPU Background and AI Relighting files"; fi
         group vfxsdk "$vfx_image" "$vfx_src" "${vfx_libs[@]}"
         group vfxsdk/deps "$vfx_image" deps "${vfx_deps[@]}"
-        group vfxsdk/hdr "$vfx_image" /opt/maxine/relighting/assets/hdr "${hdrs[@]}"
         group vfxsdk/models "$vfx_image" profile "${vfx_models[@]}"
+        polyhaven_hdr_inventory
     fi
 }
 incomplete=0
 if ((!verify)); then
     inventory
-    echo "[3/6] Checking the NVIDIA compatibility library"
+    if [[ "${SKIP_VFX_SDK:-0}" == 1 ]]; then
+        echo "[2/5] Checking the NVIDIA compatibility library"
+    else
+        echo "[3/4] Checking the NVIDIA compatibility library"
+    fi
     if ! ready "$shim"; then
         prepare
         gcc -shared -fPIC -O2 "$root/scripts/osrelease_shim.c" -o "$stage/shim" -ldl
         publish "$stage/shim" "$shim"
     fi
-    echo "[4/6] Checking the GPU background model"
-    if ! ready "$onnx"; then
-        prepare
-        echo "Downloading MODNet FP16 ONNX"
-        curl_progress=(--silent)
-        if [[ -t 2 ]]; then curl_progress=(--progress-bar); fi
-        curl -fSL "${curl_progress[@]}" --retry 2 -o "$stage/modnet.onnx" \
-            https://huggingface.co/onnx-community/modnet-webnn/resolve/6af52070d14deafc5e55ce6cc4d752a322cdff76/onnx/model_fp16.onnx
-        (cd "$stage" && echo '25f165da9bfd30830a575f1f0490f1acd995975cb349bc02f3d79332e1fe5cf6  modnet.onnx' | sha256sum -c -)
-        publish "$stage/modnet.onnx" "$onnx"
-    fi
-    echo "[5/6] Checking the GPU background engine"
-    if ! ready "$engine"; then
-        prepare
-        echo "Building MODNet FP16 engine on GPU $gpu"
-        if [[ -f "$root/pyproject.toml" ]]; then
-            build_env=(--project "$root" --extra rtx)
-        else
-            build_env=(--no-project --with tensorrt-cu12-bindings==10.9.0.34)
+    # [MODNET-FALLBACK-GATE: BL-0076] Only download and compile the MODNet TensorRT fallback
+    # when VideoFX AIGS is explicitly skipped via SKIP_VFX_SDK=1.
+    if [[ "${SKIP_VFX_SDK:-0}" == 1 ]]; then
+        echo "[3/5] Checking the GPU background model"
+        if ! ready "$onnx"; then
+            prepare
+            echo "Downloading MODNet FP16 ONNX"
+            curl_progress=(--silent)
+            if [[ -t 2 ]]; then curl_progress=(--progress-bar); fi
+            curl -fSL "${curl_progress[@]}" --retry 2 -o "$stage/modnet.onnx" \
+                https://huggingface.co/onnx-community/modnet-webnn/resolve/6af52070d14deafc5e55ce6cc4d752a322cdff76/onnx/model_fp16.onnx
+            (cd "$stage" && echo '25f165da9bfd30830a575f1f0490f1acd995975cb349bc02f3d79332e1fe5cf6  modnet.onnx' | sha256sum -c -)
+            publish "$stage/modnet.onnx" "$onnx"
         fi
-        LD_LIBRARY_PATH="$dest/arsdk/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-            uv run "${build_env[@]}" python - "$gpu" "$dest/$onnx" "$stage/modnet.engine" <<'PY'
+        echo "[4/5] Checking the GPU background engine"
+        if ! ready "$engine"; then
+            prepare
+            echo "Building MODNet FP16 engine on GPU $gpu"
+            if [[ -f "$root/pyproject.toml" ]]; then
+                build_env=(--project "$root" --extra rtx)
+            else
+                build_env=(--no-project --with tensorrt-cu12-bindings==10.9.0.34)
+            fi
+            LD_LIBRARY_PATH="$dest/arsdk/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+                uv run "${build_env[@]}" python - "$gpu" "$dest/$onnx" "$stage/modnet.engine" <<'PY'
 import ctypes, sys
 import tensorrt_bindings as trt
 
@@ -307,19 +357,32 @@ assert plan is not None
 with open(engine_path, "wb") as fh:
     fh.write(plan)
 PY
-        publish "$stage/modnet.engine" "$engine"
+            publish "$stage/modnet.engine" "$engine"
+        fi
     fi
 fi
 installed=$((1 - verify))
-if ((installed)); then echo "[6/6] Verifying the NVIDIA Studio installation"; fi
+if ((installed)); then
+    if [[ "${SKIP_VFX_SDK:-0}" == 1 ]]; then
+        echo "[5/5] Verifying the NVIDIA Studio installation"
+    else
+        echo "[4/4] Verifying the NVIDIA Studio installation"
+    fi
+fi
 verify=1
 inventory
-for file in "$shim" "$onnx" "$engine"; do
+required_extra=("$shim")
+# [MODNET-FALLBACK-GATE: BL-0076]
+if [[ "${SKIP_VFX_SDK:-0}" == 1 ]]; then
+    required_extra+=("$onnx" "$engine")
+fi
+for file in "${required_extra[@]}"; do
     if ! ready "$file"; then echo "Missing or empty: $file" >&2; incomplete=1; fi
 done
 ((incomplete == 0)) || die "Incomplete local NVIDIA installation in $dest (GPU $gpu, SM $sm)."
 if ((installed)); then
-    if ((from_gui)); then
+    # [MODNET-FALLBACK-GATE: BL-0076]
+    if ((from_gui)) && [[ "${SKIP_VFX_SDK:-0}" == 1 ]]; then
         uv pip install --target "$dest/python312" --python "$(command -v python3)" 'tensorrt-cu12-bindings==10.9.0.34'
     fi
     printf '%s\n' "$cap" > "$dest/.compute-capability-gpu$gpu"

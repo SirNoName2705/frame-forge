@@ -32,6 +32,8 @@ class BackgroundProvider(Protocol):
 
 # The native VFX stage goes first and shares its matte with relighting.
 # Standalone providers are initialized lazily only when that stage is unavailable.
+# [MODNET-FALLBACK-GATE: BL-0076] `scripts/setup_nvidia_local.sh` provisions MODNet + TensorRT
+# builder deps only when `SKIP_VFX_SDK=1`; re-enable default MODNet provisioning there if needed.
 BACKGROUND_FALLBACKS: dict[Provider, Callable[[Path, int], BackgroundProvider] | None] = {
     Provider.TENSORRT_MODNET: BackgroundBlurEffect,
     Provider.PORTABLE_CPU_ONNX: PortableBackground,

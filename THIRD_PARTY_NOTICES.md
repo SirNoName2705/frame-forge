@@ -27,18 +27,22 @@ Frame Forge uses unmodified **PySide6 (Qt 6)** libraries dynamically imported fr
 
 ---
 
-## 2. Optional Open-Source AI Models (Downloaded Locally on Demand)
+## 2. Optional Open-Source AI Models & CC0 Studio HDRIs (Downloaded Locally on Demand)
 
-When local GPU setup is executed (`scripts/setup_nvidia_local.sh`), Frame Forge can download the open-source **MODNet** portrait-matting network as a fallback background segmentation model when NVIDIA VideoFX is not active:
+When local GPU setup is executed (`scripts/setup_nvidia_local.sh`), Frame Forge downloads the default 1K CC0 studio HDRI lighting maps directly from **Poly Haven** (and can optionally download the open-source **MODNet** portrait-matting network when `SKIP_VFX_SDK=1` is set as a fallback without NVIDIA VideoFX):
 
-- **MODNet — Real-Time Trimap-Free Portrait Matting via Objective Decomposition**
+- **Poly Haven Studio & Outdoor HDRI Environments (`glasshouse_interior_1k.hdr`, `cobblestone_street_night_1k.hdr`, plus optional user-selected HDRIs)**
+  - **Source:** [Poly Haven](https://polyhaven.com/hdris) (`dl.polyhaven.org` / `api.polyhaven.com`)
+  - **Asset License:** `CC0-1.0` (<https://polyhaven.com/license>)
+  - **Local Usage:** Downloaded directly from Poly Haven into git-ignored `./local/nvidia/vfxsdk/hdr/` with explicit application `User-Agent` identification and SHA-256 / MD5 verification. Not redistributed in this repository.
+- **MODNet — Real-Time Trimap-Free Portrait Matting via Objective Decomposition** *(optional `SKIP_VFX_SDK=1` fallback)*
   - **Authors:** Zhanghan Ke, Jiayu Sun, Kaican Li, Qiong Yan, Rynson W.H. Lau (*AAAI 2022*)
   - **Upstream Repository:** <https://github.com/ZHKKKe/MODNet>
   - **License:** `Apache-2.0` (<https://www.apache.org/licenses/LICENSE-2.0>)
-- **MODNet FP16 ONNX Export (`onnx-community/modnet-webnn`)**
+- **MODNet FP16 ONNX Export (`onnx-community/modnet-webnn`)** *(optional `SKIP_VFX_SDK=1` fallback)*
   - **Upstream Repository:** <https://huggingface.co/onnx-community/modnet-webnn>
   - **License:** `Apache-2.0`
-  - **Local Usage:** Downloaded directly from Hugging Face into git-ignored `./local/nvidia/models/modnet_webcam_fp16.onnx` and compiled locally on the target GPU. Not redistributed in this repository.
+  - **Local Usage:** Downloaded directly from Hugging Face into git-ignored `./local/nvidia/models/modnet_webcam_fp16.onnx` and compiled locally on the target GPU only when `SKIP_VFX_SDK=1` is enabled. Not redistributed in this repository.
 
 ---
 
@@ -51,8 +55,8 @@ To use these optional features, each user authenticates directly with NVIDIA GPU
 | Local Component (`./local/nvidia/`) | Upstream Source (Fetched by User) | Governing Upstream Terms |
 | --- | --- | --- |
 | **NVIDIA Maxine Eye Contact Runtime & Models** (`arsdk/libnvAR*`, `libNVCVImage*`, FaceBox / Landmark / Gaze Redirection models) | `nvcr.io/nim/nvidia/maxine-eye-contact` ([NVIDIA Maxine Eye Contact NIM](https://docs.nvidia.com/nim/maxine/eye-contact/getting-started)) | **NVIDIA Software License Agreement**, **Product-Specific Terms for NVIDIA AI Products**, and **NVIDIA Community Model License** |
-| **NVIDIA Maxine VideoFX & Relighting Runtime, Models & Studio HDRIs** (`vfxsdk/libVideoFX*`, `libnvVFX*`, AIGS & Relighting models, `vfxsdk/hdr/*.hdr`) | `nvcr.io/nim/nvidia/relighting` ([NVIDIA Maxine Relighting NIM](https://docs.nvidia.com/nim/maxine/relighting/getting-started); includes studio/outdoor `.hdr` lighting environments derived from CC0 HDRI photography such as [Poly Haven](https://polyhaven.com/)) | **NVIDIA Software License Agreement**, **Product-Specific Terms for NVIDIA AI Products**, and **NVIDIA Open Model License** / **NVIDIA Community Model License** |
-| **CUDA, cuDNN, NPP & TensorRT Runtime Libraries + Python Bindings** (`arsdk/deps/`, `vfxsdk/deps/`, optional `tensorrt-cu12-bindings` PyPI extra) | Extracted from the user-pulled NGC containers and optional PyPI `--extra rtx` wheel ([`tensorrt-cu12-bindings`](https://pypi.org/project/tensorrt-cu12-bindings/)) | **NVIDIA Software License Agreement** and **CUDA / cuDNN / TensorRT Supplement Terms** |
+| **NVIDIA Maxine VideoFX & Relighting Runtime & Models** (`vfxsdk/libVideoFX*`, `libnvVFX{BackgroundBlur,GreenScreen,Relighting}.so`, AIGS & Relighting models) | `nvcr.io/nim/nvidia/relighting` ([NVIDIA Maxine Relighting NIM](https://docs.nvidia.com/nim/maxine/relighting/getting-started)) | **NVIDIA Software License Agreement**, **Product-Specific Terms for NVIDIA AI Products**, and **NVIDIA Open Model License** / **NVIDIA Community Model License** |
+| **CUDA, cuDNN, NPP & TensorRT Runtime Libraries** (`arsdk/deps/`, `vfxsdk/deps/`, plus optional `tensorrt-cu12-bindings` PyPI extra when `SKIP_VFX_SDK=1`) | Extracted from the user-pulled NGC containers (and optional PyPI `--extra rtx` wheel [`tensorrt-cu12-bindings`](https://pypi.org/project/tensorrt-cu12-bindings/) for `SKIP_VFX_SDK=1` builds) | **NVIDIA Software License Agreement** and **CUDA / cuDNN / TensorRT Supplement Terms** |
 
 > **Important Note on NVIDIA Licensing:** Personal developer evaluation via an NGC account and commercial production deployment (which may require an **NVIDIA AI Enterprise** entitlement) are governed exclusively by your agreement with NVIDIA Corporation. Users are solely responsible for reviewing and complying with NVIDIA's current terms on [NGC](https://catalog.ngc.nvidia.com/).
 

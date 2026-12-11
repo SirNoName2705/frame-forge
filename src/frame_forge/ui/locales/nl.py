@@ -113,14 +113,14 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "Verscherpen na bijsnijden",
     "Restore AI Relighting && Image Tune Defaults": "Standaardwaarden voor AI-belichting && beeldcorrectie herstellen",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "Schakelt AI-belichting en beeldcorrectie uit in het huidige profiel.\nAI-belichting: Warme studio "
-        "(hout), 65% sterkte, 0° hoek, 100% helderheid van het onderwerp.\nBeeldcorrectie: 0% opheldering van "
-        "schaduwen, kleurtemperatuur 0 en 0% verscherping.\nCamerabediening, andere effecten, uitsnede en "
-        "audio-instellingen blijven behouden."
+        "Schakelt AI-belichting en beeldcorrectie uit in het huidige profiel.\nAI-belichting: Daglicht "
+        "(kas), 65% sterkte, 0° hoek, 100% helderheid van het onderwerp.\nBeeldcorrectie: 0% opheldering "
+        "van schaduwen, kleurtemperatuur 0 en 0% verscherping.\nCamerabediening, andere effecten, "
+        "uitsnede en audio-instellingen blijven behouden."
     ),
     "Lighting && Color": "Belichting && kleur",
     "Refresh physical V4L2 webcams": "Fysieke V4L2-webcams vernieuwen",

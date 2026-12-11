@@ -109,14 +109,12 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "자른 뒤 선명하게",
     "Restore AI Relighting && Image Tune Defaults": "AI 조명 보정 && 영상 보정 초기화",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "현재 프리셋의 AI 조명 보정과 영상 보정을 끕니다.\n"
-        "AI 조명 보정: 따뜻한 스튜디오 (목재), 적용 비율 65%, 각도 0°, 피사체 밝기 100%.\n"
-        "영상 보정: 그림자 밝기 보정 0%, 색온도 0, 선명도 0%.\n"
-        "카메라 조절값, 기타 효과, 자르기 및 오디오 설정은 유지됩니다."
+        "현재 프리셋의 AI 조명 보정과 영상 보정을 끕니다.\nAI 조명 보정: 자연광 (유리 온실), 적용 비율 65%, 각도 0°, 피사체 밝기 100%.\n영상 보정: 그림자 "
+        "밝기 보정 0%, 색온도 0, 선명도 0%.\n카메라 조절값, 기타 효과, 자르기 및 오디오 설정은 유지됩니다."
     ),
     "Lighting && Color": "조명 && 색상",
     "Refresh physical V4L2 webcams": "V4L2 웹캠 목록 새로 고침",

@@ -105,14 +105,14 @@ MESSAGES: dict[str, str] = {
     "Post-crop sharpen": "Nach dem Zuschnitt schärfen",
     "Restore AI Relighting && Image Tune Defaults": "KI-Beleuchtung && Bildkorrektur auf Standard setzen",
     (
-        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Warm Studio (Wooden), "
-        "65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color temperature, 0% "
-        "sharpening.\nCamera controls, other effects, crop and audio settings are kept."
+        "Turns off AI Relighting and Image Tune in the current preset.\nAI Relighting: Daylight "
+        "(Glasshouse), 65% mix, 0° angle, 100% subject brightness.\nImage Tune: 0% shadow lift, 0 color "
+        "temperature, 0% sharpening.\nCamera controls, other effects, crop and audio settings are kept."
     ): (
-        "Schaltet KI-Beleuchtung und Bildkorrektur im aktuellen Preset aus.\nKI-Beleuchtung: Warmes Studio "
-        "(Holz), 65% Beleuchtungsanteil, 0° Lichtrichtung, 100% Motivhelligkeit.\nBildkorrektur: 0% "
-        "Schattenaufhellung, 0 Farbtemperatur, 0% Schärfung.\nKameraregler, andere Effekte, Zuschnitt und "
-        "Audioeinstellungen bleiben erhalten."
+        "Schaltet KI-Beleuchtung und Bildkorrektur im aktuellen Preset aus.\nKI-Beleuchtung: Tageslicht "
+        "(Gewächshaus), 65% Beleuchtungsanteil, 0° Lichtrichtung, 100% Motivhelligkeit.\nBildkorrektur: "
+        "0% Schattenaufhellung, 0 Farbtemperatur, 0% Schärfung.\nKameraregler, andere Effekte, Zuschnitt "
+        "und Audioeinstellungen bleiben erhalten."
     ),
     "Lighting && Color": "Beleuchtung && Farbe",
     "Refresh physical V4L2 webcams": "V4L2-Webcams aktualisieren",

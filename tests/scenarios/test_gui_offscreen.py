@@ -145,8 +145,8 @@ def test_main_window_offscreen_construct_apply_close(tmp_path, monkeypatch, lang
     assert window.tabs.tabText(window.tabs.count() - 1) == {"en": "Settings", "de": "Einstellungen"}[language]
     reset = window.reset_lighting_button
     expected_label, expected_hdr = {
-        "en": ("Restore AI Relighting && Image Tune Defaults", "Warm Studio (Wooden)"),
-        "de": ("KI-Beleuchtung && Bildkorrektur auf Standard setzen", "Warmes Studio (Holz)"),
+        "en": ("Restore AI Relighting && Image Tune Defaults", "Daylight (Glasshouse)"),
+        "de": ("KI-Beleuchtung && Bildkorrektur auf Standard setzen", "Tageslicht (Gewächshaus)"),
     }[language]
     assert reset.text() == expected_label
     assert f"{expected_hdr}, 65%" in reset.toolTip()
@@ -1038,7 +1038,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         assert window.preset.effects == replace(
             fx,
             relight_enabled=False,
-            relight_hdr="wooden_studio",
+            relight_hdr="glasshouse",
             relight_alpha=0.65,
             relight_pan_deg=0,
             relight_brightness=1.0,
@@ -1047,7 +1047,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
             color_temp=0.0,
             sharpen_amount=0.0,
         )
-        assert window.relight_hdr_combo.currentData() == "wooden_studio"
+        assert window.relight_hdr_combo.currentData() == "glasshouse"
         assert window.relight_alpha_label.text() == "65%"
         assert window.shadow_lift_label.text() == "0%"
     finally:

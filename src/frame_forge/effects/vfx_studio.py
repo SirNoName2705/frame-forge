@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from frame_forge.effects.eye_contact import NvCVImage
 from frame_forge.logger import get_logger
-from frame_forge.presets import RELIGHT_HDR_CHOICES
+from frame_forge.presets import DEFAULT_RELIGHT_HDR, resolve_relight_hdr_path
 
 if TYPE_CHECKING:
     import numpy as np
@@ -291,7 +291,10 @@ class _NvVFXStudioSession:
     def _ensure_hdr_bound(self, hdr_slug: str) -> bool:
         if not self.relighting_ready:
             return False
-        slug = hdr_slug if hdr_slug in RELIGHT_HDR_CHOICES else "wooden_studio"
+        resolved = resolve_relight_hdr_path(self.vfxsdk_dir / "hdr", hdr_slug)
+        if resolved is None:
+            return False
+        slug, hdr_path = resolved
         if slug == self._active_hdr_slug and slug in self._gpu_hdrs:
             return True
 
@@ -299,13 +302,6 @@ class _NvVFXStudioSession:
         import numpy as np
 
         if slug not in self._gpu_hdrs:
-            _, filename = RELIGHT_HDR_CHOICES[slug]
-            hdr_path = self.vfxsdk_dir / "hdr" / filename
-            if not hdr_path.is_file():
-                candidates = sorted((self.vfxsdk_dir / "hdr").glob("*.hdr"))
-                if not candidates:
-                    return False
-                hdr_path = candidates[0]
             raw_hdr = cv2.imread(str(hdr_path), cv2.IMREAD_ANYDEPTH | cv2.IMREAD_COLOR)
             if raw_hdr is None:
                 log.warning("Failed to decode HDRI environment %s", hdr_path)
@@ -451,7 +447,7 @@ class VFXStudioEngine:
         studio_dim_darkness: float = 0.45,
         relight_enabled: bool = False,
         relight_alpha: float = 0.65,
-        relight_hdr: str = "wooden_studio",
+        relight_hdr: str = DEFAULT_RELIGHT_HDR,
         relight_pan_deg: int = 0,
         relight_brightness: float = 1.0,
     ) -> np.ndarray:
