@@ -40,7 +40,7 @@ network = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.EXPL
 parser = trt.OnnxParser(network, logger)
 with open(onnx_path, "rb") as fh:
     if not parser.parse(fh.read()):
-raise RuntimeError([parser.get_error(i).desc() for i in range(parser.num_errors)])
+        raise RuntimeError([parser.get_error(i).desc() for i in range(parser.num_errors)])
 cfg = builder.create_builder_config()
 cfg.set_flag(trt.BuilderFlag.FP16)
 inp = network.get_input(0)
