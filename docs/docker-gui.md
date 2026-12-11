@@ -1,5 +1,6 @@
 # Run Frame Forge in Docker
 
+> Historical instructions for previous releases. Docker app installation and the NVIDIA setup helper are archived for this release.
 For a release installation, choose **2 (Docker)** in the [Linux installer](../README.md#install-on-linux). It detects the current desktop session and writes either a Compose project or a direct Docker command. Both allow model downloads and store user data in the selected host folder. For optional Studio downloads the installer can configure a per-user socket that runs the matching setup image on demand. Only the setup helper receives Docker daemon access.
 
 ## Running from a development checkout

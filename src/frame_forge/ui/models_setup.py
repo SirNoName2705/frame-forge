@@ -76,8 +76,6 @@ class ModelsSetup(QWidget):
         packaged = Path(__file__).resolve().parents[1] / "scripts/setup_nvidia_local.sh"
         checkout_script = root / "scripts/setup_nvidia_local.sh" if root else None
         self.script = checkout_script if checkout_script and checkout_script.is_file() else packaged
-        self._in_docker = Path("/.dockerenv").exists()
-        self._host_helper = bool(os.environ.get("FRAME_FORGE_SETUP_SOCKET"))
         self.gpu, self.compute_capability = cuda_device(config.gpu_id)
         self._ngc_keys: tuple[str, ...] = ()
         self._cancel_requested = False
@@ -160,12 +158,10 @@ class ModelsSetup(QWidget):
 
     @property
     def _supported_gpu(self) -> bool:
-        return bool(self.gpu and (self.compute_capability in _STUDIO_PROFILES
-                                 or os.environ.get("MAXINE_NIM_IMAGE")))
+        return bool(self.gpu and self.compute_capability in _STUDIO_PROFILES)
 
     def _can_setup_nvidia(self) -> bool:
-        return (self._supported_gpu and self.script.is_file()
-                and (not self._in_docker or self._host_helper))
+        return self._supported_gpu and self.script.is_file()
 
     @property
     def _gpu_background(self) -> bool:
@@ -191,8 +187,6 @@ class ModelsSetup(QWidget):
         if self._supported_gpu:
             if self._nvidia_ready:
                 status = tr("Ready · Eye Contact, GPU Background & AI Relighting active")
-            elif self._in_docker and not self._host_helper:
-                status = tr("Run GPU setup from the host launcher")
             elif not self.script.is_file():
                 status = tr("Setup script missing from this installation.")
             elif any((caps.eye_contact_available, self._gpu_background, caps.relighting_available)):
@@ -256,17 +250,12 @@ class ModelsSetup(QWidget):
         self.log.clear()
         self.start.setEnabled(False)
         self.portable.setEnabled(False)
-        self.cancel.setText(tr("Stop waiting") if self._using_host_helper else tr("Cancel setup"))
         self.cancel.setEnabled(True)
         self.cancel.setVisible(True)
         self.key.setEnabled(False)
         self.status.setText(message)
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
-
-    @property
-    def _using_host_helper(self) -> bool:
-        return self._host_helper and not self._portable_setup
 
     @property
     def running(self) -> bool:
@@ -338,8 +327,7 @@ class ModelsSetup(QWidget):
     def _finished(self, code: int, exit_status: QProcess.ExitStatus) -> None:
         self._read_log(final=True)
         if self._cancel_requested:
-            self._idle(tr("Stopped waiting. Setup may still be running on the host.") if self._using_host_helper
-                       else tr("Setup canceled. You can try again."))
+            self._idle(tr("Setup canceled. You can try again."))
         elif code != 0 or exit_status != QProcess.ExitStatus.NormalExit:
             self.log_toggle.setChecked(True)
             self._idle(tr("Setup failed (exit {code}). See the setup log for details.").format(code=code))

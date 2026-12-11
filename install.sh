@@ -29,26 +29,6 @@ choose_dir() {
     [[ -w $selected ]] || die "Directory is not writable: $selected"
 }
 
-check_docker() {
-    local detail
-    if ! command -v docker >/dev/null; then
-        printf '%s\n' "Docker is missing. Install Docker Engine: https://docs.docker.com/engine/install/" >&2
-        return 1
-    fi
-    if detail=$(LC_ALL=C docker info --format '{{.ServerVersion}}' 2>&1); then return 0; fi
-    printf 'Docker reported:\n%s\n' "$detail" >&2
-    case ${detail,,} in
-        *'permission denied'*|*'access denied'*|*'operation not permitted'*|*'unauthorized'*)
-            printf '%s\n' \
-                "This session cannot access Docker. Review https://docs.docker.com/engine/install/linux-postinstall/ or ask your administrator." \
-                "After a change to your Docker access, sign out and back in. In a new terminal, run 'docker info' as your desktop user. Rerun setup once it shows a Server section." >&2 ;;
-        *)
-            printf '%s\n' \
-                "Cannot reach the Docker Engine. Start Docker, check 'docker context show' (and DOCKER_HOST if set), then run 'docker info' as your desktop user before retrying." >&2 ;;
-    esac
-    return 1
-}
-
 # The loopback driver exposes format and max_openers in its virtual sysfs devices.
 find_camera() {
     local sys candidate
@@ -140,7 +120,6 @@ release_tag() {
             sed -nE 's/^[[:space:]]*"name": "(v[0-9]+\.[0-9]+\.[0-9]+)",?$/\1/p' | sort -Vr | head -n1)
     fi
     [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Could not resolve a stable version. Set FRAME_FORGE_VERSION to a release tag."
-    image=ghcr.io/sirnoname2705/frame-forge:$tag
 }
 
 prepare_data() {
@@ -192,10 +171,6 @@ write_launcher() {
 
 show_first_start() {
     printf 'Open Frame Forge from your application menu, or run:\n  %q\n' "$config/start-$mode"
-    if [[ $mode == docker ]]; then
-        printf 'Docker command:\n  '
-        printf '%q ' "${launch[@]}"; printf '\n'
-    fi
     echo "Select Live Camera and choose your physical camera under Camera (V4L2) to see its preview."
     echo "Select Activate when you want to send Frame Forge video to the virtual camera."
 }
@@ -311,248 +286,8 @@ install_native_models() {
     echo "NVIDIA Studio files verified. Open Frame Forge to load them. If it is already open, close it and start it again."
 }
 
-# Both output formats consume these same typed lists. Environment entries contain
-# KEY=value, mounts use the Docker source:destination[:ro] form.
-add_mount() {
-    [[ $1 != *:* && $2 != *:* ]] || die "Docker bind paths containing a colon are unsupported: $1"
-    mounts+=("$1:$2${3:+:$3}")
-}
-
-# The GUI can request this one fixed download operation. Only the short-lived
-# helper gets the host Docker socket. No commands or paths come from the client.
-setup_gpu_helper() {
-    local endpoint socket unit_dir script temp
-    endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
-    [[ $endpoint == unix://* && -S ${endpoint#unix://} ]] || die "Studio setup needs a local Docker Engine."
-    socket=${endpoint#unix://}
-    unit_dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-    local helper=(docker run --rm -i --gpus "device=$gpu_uuid" --user "$user" --group-add "$(stat -c %g "$socket")"
-        -e HOME=/tmp -e UV_CACHE_DIR=/tmp/uv-cache -e FRAME_FORGE_LOCAL_DIR=/data
-        -e FRAME_FORGE_GPU_ID=0 -e "FRAME_FORGE_HOST_NVIDIA_DIR=$(realpath "$data/nvidia")"
-        -v "$(realpath "$data/nvidia"):/data/nvidia" -v "$socket:/var/run/docker.sock" "$image-setup"
-        /opt/frame-forge/scripts/setup_nvidia_local.sh --from-gui)
-    if ! docker image inspect "$image-setup" >/dev/null 2>&1 && ! docker pull "$image-setup"; then
-        echo "The Studio setup helper for $tag is unavailable. Continuing with existing models. Rerun setup after the helper is published." >&2
-        return
-    fi
-    mkdir -p "$unit_dir" "$config"
-    script=$config/nvidia-helper
-    temp=$(mktemp "$config/.helper.XXXXXXXX")
-    { echo '#!/usr/bin/env bash'; printf '%q ' "${helper[@]}"; printf '\nresult=$?\nprintf "\\nFRAME_FORGE_EXIT=%%d\\n" "$result"\nexit "$result"\n'; } > "$temp"
-    mv -T -- "$temp" "$script"
-    cat > "$unit_dir/frame-forge-models@.service" <<'UNIT'
-[Unit]
-Description=Frame Forge NVIDIA model setup
-
-[Service]
-ExecStart=/bin/bash "%E/frame-forge/installer/nvidia-helper"
-StandardInput=socket
-StandardOutput=socket
-StandardError=inherit
-UNIT
-    cat > "$unit_dir/frame-forge-models.socket" <<'UNIT'
-[Unit]
-Description=Frame Forge NVIDIA model setup socket
-
-[Socket]
-ListenStream=%t/frame-forge-models.sock
-SocketMode=0600
-Accept=yes
-MaxConnections=1
-
-[Install]
-WantedBy=sockets.target
-UNIT
-    systemctl --user daemon-reload
-    systemctl --user enable --now frame-forge-models.socket
-    add_mount "$host/frame-forge-models.sock" /run/frame-forge-models.sock
-    envs+=(FRAME_FORGE_SETUP_SOCKET=/run/frame-forge-models.sock)
-    echo "Enter your optional NGC key later in Models & Setup."
-}
-
-docker_settings() {
-    local uid gid runtime host socket device group path dir
-    uid=$(id -u); gid=$(id -g)
-    runtime=/run/user/$uid
-    host=${XDG_RUNTIME_DIR:-$runtime}
-    user=$uid:$gid
-    tmpfs=$runtime:mode=0700,uid=$uid,gid=$gid
-    envs=("HOME=/state" "XDG_CONFIG_HOME=/state/config" "XDG_RUNTIME_DIR=$runtime"
-        FRAME_FORGE_LOCAL_DIR=/state FRAME_FORGE_LOGS_DIR=/state/logs "FRAME_FORGE_VCAM_DEVICE=$camera")
-    mounts=(); devices=(); groups=(); gpu_enabled=false
-    # Keep container HOME separate from native files. Explicit mounts also
-    # resolve legacy symlinks in the host filesystem before Docker sees them.
-    mkdir -p -- "$data/container-state"
-    add_mount "$data/container-state" /state
-    for dir in config logs models nvidia presets samples; do
-        # Older installations may keep individual directories outside the main bind.
-        add_mount "$(realpath "$data/$dir")" "/state/$dir"
-    done
-    for device in /dev/video*; do
-        [[ -c $device ]] || continue
-        devices+=("$device")
-        group=$(stat -c %g "$device")
-        [[ " ${groups[*]} " == *" $group "* ]] || groups+=("$group")
-    done
-    [[ ! -d /dev/v4l/by-id ]] || add_mount /dev/v4l/by-id /dev/v4l/by-id ro
-    socket=${WAYLAND_DISPLAY:-wayland-0}
-    [[ $socket == /* ]] || socket=$host/$socket
-    if [[ -S $socket ]]; then
-        add_mount "$socket" "$runtime/wayland-0"
-        envs+=(WAYLAND_DISPLAY=wayland-0 QT_QPA_PLATFORM=wayland)
-    elif [[ -n ${DISPLAY:-} && -d /tmp/.X11-unix ]]; then
-        add_mount /tmp/.X11-unix /tmp/.X11-unix ro
-        envs+=("DISPLAY=$DISPLAY" QT_QPA_PLATFORM=xcb)
-        path=${XAUTHORITY:-$HOME/.Xauthority}
-        if [[ -f $path ]]; then
-            add_mount "$path" /tmp/frame-forge.xauth ro
-            envs+=(XAUTHORITY=/tmp/frame-forge.xauth)
-        fi
-    else
-        die "No Wayland or X11 desktop connection found. Run the installer from a desktop terminal."
-    fi
-    for socket in pipewire-0 pulse/native; do
-        if [[ -S $host/$socket ]]; then
-            add_mount "$host/$socket" "$runtime/$socket"
-            [[ $socket != pulse/native ]] || envs+=("PULSE_SERVER=unix:$runtime/$socket")
-        fi
-    done
-    path=${XDG_CONFIG_HOME:-$HOME/.config}/kdeglobals
-    [[ ! -f $path ]] || add_mount "$path" /state/config/kdeglobals ro
-
-    configure_docker_gpu
-}
-
-configure_docker_gpu() {
-    command -v nvidia-smi >/dev/null || return 0
-    local uuid name capability choice=1 detected=""
-    local -a supported=()
-    while IFS=, read -r uuid name capability; do
-        case ${capability// /} in
-            7.5|8.6|8.9|12.0)
-                supported+=("$uuid")
-                name=${name# }
-                detected+="${detected:+, }${name#NVIDIA }"
-                printf 'Supported GPU %d:%s (compute capability%s)\n' "${#supported[@]}" "$name" "$capability" ;;
-        esac
-    done < <(nvidia-smi --query-gpu=uuid,name,compute_cap --format=csv,noheader 2>/dev/null)
-    ((${#supported[@]})) || return 0
-    printf '%s\n' "NVIDIA $detected detected — optional GPU access for Studio effects:" \
-        "  • Effects:  Eye Contact, GPU Background, AI Relighting (downloadable inside the app with a free NGC key)" \
-        "  • Requires: NVIDIA Container Toolkit on the host"
-    yesno "Enable NVIDIA GPU access in Docker?" || return 0
-    if ((${#supported[@]} > 1)); then
-        ask "Which GPU should Frame Forge use? [1]"
-        choice=${answer:-1}
-        [[ $choice =~ ^[1-9][0-9]?$ ]] && ((choice <= ${#supported[@]})) || die "Invalid GPU selection."
-    fi
-    gpu_uuid=${supported[choice-1]}
-    if ! docker run --rm --gpus "device=$gpu_uuid" --entrypoint nvidia-smi "$image" -L; then
-        echo "Docker could not access the selected GPU. Continuing in CPU mode. Install the NVIDIA Container Toolkit to enable Studio effects." >&2
-        return
-    fi
-    gpu_enabled=true
-    envs+=(FRAME_FORGE_GPU_ID=0 PYTHONPATH=/state/nvidia/python312)
-    echo "NGC key guide: https://github.com/$repo/blob/main/docs/ngc-key-setup.md"
-    setup_gpu_helper
-}
-
-docker_args() {
-    local item
-    args=(--rm --init --network bridge --user "$user" --hostname "$(hostname)" --workdir /state --tmpfs "$tmpfs")
-    for item in "${groups[@]}"; do args+=(--group-add "$item"); done
-    for item in "${devices[@]}"; do args+=(--device "$item"); done
-    for item in "${mounts[@]}"; do args+=(-v "$item"); done
-    for item in "${envs[@]}"; do args+=(-e "$item"); done
-    if $gpu_enabled; then args+=(--gpus "device=$gpu_uuid"); fi
-}
-
-yaml_string() {
-    local val=${1//\$/\$\$}
-    [[ $val != *$'\n'* && $val != *$'\r'* ]] || die "Compose settings must be single-line."
-    printf "'%s'" "${val//\'/\'\'}"
-}
-yaml_list() {
-    local name=$1 item
-    shift
-    (($#)) || return 0
-    printf '    %s:\n' "$name"
-    for item; do printf '      - '; yaml_string "$item"; printf '\n'; done
-}
-compose_files() {
-    local folder=$1 tmp
-    tmp=$(mktemp -d "$folder/.frame-forge.XXXXXXXX")
-    compose_stage=$tmp
-    printf 'FRAME_FORGE_IMAGE=%s\n' "$image" > "$tmp/.env"
-    {
-        cat <<'YAML'
-name: frame-forge
-services:
-  frame-forge:
-    image: "${FRAME_FORGE_IMAGE:?Set FRAME_FORGE_IMAGE in .env}"
-    init: true
-    network_mode: bridge
-    working_dir: /state
-YAML
-        printf '    user: '; yaml_string "$user"; printf '\n    hostname: '; yaml_string "$(hostname)"; printf '\n'
-        if $gpu_enabled; then
-            printf '    deploy:\n      resources:\n        reservations:\n          devices:\n            - driver: nvidia\n              capabilities: [gpu]\n              device_ids: ['
-            yaml_string "$gpu_uuid"; printf ']\n'
-        fi
-        yaml_list tmpfs "$tmpfs"
-        yaml_list group_add "${groups[@]}"
-        yaml_list devices "${devices[@]}"
-        yaml_list volumes "${mounts[@]}"
-        yaml_list environment "${envs[@]}"
-    } > "$tmp/compose.yaml"
-    local file
-    if [[ -e $folder/.env ]]; then
-        cp -- "$folder/.env" "$tmp/.env"
-        if ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?FRAME_FORGE_IMAGE=' "$tmp/.env"; then
-            printf '\nFRAME_FORGE_IMAGE=%s\n' "$image" >> "$tmp/.env"
-        fi
-    fi
-    if [[ -e $folder/compose.yaml ]] && ! cmp -s "$tmp/compose.yaml" "$folder/compose.yaml"; then
-        yesno "Replace the existing $folder/compose.yaml with this computer's configuration?" || die "Existing Compose project retained."
-    fi
-    local compose=(docker compose --env-file "$tmp/.env" -f "$tmp/compose.yaml")
-    "${compose[@]}" config -q
-    "${compose[@]}" run --rm -T --no-deps --entrypoint sh frame-forge -ec "$device_check" sh "$camera" </dev/null ||
-        die "Compose could not access $camera with the configured image and permissions."
-    for file in .env compose.yaml; do
-        cmp -s "$tmp/$file" "$folder/$file" || mv -T -- "$tmp/$file" "$folder/$file"
-    done
-    launch=(docker compose --project-directory "$folder" --env-file "$folder/.env" -f "$folder/compose.yaml" up)
-}
-
-docker_install() {
-    local kind folder
-    ask "Docker setup: [1] Compose project  [2] Print a docker run command"
-    case "${answer,,}" in
-        1|compose) kind=compose
-            docker compose version >/dev/null 2>&1 || die "Install Docker Compose: https://docs.docker.com/compose/install/linux/"
-            choose_dir "Folder for compose.yaml and .env:" "$base/compose"
-            folder=$selected ;;
-        2|run) kind=run ;;
-        *) die "Select 1 or 2." ;;
-    esac
-    prepare_data
-    docker_settings
-    docker_args
-    # Verify the selected image, including a user's Compose .env override.
-    local device_check='test -c "$1" && test -w "$1" && v4l2-ctl -D -d "$1" >/dev/null'
-    if [[ $kind == compose ]]; then
-        compose_files "$folder"
-    else
-        docker run "${args[@]}" --entrypoint sh "$image" -ec "$device_check" sh "$camera" ||
-            die "The container could not access $camera. Check the image, device and Docker permissions."
-        launch=(docker run "${args[@]}" "$image")
-    fi
-    write_launcher
-    echo "Frame Forge Docker setup is complete."
-    show_first_start
-}
-
+# [DOCKER-ARCHIVED: BL-0084 — re-enable in BL-0089]
+# The previous Docker installer and socket helper are preserved in Git history.
 main() {
     local usage="Usage: bash install.sh [--camera-only [/dev/videoN]]"
     if [[ ${1:-} == --camera-only ]]; then
@@ -562,24 +297,17 @@ main() {
     fi
     [[ $EUID -ne 0 ]] || die "Run as your desktop user. The camera step requests sudo if needed."
     [[ $# == 0 ]] || die "$usage"
-    echo "Desktop installs the native application. Docker keeps the application and its dependencies in a container."
-    echo "Both include the camera preview, Image Tune and fault simulation without AI downloads."
+    mode=desktop
+    echo "The native Desktop application includes camera preview, Image Tune and fault simulation without AI downloads."
     echo "Background Blur and Studio Dim can run on CPU with the optional Portable ONNX background model in Models & Setup. That download needs no NVIDIA GPU or key."
-    ask "Install [1] Desktop or [2] Docker?"
-    case "${answer,,}" in
-        1|desktop) mode=desktop ;;
-        2|docker) mode=docker
-            check_docker || return 1 ;;
-        *) die "Select 1 or 2." ;;
-    esac
     mkdir -p -- "$config"
     exec {lock_fd}>"$config/install.lock"
     flock "$lock_fd"
     setup_camera
     release_tag
     scratch=$(mktemp -d)
-    trap 'rm -rf -- "$scratch"; if [[ -n ${staged_release:-} ]]; then rm -rf -- "$staged_release"; fi; if [[ -n ${compose_stage:-} ]]; then rm -rf -- "$compose_stage"; fi' EXIT
-    if [[ $mode == desktop ]]; then native_install; else docker_install; fi
+    trap 'rm -rf -- "$scratch"; if [[ -n ${staged_release:-} ]]; then rm -rf -- "$staged_release"; fi' EXIT
+    native_install
 }
 
 # At top level BASH_SOURCE is empty for a script streamed to Bash.

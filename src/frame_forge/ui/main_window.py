@@ -1413,14 +1413,7 @@ class MainWindow(QMainWindow):
         permissions.setWordWrap(True)
         layout.addWidget(permissions)
 
-        if Path("/.dockerenv").exists():
-            next_step_text = tr(
-                "After host setup, rerun the Frame Forge installer in Docker mode to recreate the container "
-                "with the virtual camera device, then select Activate."
-            )
-        else:
-            next_step_text = tr("After setup completes, select Activate again.")
-        next_step = QLabel(next_step_text)
+        next_step = QLabel(tr("After setup completes, select Activate again."))
         next_step.setWordWrap(True)
         layout.addWidget(next_step)
 

@@ -42,21 +42,16 @@ from frame_forge.ui.restart_dialog import prompt_restart
 def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch) -> None:
     for language in SUPPORTED_LANGUAGES:
         with monkeypatch.context() as patch:
-            _check_camera_setup(tmp_path / language, patch, language, in_docker=False)
+            _check_camera_setup(tmp_path / language, patch, language, errno.ENOENT)
     with monkeypatch.context() as patch:
-        _check_camera_setup(tmp_path / "docker", patch, "de", in_docker=True)
+        _check_camera_setup(tmp_path / "permission", patch, "de", errno.EACCES)
 
 
-def _check_camera_setup(tmp_path, monkeypatch, language, in_docker) -> None:
+def _check_camera_setup(tmp_path, monkeypatch, language, error) -> None:
     catalog = _CATALOGS[language]
     title = "Set up virtual camera"
     copy = "Copy command"
-    next_step = (
-        "After host setup, rerun the Frame Forge installer in Docker mode to recreate the container "
-        "with the virtual camera device, then select Activate."
-        if in_docker else "After setup completes, select Activate again."
-    )
-    error = errno.EACCES if in_docker else errno.ENOENT
+    next_step = "After setup completes, select Activate again."
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
@@ -66,12 +61,8 @@ def _check_camera_setup(tmp_path, monkeypatch, language, in_docker) -> None:
     config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", vcam_device=device)
     window = MainWindow(config, PresetStore(paths.presets_dir), Preset())
     window.setLayoutDirection(QLocale(language).textDirection())
-    path_exists = Path.exists
     open_device = os.open
     available = False
-
-    def exists(path):
-        return in_docker if path == Path("/.dockerenv") else path_exists(path)
 
     def open_virtual_camera(path, *args, **kwargs):
         if path == device:
@@ -80,7 +71,6 @@ def _check_camera_setup(tmp_path, monkeypatch, language, in_docker) -> None:
             return open_device("/dev/null", *args, **kwargs)
         return open_device(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "exists", exists)
     monkeypatch.setattr(os, "open", open_virtual_camera)
     monkeypatch.setattr(window.controller, "start_preview", Mock())
     checked = Mock()
@@ -1255,7 +1245,6 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
     from frame_forge.ui.models_setup import ModelsSetup
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.setenv("FRAME_FORGE_SETUP_SOCKET", "/test-host-helper")
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
     monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda index: ("Test RTX", (8, 9)))
     restart_prompt = Mock(return_value=False)

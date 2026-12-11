@@ -44,7 +44,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE THIRD_PARTY_NOTICES.md ./
 COPY src ./src
 COPY data ./data
-COPY scripts/osrelease_shim.c scripts/setup_nvidia_local.sh ./scripts/
+COPY scripts/native_install.py scripts/osrelease_shim.c scripts/setup_modnet_local.sh scripts/setup_nvidia_local.sh ./scripts/
 RUN uv sync --locked --no-dev --no-editable && uv cache clean
 
 ENTRYPOINT ["/opt/frame-forge-venv/bin/frame-forge"]

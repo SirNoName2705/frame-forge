@@ -20,7 +20,7 @@ Frame Forge starts out of the box on Linux without an NVIDIA GPU or API key. Add
 
 ## Get a Free Personal NGC API Key in 2 Minutes (3 Steps)
 
-The download requires a supported RTX GPU (Turing `sm75`, Ampere `sm86`, Ada `sm89`, or Blackwell `sm120`), the proprietary NVIDIA driver and a running local Docker Engine. Native setup also uses `gcc` and `curl`. For an installer-managed Docker installation, enable GPU access during setup. In-app Studio downloads need the NVIDIA Container Toolkit and a published setup helper matching the installed release.
+The download requires a supported RTX GPU (Turing `sm75`, Ampere `sm86`, Ada `sm89`, or Blackwell `sm120`), the proprietary NVIDIA driver, and the NGC CLI. The native setup can install the CLI for you and uses `gcc` and `curl`.
 
 ### Step 1 — Open NVIDIA NGC API Keys & Sign In
 
@@ -35,7 +35,7 @@ The download requires a supported RTX GPU (Turing `sm75`, Ampere `sm86`, Ada `sm
 
 1. **Key Name:** enter any label, for example `frame-forge-local`.
 2. **Expiration:** choose e.g. `12 Months` or `Never Expire`.
-3. **Services Included:** check **`NGC Catalog`** *(required so `nvcr.io` container pulls and GPU model profiles succeed)*.
+3. **Services Included:** check **`NGC Catalog`** *(required to download the SDKs and GPU model profiles)*.
 4. Click **Generate Personal Key** to confirm, then **copy the generated key immediately** — NVIDIA displays the secret only once.
 
 <!-- Optional screenshot slot 2: drop screenshot at docs/images/ngc-step-2-ngc-catalog-service.png and uncomment the line below -->
@@ -59,8 +59,8 @@ Choose whichever workflow you prefer:
 
 ```bash
 test -e .env || install -m 600 .env.example .env
-# Edit .env and set: NGC_API_KEY=your_copied_key
-./scripts/setup_nvidia_local.sh
+# Edit .env and set: NGC_CLI_API_KEY=your_copied_key
+./scripts/setup_nvidia_local.sh --install-ngc-cli
 ```
 
 *(Optional)* If you also want the Apache-2.0 **MODNet TensorRT** fallback provider available alongside VideoFX, install the optional `rtx` Python extra:
@@ -74,5 +74,4 @@ uv sync --extra rtx
 ## Quick Troubleshooting
 
 - **`NGC login failed`:** Verify that **`NGC Catalog`** was checked under *Services Included* when creating the key on `org.ngc.nvidia.com/setup/api-keys`, and make sure there are no stray spaces or quotes around the key.
-- **`Cannot access Docker`:** Start the Docker daemon (`sudo systemctl start docker`) and ensure your Linux user can run `docker info` without `sudo`. A native Desktop installation uses Docker for the model download. A Docker installation also uses it whenever you launch the app.
 - **Offline inventory check:** Run `./scripts/setup_nvidia_local.sh --verify` at any time to confirm all libraries, HDRIs, and GPU-matched model engines are in place without making network requests.

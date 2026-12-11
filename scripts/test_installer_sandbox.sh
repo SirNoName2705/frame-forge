@@ -6,7 +6,7 @@ usage() {
 Usage: scripts/test_installer_sandbox.sh [installer|app|start-installed|clean] [args...]
   installer       Run install.sh with sandbox defaults.
   app             Run the current checkout with sandbox app data and logs.
-  start-installed Launch the sandbox Desktop starter, or Docker if Desktop is absent.
+  start-installed Launch the sandbox Desktop starter.
   clean           Remove the sandbox directory.
 Set FRAME_FORGE_SANDBOX_DIR to override /tmp/frame-forge-sandbox.
 USAGE
@@ -50,12 +50,11 @@ case $action in
         exec uv run frame-forge "$@"
         ;;
     start-installed)
-        for starter in "$XDG_CONFIG_HOME/frame-forge/installer"/start-{desktop,docker}; do
-            if [[ -x $starter ]]; then
-                cd -- "$SANDBOX"
-                exec "$starter" "$@"
-            fi
-        done
+        starter="$XDG_CONFIG_HOME/frame-forge/installer/start-desktop"
+        if [[ -x $starter ]]; then
+            cd -- "$SANDBOX"
+            exec "$starter" "$@"
+        fi
         die "No installed starter in $SANDBOX. Run the installer command first."
         ;;
     clean)
