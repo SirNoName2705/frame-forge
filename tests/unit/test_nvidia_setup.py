@@ -31,7 +31,7 @@ def test_setup_credentials_and_read_only_verify(tmp_path):
     def run(*args):
         return subprocess.run(
             [sys.executable, "-c", runner, setup, "--env-file", config, *args],
-            env=env, text=True, capture_output=True,
+            check=False, env=env, text=True, capture_output=True,
         )
 
     assert run("--bad-option").returncode

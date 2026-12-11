@@ -15,6 +15,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+log = logging.getLogger("frame_forge.native_install")
+
 ROOT = Path(__file__).resolve().parents[1]
 CORES = {
     "vfx": ("VideoFX", "1.3.0.0", "libVideoFXLocal.so.1.3.0", "libNVCVImage.so.1.3.0"),
@@ -27,17 +29,23 @@ DEFAULTS = {
 GPU_CODES = {"75": "t4", "86": "a2", "89": "l4", "90": "h100", "120": "b40"}
 MODELS = {
     "nvvfxgreenscreen": ["AIGS_288x512_{sm}_m2.engine.trtpkg"],
-    "nvvfxrelighting": ["relight_" + frame + "frame_perf_{sm}.engine.trtpkg"
-                         for frame in ("0th", "nth")],
+    "nvvfxrelighting": [
+        "relight_" + frame + "frame_perf_{sm}.engine.trtpkg" for frame in ("0th", "nth")
+    ],
     "nvvfxbackgroundblur": [],
-    "nvargazeredirection": ["gazeredir_" + part + "_fp16_multiprofile_{sm}.engine.trtpkg"
-                            for part in ("encoder", "decoder")],
+    "nvargazeredirection": [
+        "gazeredir_" + part + "_fp16_multiprofile_{sm}.engine.trtpkg"
+        for part in ("encoder", "decoder")
+    ],
     "nvarlandmarkdetection": [
         f"faceland_fp16_multiprofile_{points}_mode{mode}_{{sm}}.engine.trtpkg"
-        for points in (68, 126) for mode in (0, 1)
+        for points in (68, 126)
+        for mode in (0, 1)
     ],
-    "nvarfaceboxdetection": ["face_detection_multiprofile_{sm}.engine.trtpkg",
-                             "face_and_landmark_detector_119_fp32_{sm}.engine.trtpkg"],
+    "nvarfaceboxdetection": [
+        "face_detection_multiprofile_{sm}.engine.trtpkg",
+        "face_and_landmark_detector_119_fp32_{sm}.engine.trtpkg",
+    ],
 }
 HDRS = {
     "glasshouse_interior_1k.hdr": "b15f510134f09a63409f063151f9d650f0265b5c6a3f92c1533e4efad5ac8235",
@@ -58,8 +66,11 @@ def digest(path):
 def gpu_sm(index):
     driver = ctypes.CDLL("libcuda.so.1")
     dev, major, minor = (ctypes.c_int() for _ in range(3))
-    if (driver.cuInit(0) or driver.cuDeviceGet(ctypes.byref(dev), index)
-            or driver.cuDeviceComputeCapability(ctypes.byref(major), ctypes.byref(minor), dev)):
+    if (
+        driver.cuInit(0)
+        or driver.cuDeviceGet(ctypes.byref(dev), index)
+        or driver.cuDeviceComputeCapability(ctypes.byref(major), ctypes.byref(minor), dev)
+    ):
         raise ValueError(f"Cannot query CUDA GPU {index}")
     sm = f"{major.value}{minor.value}"
     if sm not in GPU_CODES:
@@ -108,9 +119,11 @@ def ngc_cli(work, automatic):
     target = home_bin / "ngc"
     if os.access(target, os.X_OK):
         return target
-    if not automatic and (not sys.stdin.isatty() or input(
-        "Install official NVIDIA NGC CLI to ~/.local/bin/ngc? [y/N] "
-    ).strip().lower() not in ("y", "yes")):
+    if not automatic and (
+        not sys.stdin.isatty()
+        or input("Install official NVIDIA NGC CLI to ~/.local/bin/ngc? [y/N] ").strip().lower()
+        not in ("y", "yes")
+    ):
         raise ValueError("Install ngc or pass --install-ngc-cli to download it.")
     archive = work / "ngc.zip"
     url = "https://api.ngc.nvidia.com/v2/resources/nvidia/ngc-apps/ngc_cli/versions/5.2.0/files/ngccli_linux.zip"
@@ -120,7 +133,7 @@ def ngc_cli(work, automatic):
     home_bin.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=home_bin) as tmp:
         subprocess.run(["unzip", "-q", archive, "-d", tmp], check=True)
-        executable, = (p for p in Path(tmp).rglob("ngc") if p.is_file())
+        (executable,) = (p for p in Path(tmp).rglob("ngc") if p.is_file())
         executable.chmod(0o755)
         bundle = home_bin / "ngc-cli-5.2.0"
         if not bundle.exists():
@@ -133,12 +146,29 @@ def authenticated(cmd, keys, work):
     if not keys:
         raise ValueError("Set NGC_CLI_API_KEY or NGC_API_KEY to download NVIDIA resources.")
     for key in keys:
-        env = os.environ | dict(NGC_CLI_API_KEY=key, NGC_API_KEY=key, TERM="dumb",
-                                NGC_CLI_FORMAT_TYPE="json", NGC_CLI_HOME=str(work / "ngc-home"))
-        result = subprocess.run(cmd, env=env, cwd=work, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, errors="replace")
+        env = os.environ | {
+            "NGC_CLI_API_KEY": key,
+            "NGC_API_KEY": key,
+            "TERM": "dumb",
+            "NGC_CLI_FORMAT_TYPE": "json",
+            "NGC_CLI_HOME": str(work / "ngc-home"),
+        }
+        result = subprocess.run(
+            cmd,
+            check=False,
+            env=env,
+            cwd=work,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        )
         output = result.stdout
-        auth_error = re.search(r"\b(401|403|unauthorized|forbidden)\b|authenticat\w* failed|invalid.*key|failed to authenticate", output, re.I)
+        auth_error = re.search(
+            r"\b(401|403|unauthorized|forbidden)\b|authenticat\w* failed|invalid.*key|failed to authenticate",
+            output,
+            re.IGNORECASE,
+        )
         if not result.returncode and not auth_error and "-- ERROR:" not in output:
             return output
         if not auth_error:
@@ -148,13 +178,17 @@ def authenticated(cmd, keys, work):
 
 def core_missing(sdk, kind):
     paths = [sdk / "lib" / name for name in CORES[kind][2:]]
-    paths += [sdk / "features/install_feature.sh", sdk / "external/cuda/lib/libcudart.so.12",
-              sdk / "external/tensorrt/lib/libnvinfer.so.10"]
+    paths += [
+        sdk / "features/install_feature.sh",
+        sdk / "external/cuda/lib/libcudart.so.12",
+        sdk / "external/tensorrt/lib/libnvinfer.so.10",
+    ]
     if kind == "ar":
         paths.append(sdk / "lib/models/face_model3.nvf")
     return [p for p in paths if not ready(p)] + (
-        [] if sdk.joinpath("external").is_symlink()
-        and os.readlink(sdk / "external") == "../external" else [sdk / "external"]
+        []
+        if sdk.joinpath("external").is_symlink() and os.readlink(sdk / "external") == "../external"
+        else [sdk / "external"]
     )
 
 
@@ -172,8 +206,10 @@ def install_core(kind, sdk, cache, source, work, keys, automatic):
             target = stage / sub
             target.mkdir(parents=True, exist_ok=True)
             for item in (source / sub).iterdir():
-                if item.is_dir() or item.suffix == ".trtpkg" or (
-                    item.is_symlink() and "features" in str(item.readlink())
+                if (
+                    item.is_dir()
+                    or item.suffix == ".trtpkg"
+                    or (item.is_symlink() and "features" in str(item.readlink()))
                 ):
                     continue
                 shutil.copy2(item, target / item.name, follow_symlinks=False)
@@ -186,10 +222,22 @@ def install_core(kind, sdk, cache, source, work, keys, automatic):
             cache.mkdir(parents=True, exist_ok=True)
             download = work / "download"
             download.mkdir(exist_ok=True)
-            authenticated([binary, "registry", "resource", "download-version",
-                           f"nvidia/maxine/{kind}_sdk_core:{version}_linux", "--dest", download,
-                           "--format_type", "json"], keys, work)
-            downloaded, = download.rglob(filename)
+            authenticated(
+                [
+                    binary,
+                    "registry",
+                    "resource",
+                    "download-version",
+                    f"nvidia/maxine/{kind}_sdk_core:{version}_linux",
+                    "--dest",
+                    download,
+                    "--format_type",
+                    "json",
+                ],
+                keys,
+                work,
+            )
+            (downloaded,) = download.rglob(filename)
             archive = cache / filename
             shutil.move(downloaded, archive)
         with tarfile.open(archive) as tar:
@@ -201,9 +249,13 @@ def install_core(kind, sdk, cache, source, work, keys, automatic):
     (stage / "external").symlink_to("../external")
     script = stage / "features/install_feature.sh"
     pattern = rf"^{kind.upper()}SDK_PATH=.*$"
-    code, count = re.subn(pattern, lambda _: kind.upper() +
-                          'SDK_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"',
-                          script.read_text(), count=1, flags=re.M)
+    code, count = re.subn(
+        pattern,
+        lambda _: kind.upper() + 'SDK_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"',
+        script.read_text(),
+        count=1,
+        flags=re.MULTILINE,
+    )
     if not count:
         raise ValueError("Unrecognized SDK feature installer")
     script.write_text(code)
@@ -227,8 +279,10 @@ def dependencies(feature):
 def feature_ready(sdk, feature, sm):
     lib = sdk / "features" / feature / "lib"
     libs = list(lib.glob("*.so*"))
-    if not libs or not all(ready(p) and (sdk / "lib" / p.name).is_file()
-                           and p.samefile(sdk / "lib" / p.name) for p in libs):
+    if not libs or not all(
+        ready(p) and (sdk / "lib" / p.name).is_file() and p.samefile(sdk / "lib" / p.name)
+        for p in libs
+    ):
         return False
     models = MODELS.get(feature)
     if models is None:
@@ -298,13 +352,19 @@ def install_feature(sdk, source, feature, sm, work, keys):
             if model.suffix != ".trtpkg":
                 shutil.copy2(model, sdk / "lib/models" / model.name)
                 continue
-            owner = next((dep for dep in dependencies(feature)
-                          if any(model.match(p) for p in model_patterns(dep, sm))), feature)
+            owner = next(
+                (
+                    dep
+                    for dep in dependencies(feature)
+                    if any(model.match(p) for p in model_patterns(dep, sm))
+                ),
+                feature,
+            )
             publish_model(sdk, owner, model, work)
     for lib in (sdk / "features").glob("*/lib/*.so*"):
         link_plugin(sdk, lib)
     if feature not in MODELS and target.is_dir():
-        models = re.findall(r"^-- Downloaded: ([\w.\-]+\.trtpkg) ", output, re.M)
+        models = re.findall(r"^-- Downloaded: ([\w.\-]+\.trtpkg) ", output, re.MULTILINE)
         if not models and f"[OK] {feature} " not in output:
             raise ValueError(f"Feature download incomplete: {feature}")
         (target / f".models-sm{sm}").write_text("".join(m + "\n" for m in models))
@@ -330,16 +390,30 @@ def hdrs(dest, work):
         if work is None or path.exists():
             raise ValueError(f"Missing or invalid HDRI: {path}")
         tmp = work / name
-        for directory in (dest / "vfxsdk/hdr", ROOT / "local/nvidia/hdr",
-                          ROOT / "local/nvidia/vfxsdk/hdr"):
+        for directory in (
+            dest / "vfxsdk/hdr",
+            ROOT / "local/nvidia/hdr",
+            ROOT / "local/nvidia/vfxsdk/hdr",
+        ):
             candidate = directory / name
             if ready(candidate) and digest(candidate) == sha:
                 shutil.copy2(candidate, tmp)
                 break
         else:
-            subprocess.run(["curl", "-fsSL", "--retry", "2", "-A", "FrameForge/0.1",
-                            "-o", tmp, f"https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/{name}"],
-                           check=True)
+            subprocess.run(
+                [
+                    "curl",
+                    "-fsSL",
+                    "--retry",
+                    "2",
+                    "-A",
+                    "FrameForge/0.1",
+                    "-o",
+                    tmp,
+                    f"https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/{name}",
+                ],
+                check=True,
+            )
         if digest(tmp) != sha:
             raise ValueError(f"Invalid HDRI checksum: {name}")
         path.parent.mkdir(exist_ok=True)
@@ -359,17 +433,28 @@ def provision(args, settings, keys, dest, work):
         if missing:
             if work is None:
                 raise ValueError(f"Missing or invalid: {missing[0]}")
-            logging.info("[%s] Installing SDK core", kind.upper())
-            install_core(kind, sdk, cache, source, work, keys, args.install_ngc_cli or args.from_gui)
+            log.info("[%s] Installing SDK core", kind.upper())
+            install_core(
+                kind, sdk, cache, source, work, keys, args.install_ngc_cli or args.from_gui
+            )
         selection = getattr(args, kind + "_features")
         if selection == "all":
             manifest = sdk / "features/.available"
             if work is None:
                 features = manifest.read_text().splitlines()
             else:
-                output = authenticated(["bash", sdk / "features/install_feature.sh",
-                                        "--list-features", "-g", GPU_CODES[sm]], keys, work)
-                features = re.findall(r"^\s*✓\s+(\w+)\s+", output, re.M)
+                output = authenticated(
+                    [
+                        "bash",
+                        sdk / "features/install_feature.sh",
+                        "--list-features",
+                        "-g",
+                        GPU_CODES[sm],
+                    ],
+                    keys,
+                    work,
+                )
+                features = re.findall(r"^\s*✓\s+(\w+)\s+", output, re.MULTILINE)
                 if not features:
                     raise ValueError(f"No compatible {kind} features discovered")
                 manifest.write_text("\n".join(features) + "\n")
@@ -381,7 +466,7 @@ def provision(args, settings, keys, dest, work):
             if not re.fullmatch({"ar": "nvar", "vfx": "nvvfx"}[kind] + "[a-z0-9]+", feature):
                 raise ValueError(f"Invalid {kind} feature name")
             if work:
-                logging.info("[%s] Checking %s (SM %s)", kind.upper(), feature, sm)
+                log.info("[%s] Checking %s (SM %s)", kind.upper(), feature, sm)
                 install_feature(sdk, source, feature, sm, work, keys)
             if not feature_ready(sdk, feature, sm):
                 raise ValueError(f"Missing {feature} libraries or models for SM {sm}")
@@ -389,8 +474,19 @@ def provision(args, settings, keys, dest, work):
             hdrs(dest, work)
     shim = dest / "shim/libosrelease_shim.so"
     if work and not ready(shim) and shutil.which("gcc"):
-        subprocess.run(["gcc", "-shared", "-fPIC", "-O2", ROOT / "scripts/osrelease_shim.c",
-                        "-o", work / "shim.so", "-ldl"], check=True)
+        subprocess.run(
+            [
+                "gcc",
+                "-shared",
+                "-fPIC",
+                "-O2",
+                ROOT / "scripts/osrelease_shim.c",
+                "-o",
+                work / "shim.so",
+                "-ldl",
+            ],
+            check=True,
+        )
         shim.parent.mkdir(exist_ok=True)
         (work / "shim.so").replace(shim)
     if work is None and not ready(shim) and ":" not in args.scope:
@@ -400,8 +496,9 @@ def provision(args, settings, keys, dest, work):
         model_dir = dest / "models"
         engine = model_dir / f"modnet_512x288_gpu{gpu}_fp16.engine"
         if work:
-            subprocess.run(["bash", ROOT / "scripts/setup_modnet_local.sh", dest, work, str(gpu)],
-                           check=True)
+            subprocess.run(
+                ["bash", ROOT / "scripts/setup_modnet_local.sh", dest, work, str(gpu)], check=True
+            )
         if not ready(engine) or not ready(model_dir / "modnet_webcam_fp16.onnx"):
             raise ValueError("Incomplete MODNet fallback installation")
 
@@ -412,10 +509,16 @@ def main():
     parser.add_argument("--verify", action="store_true", help="Check files without writing")
     parser.add_argument("--scope", default="all", help="all, vfx, ar, or sdk:feature")
     parser.add_argument("--cores", default="vfx,ar", help="Comma-separated vfx and/or ar")
-    parser.add_argument("--vfx-features", default="recommended", help="CSV, recommended, all or none")
-    parser.add_argument("--ar-features", default="recommended", help="CSV, recommended, all or none")
+    parser.add_argument(
+        "--vfx-features", default="recommended", help="CSV, recommended, all or none"
+    )
+    parser.add_argument(
+        "--ar-features", default="recommended", help="CSV, recommended, all or none"
+    )
     parser.add_argument("--install-ngc-cli", action="store_true")
-    parser.add_argument("--from-gui", action="store_true", help="Read session key from standard input")
+    parser.add_argument(
+        "--from-gui", action="store_true", help="Read session key from standard input"
+    )
     args = parser.parse_args()
     if args.scope != "all":
         kind, _, feature = args.scope.partition(":")
@@ -432,10 +535,17 @@ def main():
         session = sys.stdin.readline().rstrip("\r\n")
         if session:
             keys = [session]
-    keys = list(dict.fromkeys(k for k in keys if k != "your_ngc_api_key_here"
-                              and re.fullmatch(r"[a-zA-Z0-9._+/=~-]+", k)))
+    keys = list(
+        dict.fromkeys(
+            k
+            for k in keys
+            if k != "your_ngc_api_key_here" and re.fullmatch(r"[a-zA-Z0-9._+/=~-]+", k)
+        )
+    )
     if len(keys) > 1:
-        logging.warning("NGC credentials differ. The alternate key will be tried on authentication failure.")
+        log.warning(
+            "NGC credentials differ. The alternate key will be tried on authentication failure."
+        )
     dest = (ROOT / settings.get("FRAME_FORGE_LOCAL_DIR", "local") / "nvidia").resolve()
     if args.verify:
         provision(args, settings, keys, dest, None)
@@ -445,7 +555,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
             with tempfile.TemporaryDirectory(prefix=".setup-", dir=dest) as tmp:
                 provision(args, settings, keys, dest, Path(tmp))
-    logging.info("Verified native NVIDIA files in %s", dest)
+    log.info("Verified native NVIDIA files in %s", dest)
 
 
 if __name__ == "__main__":

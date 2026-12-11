@@ -13,10 +13,18 @@ import cv2
 import numpy as np
 import yaml
 
+from frame_forge.config import resolve_paths
 from frame_forge.effects.base import EffectChain
 from frame_forge.logger import get_logger
 from frame_forge.pipeline.controller import apply_pre_crop
-from frame_forge.presets import CropRect, EffectsSettings, Preset, PresetStore, slugify_preset_name
+from frame_forge.presets import (
+    CropRect,
+    EffectsSettings,
+    Preset,
+    PresetStore,
+    list_available_relight_hdrs,
+    slugify_preset_name,
+)
 from frame_forge.showcase_media import SweepPreview, video_writer
 
 log = get_logger("showcase")
@@ -51,6 +59,7 @@ SHOWCASE = {
 def parse_overrides(assignments):
     defaults = EffectsSettings()
     field_defaults = asdict(defaults)
+    available_hdrs: dict[str, tuple[str, str]] | None = None
     overrides = {}
     for assignment in assignments:
         key, sep, raw = assignment.partition("=")
@@ -67,6 +76,15 @@ def parse_overrides(assignments):
             clean = replace(defaults, **{key: value}).sanitized()
             if getattr(clean, key) != value:
                 raise ValueError
+            if key == "relight_hdr":
+                if available_hdrs is None:
+                    paths = resolve_paths()
+                    available_hdrs = {
+                        **list_available_relight_hdrs(paths.vfxsdk_dir / "hdr"),
+                        **list_available_relight_hdrs(paths.hdr_dir),
+                    }
+                if value not in available_hdrs:
+                    raise ValueError
         except (ValueError, KeyError):
             raise ValueError(f"Invalid value for --set {key}: {raw!r}") from None
         overrides[key] = value

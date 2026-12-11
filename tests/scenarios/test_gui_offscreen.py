@@ -1290,7 +1290,9 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
     panel.restart.click()
     restart.assert_called_once()
     assert panel.env_file.stat().st_mode & 0o777 == 0o600
-    assert panel.env_file.read_text() == "KEEP=value\nNGC_API_KEY=test-secret\n"
+    assert panel.env_file.read_text().splitlines() == [
+        "KEEP=value", "NGC_CLI_API_KEY=test-secret", "NGC_API_KEY=test-secret",
+    ]
     panel.script.write_text("echo 'NVIDIA setup error' >&2\nexit 1\n")
     panel.start.click()
     loop.exec()
