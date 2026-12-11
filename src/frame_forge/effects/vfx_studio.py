@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from frame_forge.effects.eye_contact import NvCVImage
 from frame_forge.logger import get_logger
 from frame_forge.presets import DEFAULT_RELIGHT_HDR, resolve_relight_hdr_path
+from frame_forge.runtime_env import sdk_cudart_path
 
 if TYPE_CHECKING:
     import numpy as np
@@ -65,12 +66,14 @@ class _NvVFXStudioSession:
         self._last_pan_rad: float = 999.0
         self._last_fg_gain: float = -1.0
 
-        cudart_path = arsdk_dir / "deps" / "libcudart.so.12"
-        nvcv_path = arsdk_dir / "libNVCVImage.so.1.2.0"
+        cudart_path = sdk_cudart_path(vfxsdk_dir)
+        lib_dir = vfxsdk_dir / "lib"
+        # AR 1.2 exports the C++ ABI required when both SDKs share this SONAME.
+        nvcv_path = arsdk_dir / "lib" / "libNVCVImage.so.1.2.0"
         if not nvcv_path.is_file():
-            nvcv_path = vfxsdk_dir / "libNVCVImage.so.1.1.0"
-        vfx_path = vfxsdk_dir / "libVideoFXLocal.so.1.1.0"
-        models_dir = vfxsdk_dir / "models"
+            nvcv_path = lib_dir / "libNVCVImage.so.1"
+        vfx_path = lib_dir / "libVideoFXLocal.so.1"
+        models_dir = lib_dir / "models"
 
         for required in (cudart_path, nvcv_path, vfx_path):
             if not required.is_file():
@@ -130,8 +133,10 @@ class _NvVFXStudioSession:
         self.aigs_blur_ready = True
 
         # 3. AI Video Relighting (optional if relight_*.trtpkg + hdr/*.hdr exist)
-        hdr_dir = vfxsdk_dir / "hdr"
-        if any(models_dir.glob("relight_*.trtpkg")) and hdr_dir.is_dir() and any(hdr_dir.glob("*.hdr")):
+        self.hdr_dir = vfxsdk_dir.parent / "hdr"
+        self.legacy_hdr_dir = vfxsdk_dir / "hdr"
+        has_hdr = any(self.hdr_dir.glob("*.hdr")) or any(self.legacy_hdr_dir.glob("*.hdr"))
+        if any(models_dir.glob("relight_*.trtpkg")) and has_hdr:
             try:
                 self._check(self.vfx.NvVFX_CreateEffect(b"Relighting", ctypes.byref(self.fx_rel)), "Create Relight")
                 self._check(self.vfx.NvVFX_SetString(self.fx_rel, b"ModelDir", models_bytes), "Relight ModelDir")
@@ -291,7 +296,7 @@ class _NvVFXStudioSession:
     def _ensure_hdr_bound(self, hdr_slug: str) -> bool:
         if not self.relighting_ready:
             return False
-        resolved = resolve_relight_hdr_path(self.vfxsdk_dir / "hdr", hdr_slug)
+        resolved = resolve_relight_hdr_path(self.hdr_dir, hdr_slug, self.legacy_hdr_dir)
         if resolved is None:
             return False
         slug, hdr_path = resolved
@@ -384,7 +389,7 @@ def preload_vfx_studio_session(arsdk_dir: Path, vfxsdk_dir: Path, gpu_id: int = 
     with _VFX_PRELOAD_LOCK:
         if _PRELOADED_VFX_SESSION is not None and _PRELOADED_VFX_SESSION.aigs_blur_ready:
             return True
-        if not vfxsdk_dir.is_dir() or not (vfxsdk_dir / "libVideoFXLocal.so.1.1.0").is_file():
+        if not (vfxsdk_dir / "lib" / "libVideoFXLocal.so.1").is_file():
             log.info("NVIDIA VideoFX SDK directory %s not present; using MODNet blur fallback", vfxsdk_dir)
             return False
         try:
@@ -421,7 +426,7 @@ class VFXStudioEngine:
                 self._session = _PRELOADED_VFX_SESSION
                 return
         vfxsdk_dir = self.nvidia_dir / "vfxsdk"
-        if not vfxsdk_dir.is_dir() or not (vfxsdk_dir / "libVideoFXLocal.so.1.1.0").is_file():
+        if not (vfxsdk_dir / "lib" / "libVideoFXLocal.so.1").is_file():
             return
         if preload_vfx_studio_session(
             arsdk_dir=self.nvidia_dir / "arsdk", vfxsdk_dir=vfxsdk_dir, gpu_id=self.gpu_id

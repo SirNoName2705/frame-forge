@@ -53,8 +53,8 @@ def test_runtime_env_sets_utf8_locale_and_vfxsdk_ld_library_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     local_dir = tmp_path / "local"
-    (local_dir / "nvidia" / "arsdk" / "deps").mkdir(parents=True)
-    (local_dir / "nvidia" / "vfxsdk" / "deps").mkdir(parents=True)
+    (local_dir / "nvidia" / "arsdk" / "lib").mkdir(parents=True)
+    (local_dir / "nvidia" / "vfxsdk" / "lib").mkdir(parents=True)
     monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
 
@@ -64,10 +64,10 @@ def test_runtime_env_sets_utf8_locale_and_vfxsdk_ld_library_path(
     assert updates["LC_ALL"] == "C.UTF-8"
     ld_parts = updates["LD_LIBRARY_PATH"].split(":")
     assert ld_parts[:4] == [
-        str(paths.arsdk_dir),
-        str(paths.arsdk_dir / "deps"),
-        str(paths.vfxsdk_dir),
-        str(paths.vfxsdk_dir / "deps"),
+        str(paths.arsdk_dir / "lib"),
+        str(paths.vfxsdk_dir / "lib"),
+        str(paths.nvidia_external_dir / "cuda" / "lib"),
+        str(paths.nvidia_external_dir / "tensorrt" / "lib"),
     ]
 
 

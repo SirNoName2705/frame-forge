@@ -193,30 +193,35 @@ def list_available_relight_hdrs(hdr_dir: Path | None = None) -> dict[str, tuple[
     return choices
 
 
-def resolve_relight_hdr_path(hdr_dir: Path, hdr_slug: str) -> tuple[str, Path] | None:
-    """Resolve an HDRI slug to `(resolved_slug, path)` with legacy 4K fallback for built-ins."""
-    choices = list_available_relight_hdrs(hdr_dir)
-    slug = hdr_slug if hdr_slug in choices else DEFAULT_RELIGHT_HDR
-    _, filename = choices[slug]
-    primary = hdr_dir / filename
-    if primary.is_file():
-        return slug, primary
+def resolve_relight_hdr_path(
+    hdr_dir: Path, hdr_slug: str, legacy_dir: Path | None = None
+) -> tuple[str, Path] | None:
+    """Prefer the selected HDRI in the shared library, then try the old SDK library."""
+    dirs = [hdr_dir]
+    if legacy_dir is not None and legacy_dir.is_dir():
+        dirs.append(legacy_dir)
+    catalogs = [(directory, list_available_relight_hdrs(directory)) for directory in dirs]
+    slug = hdr_slug if any(hdr_slug in choices for _, choices in catalogs) else DEFAULT_RELIGHT_HDR
+    for directory, choices in catalogs:
+        if slug not in choices:
+            continue
+        primary = directory / choices[slug][1]
+        if primary.is_file():
+            return slug, primary
+        asset_id = _BUILTIN_HDR_ASSET_IDS.get(slug)
+        if asset_id:
+            legacy_4k = directory / f"{asset_id}_4k.hdr"
+            if legacy_4k.is_file():
+                return slug, legacy_4k
+            matches = sorted(directory.glob(f"{asset_id}_*.hdr"))
+            if matches:
+                return slug, matches[0]
 
-    asset_id = _BUILTIN_HDR_ASSET_IDS.get(slug)
-    if asset_id:
-        legacy_4k = hdr_dir / f"{asset_id}_4k.hdr"
-        if legacy_4k.is_file():
-            return slug, legacy_4k
-        matches = sorted(hdr_dir.glob(f"{asset_id}_*.hdr"))
-        if matches:
-            return slug, matches[0]
-
-    candidates = [
-        path for path in sorted(hdr_dir.glob("*.hdr")) if path.name not in _LEGACY_LEFTOVER_4K_FILES
-    ] or sorted(hdr_dir.glob("*.hdr"))
-    if candidates:
-        return slug, candidates[0]
-    return None
+    candidates = [path for directory in dirs for path in sorted(directory.glob("*.hdr"))]
+    for path in candidates:
+        if path.name not in _LEGACY_LEFTOVER_4K_FILES:
+            return slug, path
+    return (slug, candidates[0]) if candidates else None
 
 
 @dataclass(slots=True)

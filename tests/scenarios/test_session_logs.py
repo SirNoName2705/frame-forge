@@ -54,8 +54,8 @@ def test_six_isolated_runs_with_reexec_sigkill_and_manual_crashlog_retention(tmp
     local_dir = tmp_path / "local"
     logs_dir = tmp_path / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
-    # Empty arsdk directory triggers ensure_nvidia_runtime_env updates (LC_ALL / LD_LIBRARY_PATH) -> real os.execve
-    (local_dir / "nvidia" / "arsdk").mkdir(parents=True, exist_ok=True)
+    # Empty arsdk/lib directory triggers ensure_nvidia_runtime_env updates (LC_ALL / LD_LIBRARY_PATH) -> real os.execve
+    (local_dir / "nvidia" / "arsdk" / "lib").mkdir(parents=True, exist_ok=True)
     _write_sample_mp4(local_dir / "samples" / "sample.mp4")
 
     manual_logs = {

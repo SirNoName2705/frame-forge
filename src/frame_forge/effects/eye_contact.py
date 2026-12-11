@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from frame_forge.logger import get_logger
+from frame_forge.runtime_env import sdk_cudart_path
 
 if TYPE_CHECKING:
     import numpy as np
@@ -106,11 +107,11 @@ class _NvARGazeSession:
         self._bbox_rects = (NvAR_Rect * 1)()
         self._bboxes = NvAR_BBoxes(boxes=self._bbox_rects, num_boxes=1, max_boxes=1)
 
-        deps_dir = arsdk_dir / "deps"
-        models_dir = arsdk_dir / "models"
-        cudart_path = deps_dir / "libcudart.so.12"
-        nvcv_path = arsdk_dir / "libNVCVImage.so.1.2.0"
-        nvar_path = arsdk_dir / "libnvARPoseLocal.so.1.2.0"
+        lib_dir = arsdk_dir / "lib"
+        models_dir = lib_dir / "models"
+        cudart_path = sdk_cudart_path(arsdk_dir)
+        nvcv_path = lib_dir / "libNVCVImage.so.1.2.0"
+        nvar_path = lib_dir / "libnvARPoseLocal.so.1"
 
         for required in (cudart_path, nvcv_path, nvar_path):
             if not required.is_file():
@@ -417,7 +418,7 @@ def preload_eye_contact_session(arsdk_dir: Path, gpu_id: int = 0) -> bool:
     with _PRELOAD_LOCK:
         if _PRELOADED_SESSION is not None and not _PRELOADED_SESSION._closed:
             return True
-        if not arsdk_dir.is_dir():
+        if not (arsdk_dir / "lib").is_dir():
             log.info("NVIDIA AR SDK directory %s not present; Eye Contact will stay disabled", arsdk_dir)
             return False
         try:
@@ -446,7 +447,7 @@ class EyeContactEffect:
             if _PRELOADED_SESSION is not None and not _PRELOADED_SESSION._closed:
                 self._session = _PRELOADED_SESSION
                 return
-        if not self.arsdk_dir.is_dir():
+        if not (self.arsdk_dir / "lib").is_dir():
             log.info("Eye Contact SDK absent at %s; running in pass-through fallback mode", self.arsdk_dir)
             return
         try:

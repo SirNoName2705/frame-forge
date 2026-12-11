@@ -986,8 +986,9 @@ class MainWindow(QMainWindow):
         self._sync_v4l2_ui()
 
     def _refresh_relight_hdr_choices(self) -> None:
-        hdr_dir = self.config.paths.vfxsdk_dir / "hdr"
-        choices = list_available_relight_hdrs(hdr_dir)
+        paths = self.config.paths
+        choices = list_available_relight_hdrs(paths.vfxsdk_dir / "hdr")
+        choices.update(list_available_relight_hdrs(paths.hdr_dir))
         blocker = QSignalBlocker(self.relight_hdr_combo)
         current = str(self.relight_hdr_combo.currentData() or self.preset.effects.relight_hdr or DEFAULT_RELIGHT_HDR)
         self.relight_hdr_combo.clear()
@@ -1070,12 +1071,14 @@ class MainWindow(QMainWindow):
             return
 
         resolution = str(self.polyhaven_res_combo.currentData() or "1k")
-        hdr_dir = self.config.paths.vfxsdk_dir / "hdr"
+        hdr_dir = self.config.paths.hdr_dir
 
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             offer = fetch_hdri_offer(raw, resolution=resolution)
-            already_installed = is_offer_installed(offer, hdr_dir)
+            already_installed = is_offer_installed(offer, hdr_dir) or is_offer_installed(
+                offer, self.config.paths.vfxsdk_dir / "hdr"
+            )
         except PolyHavenError as exc:
             log.warning("Poly Haven HDRI lookup failed for %r (%s): %s", raw, resolution, exc)
             QMessageBox.warning(

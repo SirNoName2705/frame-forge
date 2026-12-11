@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 from pathlib import Path
 
 from frame_forge.config import AppPaths, resolve_paths
@@ -59,7 +60,7 @@ def resolve_system_libstdcxx(paths: AppPaths | None = None) -> Path | None:
     """Resolve the host/container system `libstdc++.so.6` (never a copy bundled inside NVIDIA SDK dirs)."""
     excluded: list[Path] = []
     if paths is not None:
-        excluded = [paths.arsdk_dir.resolve(), paths.vfxsdk_dir.resolve()]
+        excluded = [paths.nvidia_dir.resolve()]
 
     def _acceptable(candidate: Path) -> bool:
         if not candidate.is_file():
@@ -111,13 +112,21 @@ def pin_system_libstdcxx(paths: AppPaths | None = None) -> Path | None:
     return lib
 
 
+def sdk_cudart_path(sdk_dir: Path) -> Path:
+    relative = Path("external/cuda/lib/libcudart.so.12")
+    shared = sdk_dir.parent / relative
+    return shared if shared.is_file() else sdk_dir / relative
+
+
 def ensure_osrelease_shim(paths: AppPaths) -> Path | None:
     """Return path to libosrelease_shim.so, compiling scripts/osrelease_shim.c if needed."""
-    shim_so = paths.arsdk_dir / "libosrelease_shim.so"
+    if not any((sdk / "lib").is_dir() for sdk in (paths.arsdk_dir, paths.vfxsdk_dir)):
+        return None
+    shim_so = paths.shim_dir / "libosrelease_shim.so"
     if shim_so.is_file():
         return shim_so
 
-    if paths.portable_root is None or not paths.arsdk_dir.is_dir():
+    if paths.portable_root is None:
         return None
 
     shim_src = paths.portable_root / "scripts" / "osrelease_shim.c"
@@ -126,13 +135,14 @@ def ensure_osrelease_shim(paths: AppPaths) -> Path | None:
         return None
 
     try:
-        subprocess.run(
-            [gcc, "-shared", "-fPIC", "-O2", str(shim_src), "-o", str(shim_so), "-ldl"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10.0,
-        )
+        paths.shim_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=paths.shim_dir) as temp:
+            built = Path(temp) / shim_so.name
+            subprocess.run(
+                [gcc, "-shared", "-fPIC", "-O2", str(shim_src), "-o", str(built), "-ldl"],
+                check=True, capture_output=True, text=True, timeout=10.0,
+            )
+            built.replace(shim_so)
         return shim_so
     except (OSError, subprocess.SubprocessError):
         return None
@@ -141,32 +151,20 @@ def ensure_osrelease_shim(paths: AppPaths) -> Path | None:
 def compute_required_env_updates(paths: AppPaths) -> dict[str, str]:
     """Compute environment variables required before dynamic linker loads AR/VFX SDKs."""
     updates: dict[str, str] = {}
-    has_arsdk = paths.arsdk_dir.is_dir()
-    has_vfxsdk = paths.vfxsdk_dir.is_dir()
-    if not has_arsdk and not has_vfxsdk:
+    sdk_libs = [sdk / "lib" for sdk in (paths.arsdk_dir, paths.vfxsdk_dir) if (sdk / "lib").is_dir()]
+    if not sdk_libs:
         return updates
 
     # C.UTF-8 preserves '.' decimal separator for TensorRT/NvCV while keeping Qt6 & child tools UTF-8 clean.
     if os.environ.get("LC_ALL") != "C.UTF-8":
         updates["LC_ALL"] = "C.UTF-8"
 
-    required_lib_dirs: list[str] = []
-    if has_arsdk:
-        required_lib_dirs.append(str(paths.arsdk_dir))
-        deps_dir = paths.arsdk_dir / "deps"
-        if deps_dir.is_dir():
-            required_lib_dirs.append(str(deps_dir))
-    if has_vfxsdk:
-        required_lib_dirs.append(str(paths.vfxsdk_dir))
-        vfx_deps_dir = paths.vfxsdk_dir / "deps"
-        if vfx_deps_dir.is_dir():
-            required_lib_dirs.append(str(vfx_deps_dir))
-
+    external = paths.nvidia_external_dir
+    required_lib_dirs = [str(d) for d in (*sdk_libs, external / "cuda/lib", external / "tensorrt/lib")]
     current_ld = [p for p in os.environ.get("LD_LIBRARY_PATH", "").split(":") if p]
-    missing_ld = [d for d in required_lib_dirs if d not in current_ld]
-    if missing_ld:
-        deduped_existing = [p for p in current_ld if p not in required_lib_dirs]
-        updates["LD_LIBRARY_PATH"] = ":".join([*required_lib_dirs, *deduped_existing])
+    ordered_ld = required_lib_dirs + [p for p in current_ld if p not in required_lib_dirs]
+    if ordered_ld != current_ld:
+        updates["LD_LIBRARY_PATH"] = ":".join(ordered_ld)
 
     current_preload = _preload_entries(os.environ.get("LD_PRELOAD"))
     required_preload: list[str] = []
@@ -189,7 +187,7 @@ def compute_required_env_updates(paths: AppPaths) -> dict[str, str]:
 
 
 def ensure_nvidia_runtime_env(allow_reexec: bool = True) -> AppPaths:
-    """Ensure dynamic-linker env vars for ./local/nvidia/arsdk are active via one-shot execve."""
+    """Ensure dynamic-linker env vars for the native NVIDIA SDKs are active via one-shot execve."""
     paths = resolve_paths()
     paths.ensure_dirs()
     session_log = configure_logging(logs_dir=paths.logs_dir)
@@ -217,7 +215,7 @@ def ensure_nvidia_runtime_env(allow_reexec: bool = True) -> AppPaths:
 
 
 def _pin_libstdcxx_if_sdk(paths: AppPaths) -> None:
-    if not (paths.arsdk_dir.is_dir() or paths.vfxsdk_dir.is_dir()):
+    if not any((sdk / "lib").is_dir() for sdk in (paths.arsdk_dir, paths.vfxsdk_dir)):
         return
     pinned = pin_system_libstdcxx(paths)
     if pinned is None:

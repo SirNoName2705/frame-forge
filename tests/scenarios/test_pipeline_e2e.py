@@ -166,7 +166,7 @@ def test_cli_headless_gpu_effects_boot_and_stream() -> None:
     )
     assert res.returncode == 0, res.stderr
     assert "Headless run finished:" in res.stderr
-    if (repo_root / "local" / "nvidia" / "arsdk" / "libnvARPoseLocal.so.1.2.0").is_file():
+    if (repo_root / "local" / "nvidia" / "arsdk" / "lib" / "libnvARPoseLocal.so.1").is_file():
         assert "eye_sdk=True" in res.stderr
     if (repo_root / "local" / "nvidia" / "models" / "modnet_512x288_gpu0_fp16.engine").is_file():
         assert "blur_available=True" in res.stderr

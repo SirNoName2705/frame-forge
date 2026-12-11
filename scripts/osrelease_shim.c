@@ -8,7 +8,7 @@
  * allows native host execution without modifying any system files or root.
  *
  * Build:
- *   gcc -shared -fPIC -O2 scripts/osrelease_shim.c -o local/nvidia/arsdk/libosrelease_shim.so -ldl
+ *   gcc -shared -fPIC -O2 scripts/osrelease_shim.c -o local/nvidia/shim/libosrelease_shim.so -ldl
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>

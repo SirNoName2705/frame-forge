@@ -103,8 +103,8 @@ class BackgroundBlurEffect:
         return target_engine
 
     def _init_tensorrt(self) -> None:
-        deps_dir = self.nvidia_dir / "arsdk" / "deps"
-        cudart_candidates = [deps_dir / "libcudart.so.12", Path("libcudart.so.12")]
+        cuda_dir = self.nvidia_dir / "external" / "cuda" / "lib"
+        cudart_candidates = [cuda_dir / "libcudart.so.12", Path("libcudart.so.12")]
         cudart = None
         for cand in cudart_candidates:
             try:

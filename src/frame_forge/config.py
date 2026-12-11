@@ -77,6 +77,10 @@ class AppPaths:
     config_dir: Path
     presets_dir: Path
     nvidia_dir: Path
+    nvidia_external_dir: Path
+    shim_dir: Path
+    hdr_dir: Path
+    afxsdk_dir: Path
     arsdk_dir: Path
     vfxsdk_dir: Path
     models_dir: Path
@@ -90,6 +94,8 @@ class AppPaths:
             self.config_dir,
             self.presets_dir,
             self.nvidia_dir,
+            self.shim_dir,
+            self.hdr_dir,
             self.models_dir,
             self.samples_dir,
             self.logs_dir,
@@ -159,6 +165,10 @@ def resolve_paths(local_dir_override: str | Path | None = None) -> AppPaths:
         config_dir=config_dir,
         presets_dir=presets_dir,
         nvidia_dir=nvidia_dir,
+        nvidia_external_dir=nvidia_dir / "external",
+        shim_dir=nvidia_dir / "shim",
+        hdr_dir=nvidia_dir / "hdr",
+        afxsdk_dir=nvidia_dir / "afxsdk",
         arsdk_dir=nvidia_dir / "arsdk",
         vfxsdk_dir=nvidia_dir / "vfxsdk",
         models_dir=nvidia_dir / "models",
