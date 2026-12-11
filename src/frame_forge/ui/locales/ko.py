@@ -252,4 +252,29 @@ MESSAGES: dict[str, str] = {
     "Soft Lounge (Indoor)": "은은한 라운지 조명 (실내)",
     "Outdoor Golden Sky": "황금빛 야외 하늘",
     "Warm Night Street": "따뜻한 야간 거리 조명",
+    "Add Poly Haven HDRI": "Poly Haven HDRI 추가",
+    "Asset ID or polyhaven.com/a/… link": "에셋 ID 또는 polyhaven.com/a/… 링크",
+    "Fetch HDRI…": "HDRI 가져오기…",
+    (
+        "CC0 HDRIs powered by <a href=\"https://polyhaven.com\">Poly Haven</a>"
+    ): (
+        "<a href=\"https://polyhaven.com\">Poly Haven</a>에서 제공하는 CC0 HDRI"
+    ),
+    "Poly Haven HDRI": "Poly Haven HDRI",
+    (
+        "Enter a Poly Haven HDRI ID (for example studio_small_09) or link first."
+    ): (
+        "먼저 Poly Haven HDRI ID(예: studio_small_09) 또는 링크를 입력하세요."
+    ),
+    (
+        "This HDRI is already installed locally and has been selected: {name}"
+    ): (
+        "이 HDRI는 이미 로컬에 설치되어 있어 선택되었습니다: {name}"
+    ),
+    (
+        "Download HDRI \"{name}\" ({resolution}) from Poly Haven (CC0)?\n\nDownload size: {mib} MiB ({bytes} bytes)"
+    ): (
+        "Poly Haven(CC0)에서 HDRI \"{name}\"({resolution})을(를) 다운로드하시겠습니까?\n\n다운로드 크기: {mib} MiB ({bytes} 바이트)"
+    ),
+    "Could not download Poly Haven HDRI:\n{error}": "Poly Haven HDRI를 다운로드할 수 없습니다:\n{error}",
 }

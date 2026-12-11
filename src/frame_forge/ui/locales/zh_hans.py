@@ -236,4 +236,29 @@ MESSAGES: dict[str, str] = {
     "Soft Lounge (Indoor)": "柔光休息室（室内）",
     "Outdoor Golden Sky": "户外金色天空",
     "Warm Night Street": "暖光夜街",
+    "Add Poly Haven HDRI": "添加 Poly Haven HDRI",
+    "Asset ID or polyhaven.com/a/… link": "资源 ID 或 polyhaven.com/a/… 链接",
+    "Fetch HDRI…": "获取 HDRI…",
+    (
+        "CC0 HDRIs powered by <a href=\"https://polyhaven.com\">Poly Haven</a>"
+    ): (
+        "CC0 HDRI 由 <a href=\"https://polyhaven.com\">Poly Haven</a> 提供支持"
+    ),
+    "Poly Haven HDRI": "Poly Haven HDRI",
+    (
+        "Enter a Poly Haven HDRI ID (for example studio_small_09) or link first."
+    ): (
+        "请先输入 Poly Haven HDRI ID（例如 studio_small_09）或链接。"
+    ),
+    (
+        "This HDRI is already installed locally and has been selected: {name}"
+    ): (
+        "此 HDRI 已在本地安装并已选中：{name}"
+    ),
+    (
+        "Download HDRI \"{name}\" ({resolution}) from Poly Haven (CC0)?\n\nDownload size: {mib} MiB ({bytes} bytes)"
+    ): (
+        "从 Poly Haven (CC0) 下载 HDRI“{name}”({resolution})？\n\n下载大小：{mib} MiB（{bytes} 字节）"
+    ),
+    "Could not download Poly Haven HDRI:\n{error}": "无法下载 Poly Haven HDRI：\n{error}",
 }

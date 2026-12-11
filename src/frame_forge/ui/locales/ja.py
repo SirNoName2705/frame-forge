@@ -260,4 +260,29 @@ MESSAGES: dict[str, str] = {
     "Soft Lounge (Indoor)": "ラウンジの柔らかな光（屋内）",
     "Outdoor Golden Sky": "黄金色の空（屋外）",
     "Warm Night Street": "夜の街の暖かな照明",
+    "Add Poly Haven HDRI": "Poly Haven HDRI を追加",
+    "Asset ID or polyhaven.com/a/… link": "アセット ID または polyhaven.com/a/… のリンク",
+    "Fetch HDRI…": "HDRI を取得…",
+    (
+        "CC0 HDRIs powered by <a href=\"https://polyhaven.com\">Poly Haven</a>"
+    ): (
+        "CC0 HDRI 提供元: <a href=\"https://polyhaven.com\">Poly Haven</a>"
+    ),
+    "Poly Haven HDRI": "Poly Haven HDRI",
+    (
+        "Enter a Poly Haven HDRI ID (for example studio_small_09) or link first."
+    ): (
+        "先に Poly Haven の HDRI ID（例: studio_small_09）またはリンクを入力してください。"
+    ),
+    (
+        "This HDRI is already installed locally and has been selected: {name}"
+    ): (
+        "この HDRI は既にローカルにインストールされており、選択されました: {name}"
+    ),
+    (
+        "Download HDRI \"{name}\" ({resolution}) from Poly Haven (CC0)?\n\nDownload size: {mib} MiB ({bytes} bytes)"
+    ): (
+        "Poly Haven (CC0) から HDRI「{name}」({resolution}) をダウンロードしますか？\n\nダウンロードサイズ: {mib} MiB（{bytes} バイト）"
+    ),
+    "Could not download Poly Haven HDRI:\n{error}": "Poly Haven HDRI をダウンロードできませんでした:\n{error}",
 }

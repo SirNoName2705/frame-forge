@@ -269,4 +269,29 @@ MESSAGES: dict[str, str] = {
     "Soft Lounge (Indoor)": "Yumuşak salon ışığı (İç mekân)",
     "Outdoor Golden Sky": "Altın renkli gökyüzü",
     "Warm Night Street": "Sıcak gece sokak ışığı",
+    "Add Poly Haven HDRI": "Poly Haven HDRI ekle",
+    "Asset ID or polyhaven.com/a/… link": "Varlık kimliği veya polyhaven.com/a/… bağlantısı",
+    "Fetch HDRI…": "HDRI getir…",
+    (
+        "CC0 HDRIs powered by <a href=\"https://polyhaven.com\">Poly Haven</a>"
+    ): (
+        "CC0 HDRI ortamları <a href=\"https://polyhaven.com\">Poly Haven</a> tarafından sağlanmaktadır"
+    ),
+    "Poly Haven HDRI": "Poly Haven HDRI",
+    (
+        "Enter a Poly Haven HDRI ID (for example studio_small_09) or link first."
+    ): (
+        "Önce bir Poly Haven HDRI kimliği (örneğin studio_small_09) veya bağlantısı girin."
+    ),
+    (
+        "This HDRI is already installed locally and has been selected: {name}"
+    ): (
+        "Bu HDRI zaten yerel olarak kurulu ve seçildi: {name}"
+    ),
+    (
+        "Download HDRI \"{name}\" ({resolution}) from Poly Haven (CC0)?\n\nDownload size: {mib} MiB ({bytes} bytes)"
+    ): (
+        "\"{name}\" ({resolution}) HDRI ortamı Poly Haven (CC0) üzerinden indirilsin mi?\n\nİndirme boyutu: {mib} MiB ({bytes} bayt)"
+    ),
+    "Could not download Poly Haven HDRI:\n{error}": "Poly Haven HDRI indirilemedi:\n{error}",
 }

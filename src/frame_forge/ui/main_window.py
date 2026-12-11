@@ -65,6 +65,13 @@ from frame_forge.devices.audio_hooks import (
 from frame_forge.devices.camera_controls import CameraControl
 from frame_forge.devices.v4l2 import VirtualCameraUnavailableError, list_capture_cameras
 from frame_forge.effects.base import EffectCapabilities
+from frame_forge.integrations.polyhaven import (
+    SUPPORTED_HDRI_RESOLUTIONS,
+    PolyHavenError,
+    download_hdri,
+    fetch_hdri_offer,
+    is_offer_installed,
+)
 from frame_forge.logger import get_logger
 from frame_forge.pipeline import PipelineController
 from frame_forge.pipeline.controller import compose_comparison
@@ -553,6 +560,33 @@ class MainWindow(QMainWindow):
         self.relight_hdr_combo.currentIndexChanged.connect(self._on_relight_hdr_changed)
         r_form.addRow(tr("Environment HDRI"), self.relight_hdr_combo)
 
+        ph_row = QWidget()
+        ph_layout = QHBoxLayout(ph_row)
+        ph_layout.setContentsMargins(0, 0, 0, 0)
+        ph_layout.setSpacing(6)
+        self.polyhaven_id_input = QLineEdit()
+        self.polyhaven_id_input.setClearButtonEnabled(True)
+        self.polyhaven_id_input.setPlaceholderText(tr("Asset ID or polyhaven.com/a/… link"))
+        self.polyhaven_id_input.returnPressed.connect(self._on_fetch_polyhaven_hdri)
+        ph_layout.addWidget(self.polyhaven_id_input, 1)
+
+        self.polyhaven_res_combo = QComboBox()
+        for res in SUPPORTED_HDRI_RESOLUTIONS:
+            self.polyhaven_res_combo.addItem(res.upper(), res)
+        ph_layout.addWidget(self.polyhaven_res_combo)
+
+        self.polyhaven_fetch_button = QPushButton(tr("Fetch HDRI…"))
+        self.polyhaven_fetch_button.clicked.connect(self._on_fetch_polyhaven_hdri)
+        ph_layout.addWidget(self.polyhaven_fetch_button)
+        r_form.addRow(tr("Add Poly Haven HDRI"), ph_row)
+
+        self.polyhaven_attribution_label = QLabel(
+            tr('CC0 HDRIs powered by <a href="https://polyhaven.com">Poly Haven</a>')
+        )
+        self.polyhaven_attribution_label.setTextFormat(Qt.TextFormat.RichText)
+        self.polyhaven_attribution_label.setOpenExternalLinks(True)
+        r_form.addRow("", self.polyhaven_attribution_label)
+
         self.relight_alpha, self.relight_alpha_label = self._slider_with_readout(
             0, 100, 65, "%", lambda v: self._update_effect(relight_alpha=v / 100)
         )
@@ -1024,6 +1058,85 @@ class MainWindow(QMainWindow):
     def _on_relight_hdr_changed(self, _index: int = 0) -> None:
         slug = str(self.relight_hdr_combo.currentData() or DEFAULT_RELIGHT_HDR)
         self._update_effect(relight_hdr=slug)
+
+    def _on_fetch_polyhaven_hdri(self) -> None:
+        raw = self.polyhaven_id_input.text().strip()
+        if not raw:
+            QMessageBox.information(
+                self,
+                tr("Poly Haven HDRI"),
+                tr("Enter a Poly Haven HDRI ID (for example studio_small_09) or link first."),
+            )
+            return
+
+        resolution = str(self.polyhaven_res_combo.currentData() or "1k")
+        hdr_dir = self.config.paths.vfxsdk_dir / "hdr"
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            offer = fetch_hdri_offer(raw, resolution=resolution)
+            already_installed = is_offer_installed(offer, hdr_dir)
+        except PolyHavenError as exc:
+            log.warning("Poly Haven HDRI lookup failed for %r (%s): %s", raw, resolution, exc)
+            QMessageBox.warning(
+                self,
+                tr("Poly Haven HDRI"),
+                tr("Could not download Poly Haven HDRI:\n{error}").format(error=str(exc)),
+            )
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        if already_installed:
+            self._refresh_relight_hdr_choices()
+            self._select_combo_data(self.relight_hdr_combo, offer.choice_slug)
+            self._update_effect(relight_hdr=offer.choice_slug)
+            self.polyhaven_id_input.clear()
+            QMessageBox.information(
+                self,
+                tr("Poly Haven HDRI"),
+                tr("This HDRI is already installed locally and has been selected: {name}").format(
+                    name=offer.display_label
+                ),
+            )
+            return
+
+        answer = QMessageBox.question(
+            self,
+            tr("Poly Haven HDRI"),
+            tr(
+                'Download HDRI "{name}" ({resolution}) from Poly Haven (CC0)?\n\n'
+                "Download size: {mib} MiB ({bytes} bytes)"
+            ).format(
+                name=offer.name,
+                resolution=offer.resolution.upper(),
+                mib=f"{offer.size_mib:.2f}",
+                bytes=f"{offer.size_bytes:,}",
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            download_hdri(offer, hdr_dir)
+        except PolyHavenError as exc:
+            log.warning("Poly Haven HDRI download failed for %s: %s", offer.filename, exc)
+            QMessageBox.warning(
+                self,
+                tr("Poly Haven HDRI"),
+                tr("Could not download Poly Haven HDRI:\n{error}").format(error=str(exc)),
+            )
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        self._refresh_relight_hdr_choices()
+        self._select_combo_data(self.relight_hdr_combo, offer.choice_slug)
+        self._update_effect(relight_hdr=offer.choice_slug)
+        self.polyhaven_id_input.clear()
 
     def _reset_lighting_and_tune(self) -> None:
         self._update_effect(

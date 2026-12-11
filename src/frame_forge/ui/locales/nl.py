@@ -268,4 +268,29 @@ MESSAGES: dict[str, str] = {
     "Soft Lounge (Indoor)": "Zacht licht (lounge)",
     "Outdoor Golden Sky": "Gouden lucht (buiten)",
     "Warm Night Street": "Warm licht (straat bij nacht)",
+    "Add Poly Haven HDRI": "Poly Haven-HDRI toevoegen",
+    "Asset ID or polyhaven.com/a/… link": "Asset-ID of polyhaven.com/a/…-link",
+    "Fetch HDRI…": "HDRI ophalen…",
+    (
+        "CC0 HDRIs powered by <a href=\"https://polyhaven.com\">Poly Haven</a>"
+    ): (
+        "CC0-HDRI’s aangeboden door <a href=\"https://polyhaven.com\">Poly Haven</a>"
+    ),
+    "Poly Haven HDRI": "Poly Haven-HDRI",
+    (
+        "Enter a Poly Haven HDRI ID (for example studio_small_09) or link first."
+    ): (
+        "Voer eerst een Poly Haven-HDRI-ID (bijvoorbeeld studio_small_09) of een link in."
+    ),
+    (
+        "This HDRI is already installed locally and has been selected: {name}"
+    ): (
+        "Deze HDRI is al lokaal geïnstalleerd en geselecteerd: {name}"
+    ),
+    (
+        "Download HDRI \"{name}\" ({resolution}) from Poly Haven (CC0)?\n\nDownload size: {mib} MiB ({bytes} bytes)"
+    ): (
+        "HDRI \"{name}\" ({resolution}) downloaden van Poly Haven (CC0)?\n\nDownloadgrootte: {mib} MiB ({bytes} bytes)"
+    ),
+    "Could not download Poly Haven HDRI:\n{error}": "Kon Poly Haven-HDRI niet downloaden:\n{error}",
 }
