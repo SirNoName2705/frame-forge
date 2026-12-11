@@ -17,6 +17,7 @@ DEFAULT_WIDTH = 1920
 DEFAULT_HEIGHT = 1080
 DEFAULT_FPS = 30
 MAX_SAFE_FOCUS_ABSOLUTE = 850
+NGC_KEY_ENV_VARS = ("NGC_CLI_API_KEY", "NGC_API_KEY")
 
 
 def detect_portable_root() -> Path | None:
@@ -30,8 +31,27 @@ def detect_portable_root() -> Path | None:
     return None
 
 
+def read_dotenv_values(dotenv_path: Path) -> dict[str, str]:
+    """Read literal dotenv assignments without evaluating them."""
+    values: dict[str, str] = {}
+    for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith(("export ", "export\t")):
+            line = line[len("export") :].strip()
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key:
+            values.setdefault(key, value)
+    return values
+
+
 def load_dotenv_file(dotenv_path: Path | None = None) -> Path | None:
-    """Load key=value pairs from .env without logging secrets or clobbering existing env."""
+    """Load runtime overrides from .env without clobbering existing environment values."""
     if dotenv_path is None:
         portable_root = detect_portable_root()
         if portable_root is None:
@@ -41,19 +61,10 @@ def load_dotenv_file(dotenv_path: Path | None = None) -> Path | None:
     if not dotenv_path.is_file():
         return None
 
-    for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        if key and key not in os.environ:
-            os.environ[key] = value
+    for key, value in read_dotenv_values(dotenv_path).items():
+        # Credentials are resolved when provisioning so edits and removals take effect.
+        if key not in NGC_KEY_ENV_VARS:
+            os.environ.setdefault(key, value)
     return dotenv_path
 
 

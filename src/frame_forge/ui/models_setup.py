@@ -8,7 +8,6 @@ import re
 import signal
 import sys
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -23,9 +22,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from frame_forge.config import RuntimeConfig
+from frame_forge.config import NGC_KEY_ENV_VARS, RuntimeConfig
 from frame_forge.effects.base import EffectCapabilities
 from frame_forge.effects.providers import Provider
+from frame_forge.ngc_credentials import (
+    build_ngc_child_env,
+    resolve_ngc_keys,
+    save_persisted_ngc_key,
+    set_session_ngc_key,
+)
 from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING, model_path
 from frame_forge.ui.i18n import tr
 from frame_forge.ui.restart_dialog import prompt_restart
@@ -48,25 +53,6 @@ def cuda_device(index: int) -> tuple[str, tuple[int, int] | None]:
     except (OSError, AttributeError):
         pass
     return "", None
-
-
-def save_ngc_key(path: Path, key: str) -> None:
-    if not re.fullmatch(r"[A-Za-z0-9._+/=~-]+", key):
-        raise ValueError("Enter a key without spaces, quotes or line breaks.")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    original = path.read_text() if path.exists() else ""
-    lines = [line for line in original.splitlines(keepends=True)
-             if not re.match(r"^\s*(?:export\s+)?NGC_API_KEY\s*=", line)]
-    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
-        try:
-            tmp.writelines(lines)
-            if lines and not lines[-1].endswith("\n"):
-                tmp.write("\n")
-            tmp.write(f"NGC_API_KEY={key}\n")
-            tmp.flush()
-            os.replace(tmp.name, path)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
 
 
 def _label(text: str = "") -> QLabel:
@@ -93,8 +79,7 @@ class ModelsSetup(QWidget):
         self._in_docker = Path("/.dockerenv").exists()
         self._host_helper = bool(os.environ.get("FRAME_FORGE_SETUP_SOCKET"))
         self.gpu, self.compute_capability = cuda_device(config.gpu_id)
-        self._secret = ""
-        self._saved_key = ""
+        self._ngc_keys: tuple[str, ...] = ()
         self._cancel_requested = False
         self._portable_setup = False
         self._caps = EffectCapabilities(False, False)
@@ -236,16 +221,26 @@ class ModelsSetup(QWidget):
         key = self.key.text().strip()
         if key:
             try:
-                save_ngc_key(self.env_file, key)
+                save_persisted_ngc_key(self.env_file, key)
+                set_session_ngc_key(key)
             except (OSError, ValueError) as exc:
                 self.status.setText(tr("Could not save NGC key: {error}").format(error=exc))
                 return
-            env.insert("NGC_API_KEY", key)
             self.key.clear()
-            self._saved_key = key
-        elif self._saved_key:
-            env.insert("NGC_API_KEY", self._saved_key)
-        self._secret = env.value("NGC_API_KEY")
+        try:
+            self._ngc_keys = resolve_ngc_keys(self.env_file)
+        except (OSError, UnicodeError):
+            self.status.setText(tr("Could not read NGC credentials from .env."))
+            return
+        for name in NGC_KEY_ENV_VARS:
+            env.remove(name)
+        if self._ngc_keys:
+            key_env = build_ngc_child_env(self._ngc_keys[0], {})
+            if len(self._ngc_keys) == 2:
+                # The setup script owns retries and mirrors the key for each attempt.
+                key_env["NGC_API_KEY"] = self._ngc_keys[1]
+            for name, value in key_env.items():
+                env.insert(name, value)
         env.insert("FRAME_FORGE_LOCAL_DIR", str(self.config.paths.local_dir))
         env.insert("FRAME_FORGE_GPU_ID", str(self.config.gpu_id))
         self.process.setProcessEnvironment(env)
@@ -310,8 +305,8 @@ class ModelsSetup(QWidget):
             line = bytes(self.process.readLine()).decode(errors="replace").rstrip()
             if self._portable_setup and self._read_progress(line):
                 continue
-            if self._secret:
-                line = line.replace(self._secret, "[redacted]")
+            for key in sorted(self._ngc_keys, key=len, reverse=True):
+                line = line.replace(key, "[redacted]")
             self.log.appendPlainText(line)
             if (not self._portable_setup and not self._cancel_requested
                     and line.startswith(("[", "Downloading ", "Still downloading "))):
@@ -367,7 +362,7 @@ class ModelsSetup(QWidget):
                 self.restart_requested.emit()
 
     def _idle(self, status: str) -> None:
-        self._secret = ""
+        self._ngc_keys = ()
         self._cancel_requested = False
         self.status.setText(status)
         self._portable_setup = False
