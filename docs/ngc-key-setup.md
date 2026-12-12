@@ -48,9 +48,9 @@ Choose whichever workflow you prefer:
 #### Option A — In the Desktop App (Recommended)
 
 1. Open **Frame Forge** from your application menu, then open the **Models & Setup** tab.
-2. Paste your key into **NGC API key** and click **Download / Verify NVIDIA Studio Models**.
-   - Frame Forge stores the key locally in `.env` with `0600` file permissions (owner read/write only) and streams setup progress live.
-3. When verification finishes, **restart Frame Forge once** so the newly installed native RTX libraries preload cleanly before Qt and OpenCV.
+2. Set your NGC key in **Settings** and accept the NVIDIA terms for this session in **Models & Setup**.
+3. For an audio model, open **Audio Effects (AFX)** and click **Download Feature** on the desired card. This installs the SDK core and the selected feature's models under `local/nvidia/afxsdk/`. **Install SDK Core Only** installs just the shared prerequisites and core.
+4. After installing AR or VFX libraries, restart Frame Forge when prompted to activate them.
 
 <!-- Optional screenshot slot 3: drop screenshot at docs/images/ngc-step-3-models-setup-tab.png and uncomment the line below -->
 <!-- ![Step 3 — Paste NGC key in Frame Forge's Models & Setup tab](images/ngc-step-3-models-setup-tab.png) -->
@@ -75,3 +75,5 @@ uv sync --extra rtx
 
 - **`NGC login failed`:** Verify that **`NGC Catalog`** was checked under *Services Included* when creating the key on `org.ngc.nvidia.com/setup/api-keys`, and make sure there are no stray spaces or quotes around the key.
 - **Offline inventory check:** Run `./scripts/setup_nvidia_local.sh --verify` at any time to confirm all libraries, HDRIs, and GPU-matched model engines are in place without making network requests.
+
+To diagnose a failed NVIDIA setup, launch Frame Forge with `FRAME_FORGE_LOG_LEVEL=DEBUG` and repeat the download or verification. In a portable checkout, `logs/latest.log` points to the current session. The last five sessions are retained across restarts. Launch with the default `INFO` level to turn off detailed setup logging.

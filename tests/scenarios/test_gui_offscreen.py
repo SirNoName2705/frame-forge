@@ -1281,9 +1281,10 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
         assert "Test RTX" in panel.ar_tab.core_card.title()
         assert panel.vfx_tab.core_card.status_label.text() == missing
         assert panel.ar_tab.core_card.status_label.text() == missing
-        assert not panel.afx_tab.core_card.core_button.isEnabled()
+        assert panel.afx_tab.core_card.status_label.text() == missing
+        assert panel.afx_tab.core_card.core_button.isEnabled()
         assert all(
-            not card.action_button.isEnabled()
+            card.action_button.isEnabled()
             for card in panel.afx_tab.cards_by_id.values()
         )
 
@@ -1353,6 +1354,14 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
         panel.restart_requested.connect(restart)
         panel.restart.click()
         restart.assert_called_once()
+
+        # An AFX model uses the same installer and completes without requesting a restart.
+        audio_card = panel.afx_tab.cards_by_id["afx_denoiser"]
+        panel.script.write_text('echo "$@"\n')
+        audio_card.action_button.click()
+        loop.exec()
+        assert f"--cores afx --afx-features {audio_card.spec.ngc_feature_id}" in panel.log.toPlainText()
+        restart_prompt.assert_called_once()
 
         # Dual-key automatic retry when NGC_CLI_API_KEY and NGC_API_KEY differ in .env
         set_session_ngc_key(None)

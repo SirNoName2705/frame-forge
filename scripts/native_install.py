@@ -15,14 +15,23 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+# Support direct execution both from a source checkout and an installed wheel.
+ROOT = Path(__file__).resolve().parents[1]
+src = ROOT / "src"
+sys.path.insert(0, str(src if src.is_dir() else ROOT.parent))
+from frame_forge import afx_packages
+from frame_forge.logger import configure_logging
+from frame_forge.ngc_output import safe_ngc_output
+
 log = logging.getLogger("frame_forge.native_install")
 
-ROOT = Path(__file__).resolve().parents[1]
 CORES = {
+    "afx": ("Audio_Effects_SDK", "3.0.0"),
     "vfx": ("VideoFX", "1.3.0.0", "libVideoFXLocal.so.1.3.0", "libNVCVImage.so.1.3.0"),
     "ar": ("ARSDK", "1.2.0.0", "libnvARPoseLocal.so.1.2.0", "libNVCVImage.so.1.2.0"),
 }
 DEFAULTS = {
+    "afx": ["denoiser"],
     "vfx": ["nvvfxgreenscreen", "nvvfxbackgroundblur", "nvvfxrelighting"],
     "ar": ["nvargazeredirection"],
 }
@@ -73,7 +82,7 @@ def gpu_sm(index):
     ):
         raise ValueError(f"Cannot query CUDA GPU {index}")
     sm = f"{major.value}{minor.value}"
-    if sm not in GPU_CODES:
+    if sm not in GPU_CODES and sm not in afx_packages.GPU_CODES:
         raise ValueError(f"No native SDK profile for SM {sm}")
     return sm
 
@@ -95,20 +104,43 @@ def copy_tree(source, target):
     """Merge missing files, publishing each completed copy atomically."""
     target.mkdir(parents=True, exist_ok=True)
     for item in source.iterdir():
-        path = target / item.name
-        if item.is_dir() and not item.is_symlink():
-            copy_tree(item, path)
-        elif not os.path.lexists(path):
-            if item.is_symlink():
-                path.symlink_to(item.readlink())
-            else:
-                with tempfile.NamedTemporaryFile(dir=target, delete=False) as tmp:
-                    name = Path(tmp.name)
-                try:
-                    subprocess.run(["cp", "-p", "--reflink=auto", item, name], check=True)
-                    name.replace(path)
-                finally:
-                    name.unlink(missing_ok=True)
+        copy_item(item, target / item.name)
+
+
+def copy_item(item, path):
+    if item.is_dir() and not item.is_symlink():
+        copy_tree(item, path)
+    elif not os.path.lexists(path):
+        if item.is_symlink():
+            path.symlink_to(item.readlink())
+        else:
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                name = Path(tmp.name)
+            try:
+                subprocess.run(["cp", "-p", "--reflink=auto", item, name], check=True)
+                name.replace(path)
+            finally:
+                name.unlink(missing_ok=True)
+
+
+def install_afx_runtime(external, shared):
+    # AFX ships TensorRT inside cuda/lib. Keep one canonical copy for all SDKs
+    # and expose it in the layout expected by AFX via relative links.
+    cuda = shared / "cuda/lib"
+    trt = shared / "tensorrt/lib"
+    cuda.mkdir(parents=True, exist_ok=True)
+    trt.mkdir(parents=True, exist_ok=True)
+    notices = external / "ThirdPartyLicenses.txt"
+    if notices.is_file():
+        copy_item(notices, shared / "AFX-ThirdPartyLicenses.txt")
+    for item in (external / "cuda/lib").iterdir():
+        if item.name.startswith("libnvinfer"):
+            copy_item(item, trt / item.name)
+            alias = cuda / item.name
+            if not os.path.lexists(alias):
+                alias.symlink_to(Path("../../tensorrt/lib") / item.name)
+        else:
+            copy_item(item, cuda / item.name)
 
 
 def require_nvidia_consent(args):
@@ -184,23 +216,25 @@ def authenticated(cmd, keys, work):
             "NGC_CLI_FORMAT_TYPE": "json",
             "NGC_CLI_HOME": str(work / "ngc-home"),
         }
-        result = subprocess.run(
-            cmd,
-            check=False,
-            env=env,
-            cwd=work,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-        )
-        output = result.stdout
+        # Report each complete line while long-running downloads are still active.
+        lines = []
+        with subprocess.Popen(
+            cmd, env=env, cwd=work, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, errors="replace",
+        ) as process:
+            for line in process.stdout:
+                if log.isEnabledFor(logging.DEBUG):
+                    log.debug("NGC | %s", safe_ngc_output(line.rstrip(), keys))
+                lines.append(line)
+            status = process.wait()
+        log.debug("NGC command %s finished with exit %d", Path(cmd[0]).name, status)
+        output = re.sub(r"\x1b\[[0-9;]*m", "", "".join(lines))
         auth_error = re.search(
             r"\b(401|403|unauthorized|forbidden)\b|authenticat\w* failed|invalid.*key|failed to authenticate",
             output,
             re.IGNORECASE,
         )
-        if not result.returncode and not auth_error and "-- ERROR:" not in output:
+        if not status and not auth_error and "-- ERROR:" not in output:
             return output
         if not auth_error:
             break
@@ -208,6 +242,12 @@ def authenticated(cmd, keys, work):
 
 
 def core_missing(sdk, kind):
+    if kind == "afx":
+        missing = [sdk / name for name in afx_packages.CORE_FILES if not ready(sdk / name)]
+        external = sdk / "external"
+        if not external.is_symlink() or external.readlink() != Path("../external"):
+            missing.append(external)
+        return missing
     paths = [sdk / "lib" / name for name in CORES[kind][2:]]
     paths += [
         sdk / "features/install_feature.sh",
@@ -226,14 +266,16 @@ def core_missing(sdk, kind):
 def install_core(kind, sdk, cache, source, work, keys, args):
     folder, version, *_ = CORES[kind]
     stage = work / folder
+    log.debug("Resolving %s SDK core %s from %s", kind, version, cache)
     if source.is_dir():
+        log.debug("Installing extracted core from %s", source)
         stage.mkdir()
         # Copy core files only. Optional feature libraries/models are selected below.
         for item in source.iterdir():
             if item.name in ("features", "lib", "external"):
                 continue
             subprocess.run(["cp", "-a", "--reflink=auto", item, stage], check=True)
-        for sub in ("features", "lib", "lib/models"):
+        for sub in (("features",) if kind == "afx" else ("features", "lib", "lib/models")):
             target = stage / sub
             target.mkdir(parents=True, exist_ok=True)
             for item in (source / sub).iterdir():
@@ -246,7 +288,8 @@ def install_core(kind, sdk, cache, source, work, keys, args):
                 shutil.copy2(item, target / item.name, follow_symlinks=False)
         external = source / "external"
     else:
-        filename = f"{kind.upper()}SDK_linux_{version}.tgz"
+        filename = afx_packages.ARCHIVE if kind == "afx" else f"{kind.upper()}SDK_linux_{version}.tgz"
+        resource = afx_packages.RESOURCE if kind == "afx" else f"nvidia/maxine/{kind}_sdk_core:{version}_linux"
         archive = next(cache.rglob(filename), None)
         if not archive:
             require_nvidia_consent(args)
@@ -254,13 +297,14 @@ def install_core(kind, sdk, cache, source, work, keys, args):
             cache.mkdir(parents=True, exist_ok=True)
             download = work / "download"
             download.mkdir(exist_ok=True)
+            log.debug("Downloading %s from NGC", filename)
             authenticated(
                 [
                     binary,
                     "registry",
                     "resource",
                     "download-version",
-                    f"nvidia/maxine/{kind}_sdk_core:{version}_linux",
+                    resource,
                     "--dest",
                     download,
                     "--format_type",
@@ -272,25 +316,34 @@ def install_core(kind, sdk, cache, source, work, keys, args):
             (downloaded,) = download.rglob(filename)
             archive = cache / filename
             shutil.move(downloaded, archive)
+        log.debug("Extracting SDK archive %s", archive)
         with tarfile.open(archive) as tar:
             tar.extractall(work, filter="data")
         external = stage / "external"
-    copy_tree(external, sdk.parent / "external")
+    log.debug("Installing shared runtime and core in %s", sdk)
+    if kind == "afx":
+        install_afx_runtime(external, sdk.parent / "external")
+        notices = external / "ThirdPartyLicenses.txt"
+        if notices.is_file():
+            shutil.copy2(notices, stage / "licenses" / notices.name)
+    else:
+        copy_tree(external, sdk.parent / "external")
     if external.parent == stage:
         shutil.rmtree(external)
     (stage / "external").symlink_to("../external")
-    script = stage / "features/install_feature.sh"
-    pattern = rf"^{kind.upper()}SDK_PATH=.*$"
-    code, count = re.subn(
-        pattern,
-        lambda _: kind.upper() + 'SDK_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"',
-        script.read_text(),
-        count=1,
-        flags=re.MULTILINE,
-    )
-    if not count:
-        raise ValueError("Unrecognized SDK feature installer")
-    script.write_text(code)
+    if kind != "afx":
+        script = stage / "features/install_feature.sh"
+        pattern = rf"^{kind.upper()}SDK_PATH=.*$"
+        code, count = re.subn(
+            pattern,
+            lambda _: kind.upper() + 'SDK_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"',
+            script.read_text(),
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if not count:
+            raise ValueError("Unrecognized SDK feature installer")
+        script.write_text(code)
     if sdk.exists():
         copy_tree(stage, sdk)
     else:
@@ -350,10 +403,61 @@ def publish_model(sdk, feature, model, work):
     pending_link.replace(link)
 
 
+def install_afx_feature(sdk, effect, sm, work, keys, args):
+    require_nvidia_consent(args)
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        stage = Path(tmp)
+        # The vendor script uses fixed /tmp filenames. Scope those to this run
+        # and keep temporary auth responses inside the private staging directory.
+        script = stage / "download_features.sh"
+        code = (sdk / "features" / script.name).read_text()
+        code = code.replace("/tmp/temp_list", '"${TMPDIR}/temp_list"')
+        code = code.replace("/tmp/temp_lib.tar.gz", '"${TMPDIR}/temp_lib.tar.gz"')
+        code = code.replace(" ${TEMP_FILE} |", ' "${TEMP_FILE}" |')
+        code = code.replace("cat ${OUTPUT_FILE}", 'cat "${OUTPUT_FILE}"')
+        script.write_text(code)
+        payloads = []
+        for rate in afx_packages.RATES[effect]:
+            out = stage / rate
+            variant = f"{effect}-{rate}"
+            log.debug("Downloading AFX feature=%s version=3.0.0 sm=%s", variant, sm)
+            output = authenticated(
+                ["env", f"TMPDIR={stage}", "bash", "-e", "-o", "pipefail", script,
+                 "--gpu", afx_packages.GPU_CODES[sm], "--effects", variant,
+                 "--output-dir", out, "--verbose"],
+                keys, work,
+            )
+            folder = out / effect
+            models_dir = folder / "models" / f"sm_{sm}"
+            models = [m for m in models_dir.glob("*.trtpkg") if not m.is_symlink()]
+            verified = set(re.findall(r"^-- File verified: ([^/\n]+)$", output, re.MULTILINE))
+            libraries = list(folder.rglob("*.so*"))
+            if (not models or not libraries or any(not ready(p) for p in models + libraries)
+                    or any(model.name not in verified for model in models)):
+                raise ValueError(f"Incomplete AFX package {variant} for SM {sm}")
+            payloads.append(folder)
+        # Publish only after every variant passed the vendor checksum. Keep
+        # models for other GPUs and record all required aliases and libraries.
+        target = sdk / "features" / effect
+        paths = set()
+        for folder in payloads:
+            files = [file for file in folder.rglob("*") if file.is_file()]
+            for file in files:
+                relative = file.relative_to(folder)
+                dest = target / relative
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                paths.add(str(relative))
+                file.replace(dest)
+        manifest = stage / "manifest"
+        manifest.write_text("".join(name + "\n" for name in sorted(paths)))
+        manifest.replace(target / f".installed-sm{sm}")
+
+
 def install_feature(sdk, source, feature, sm, work, keys, args):
     if feature_ready(sdk, feature, sm):
         return
     target = sdk / "features" / feature
+    log.debug("Resolving %s for SM %s", feature, sm)
     if (source / "features" / feature).is_dir() and feature in MODELS:
         copy_tree(source / "features" / feature, target)
         for pattern in model_patterns(feature, sm):
@@ -377,6 +481,7 @@ def install_feature(sdk, source, feature, sm, work, keys, args):
         (stage / "lib/models").mkdir(parents=True)
         script = stage / "features/install_feature.sh"
         shutil.copy2(sdk / "features/install_feature.sh", script)
+        log.debug("Running install_feature.sh for %s on SM %s", feature, sm)
         output = authenticated(["bash", script, "-f", feature, "-g", GPU_CODES[sm]], keys, work)
         if not any((stage / "features" / feature).glob("lib/*.so*")):
             raise ValueError(f"No plugin downloaded for {feature}")
@@ -460,7 +565,11 @@ def provision(args, settings, keys, dest, work):
     for kind in args.cores.split(","):
         if kind == "vfx" and settings.get("SKIP_VFX_SDK") == "1":
             continue
+        gpu_codes = afx_packages.GPU_CODES if kind == "afx" else GPU_CODES
+        if sm not in gpu_codes:
+            raise ValueError(f"No {kind.upper()} model profile for SM {sm}")
         sdk = dest / (kind + "sdk")
+        log.debug("Checking SDK=%s version=%s SM=%s", kind, CORES[kind][1], sm)
         source = cache / "extracted" / kind / CORES[kind][0]
         missing = core_missing(sdk, kind)
         if missing:
@@ -468,8 +577,11 @@ def provision(args, settings, keys, dest, work):
                 raise ValueError(f"Missing or invalid: {missing[0]}")
             log.info("[%s] Installing SDK core", kind.upper())
             install_core(kind, sdk, cache, source, work, keys, args)
+        log.debug("Verified %s core in %s", kind, sdk)
         selection = getattr(args, kind + "_features")
-        if selection == "all":
+        if kind == "afx" and selection == "all":
+            features = [name for name in afx_packages.RATES if name != "speaker_focus"]
+        elif selection == "all":
             manifest = sdk / "features/.available"
             if work is None:
                 features = manifest.read_text().splitlines()
@@ -495,13 +607,24 @@ def provision(args, settings, keys, dest, work):
         else:
             features = [] if selection == "none" else selection.split(",")
         for feature in dict.fromkeys(dep for f in features for dep in [*dependencies(f), f]):
+            if kind == "afx":
+                if feature not in afx_packages.RATES:
+                    raise ValueError(f"Unknown AFX feature: {feature}")
+                if not afx_packages.feature_ready(sdk, feature, sm) and work:
+                    install_afx_feature(sdk, feature, sm, work, keys, args)
+                if not afx_packages.feature_ready(sdk, feature, sm):
+                    raise ValueError(f"Missing AFX libraries or models for {feature} on SM {sm}")
+                log.debug("Verified AFX feature=%s version=3.0.0 sm=%s", feature, sm)
+                continue
             if not re.fullmatch({"ar": "nvar", "vfx": "nvvfx"}[kind] + "[a-z0-9]+", feature):
                 raise ValueError(f"Invalid {kind} feature name")
+            log.debug("Checking %s feature %s on SM %s", kind, feature, sm)
             if work:
                 log.info("[%s] Checking %s (SM %s)", kind.upper(), feature, sm)
                 install_feature(sdk, source, feature, sm, work, keys, args)
             if not feature_ready(sdk, feature, sm):
                 raise ValueError(f"Missing {feature} libraries or models for SM {sm}")
+            log.debug("Verified %s on SM %s", feature, sm)
         if kind == "vfx" and ":" not in args.scope:
             hdrs(dest, work)
     shim = dest / "shim/libosrelease_shim.so"
@@ -524,7 +647,7 @@ def provision(args, settings, keys, dest, work):
     if work is None and not ready(shim) and ":" not in args.scope:
         raise ValueError(f"Missing compatibility library: {shim}")
     # [MODNET-FALLBACK-GATE: BL-0076]
-    if settings.get("SKIP_VFX_SDK") == "1":
+    if "vfx" in args.cores.split(",") and settings.get("SKIP_VFX_SDK") == "1":
         model_dir = dest / "models"
         engine = model_dir / f"modnet_512x288_gpu{gpu}_fp16.engine"
         if work:
@@ -542,13 +665,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
     parser.add_argument("--verify", action="store_true", help="Check files without writing")
-    parser.add_argument("--scope", default="all", help="all, vfx, ar, or sdk:feature")
-    parser.add_argument("--cores", default="vfx,ar", help="Comma-separated vfx and/or ar")
+    parser.add_argument("--scope", default="all", help="all, vfx, ar, afx, or sdk:feature")
+    parser.add_argument("--cores", default="vfx,ar", help="Comma-separated vfx, ar, afx")
     parser.add_argument(
         "--vfx-features", default="recommended", help="CSV, recommended, all or none"
     )
     parser.add_argument(
         "--ar-features", default="recommended", help="CSV, recommended, all or none"
+    )
+    parser.add_argument(
+        "--afx-features", default="none", help="CSV, recommended, all (excluding Early Access), or none"
     )
     parser.add_argument("--install-ngc-cli", action="store_true")
     parser.add_argument(
@@ -568,8 +694,16 @@ def main():
         if feature:
             setattr(args, kind + "_features", feature)
     if not set(args.cores.split(",")) <= CORES.keys():
-        parser.error("--cores accepts vfx and ar")
+        parser.error("--cores accepts vfx, ar and afx")
     settings = config(args.env_file)
+    debug = settings.get("FRAME_FORGE_LOG_LEVEL", "INFO").upper() == "DEBUG"
+    if debug and args.from_gui:
+        # The GUI forwards stderr into its active session file.
+        log.setLevel(logging.DEBUG)
+    elif debug:
+        logs_dir = settings.get("FRAME_FORGE_LOGS_DIR")
+        configure_logging(Path(logs_dir) if logs_dir else None, level=logging.DEBUG)
+    log.debug("Starting %s for cores=%s", "verification" if args.verify else "setup", args.cores)
     keys = [settings.get(k, "") for k in ("NGC_CLI_API_KEY", "NGC_API_KEY")]
     if args.from_gui:
         session = sys.stdin.readline().rstrip("\r\n")
@@ -586,16 +720,22 @@ def main():
         log.warning(
             "NGC credentials differ. The alternate key will be tried on authentication failure."
         )
-    dest = (ROOT / settings.get("FRAME_FORGE_LOCAL_DIR", "local") / "nvidia").resolve()
-    if args.verify:
-        provision(args, settings, keys, dest, None)
-    else:
-        dest.mkdir(parents=True, exist_ok=True)
-        with (dest / ".install.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            with tempfile.TemporaryDirectory(prefix=".setup-", dir=dest) as tmp:
-                provision(args, settings, keys, dest, Path(tmp))
-    log.info("Verified native NVIDIA files in %s", dest)
+    try:
+        dest = (ROOT / settings.get("FRAME_FORGE_LOCAL_DIR", "local") / "nvidia").resolve()
+        if args.verify:
+            provision(args, settings, keys, dest, None)
+        else:
+            dest.mkdir(parents=True, exist_ok=True)
+            with (dest / ".install.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with tempfile.TemporaryDirectory(prefix=".setup-", dir=dest) as tmp:
+                    provision(args, settings, keys, dest, Path(tmp))
+        log.info("Verified native NVIDIA files in %s", dest)
+    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
+        detail = safe_ngc_output(str(error), keys)
+        log.debug("Setup failed: %s", detail)
+        raise ValueError(detail) from None
+
 
 
 if __name__ == "__main__":

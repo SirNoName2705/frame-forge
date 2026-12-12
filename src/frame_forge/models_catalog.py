@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from frame_forge import afx_packages
 from frame_forge.config import AppPaths
 from frame_forge.portable_model import model_path
 
@@ -69,10 +70,10 @@ SDK_CORES: dict[str, SdkCoreSpec] = {
         family="afx",
         title="NVIDIA Maxine Audio Effects (AFX) Core",
         version="3.0.0",
-        ngc_resource="nvidia/maxine/afx_sdk_core:3.0.0_linux",
+        ngc_resource=afx_packages.RESOURCE,
         sdk_subdir="afxsdk",
-        verify_relpath="lib/libnv_audiofx.so",
-        approx_size_label="Directory local/nvidia/afxsdk prepared · audio pipeline coming soon",
+        verify_relpath=afx_packages.CORE_LIBRARY,
+        approx_size_label="~1.4 GiB download · shared CUDA/TensorRT runtime",
         pipeline_integrated=False,
     ),
 }
@@ -305,7 +306,7 @@ FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
         recommended=False,
         pipeline_integrated=False,
     ),
-    # --- Audio Effects (AFX 3.0.0 Preview) ---
+    # --- Audio Effects (AFX 3.0.0) ---
     FeaturePackageSpec(
         id="afx_studio_voice",
         family="afx",
@@ -386,11 +387,14 @@ def features_for_family(family: str) -> tuple[FeaturePackageSpec, ...]:
     return tuple(spec for spec in FEATURE_PACKAGES if spec.family == family)
 
 
-def format_sm(compute_cap: tuple[int, int] | None) -> str | None:
+def format_sm(compute_cap: tuple[int, int] | None, family: str = "vfx") -> str | None:
     """Format a supported (major, minor) CUDA capability into its SM token (e.g. '89')."""
-    if compute_cap is None or compute_cap not in STUDIO_COMPUTE_CAPABILITIES:
+    if compute_cap is None:
         return None
-    return f"{compute_cap[0]}{compute_cap[1]}"
+    sm = f"{compute_cap[0]}{compute_cap[1]}"
+    if family == "afx":
+        return sm if sm in afx_packages.GPU_CODES else None
+    return sm if compute_cap in STUDIO_COMPUTE_CAPABILITIES else None
 
 
 def _nonempty_file(path: Path) -> bool:
@@ -417,6 +421,12 @@ def is_core_installed(paths: AppPaths, spec: SdkCoreSpec) -> bool:
     sdk = sdk_root_for(paths, spec.family)
     if not _nonempty_file(sdk / spec.verify_relpath):
         return False
+    if spec.family == "afx":
+        external = sdk / "external"
+        return (
+            external.is_symlink() and external.readlink() == Path("../external")
+            and all(_nonempty_file(sdk / name) for name in afx_packages.CORE_FILES)
+        )
     if spec.family in ("vfx", "ar"):
         required = [
             sdk / "features/install_feature.sh",
@@ -488,15 +498,13 @@ def is_feature_installed(
     core_spec = SDK_CORES.get(spec.family)
     if core_spec is None or not spec.ngc_feature_id:
         return False
-    if spec.family == "afx":
-        sdk = sdk_root_for(paths, "afx")
-        return any((sdk / "features" / spec.ngc_feature_id / "lib").glob("*.so*"))
-
-    sm = format_sm(compute_cap)
+    sm = format_sm(compute_cap, spec.family)
     if sm is None or not is_core_installed(paths, core_spec):
         return False
 
     sdk = sdk_root_for(paths, spec.family)
+    if spec.family == "afx":
+        return afx_packages.feature_ready(sdk, spec.ngc_feature_id, sm)
     if not _is_single_ngc_feature_installed(sdk, spec.family, spec.ngc_feature_id, spec.model_globs, sm):
         return False
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import re
 import signal
@@ -39,13 +40,14 @@ from frame_forge.integrations.polyhaven import (
     fetch_hdri_offer,
     is_offer_installed,
 )
+from frame_forge.logger import get_logger
 from frame_forge.models_catalog import (
     CPU_BACKGROUND_SPEC,
     SDK_CORES,
-    STUDIO_COMPUTE_CAPABILITIES,
     FeaturePackageSpec,
     SdkCoreSpec,
     features_for_family,
+    format_sm,
     is_core_installed,
     is_feature_installed,
 )
@@ -56,6 +58,7 @@ from frame_forge.ngc_credentials import (
     resolve_dotenv_path,
     resolve_ngc_keys,
 )
+from frame_forge.ngc_output import safe_ngc_output
 from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING
 from frame_forge.presets import list_available_relight_hdrs
 from frame_forge.ui.i18n import tr
@@ -119,10 +122,7 @@ class FeatureCardWidget(QGroupBox):
                 tr("Auto-installs dependencies: {deps}").format(deps=", ".join(spec.auto_dependencies))
             )
         if not spec.pipeline_integrated:
-            if spec.family == "afx":
-                notes.append(tr("Preview · audio pipeline integration coming soon."))
-            else:
-                notes.append(tr("SDK feature downloadable — pipeline control coming soon."))
+            notes.append(tr("SDK feature downloadable — pipeline control coming soon."))
         if notes:
             self.note_label = _label(" · ".join(notes))
             form.addRow(tr("Integration:"), self.note_label)
@@ -142,14 +142,6 @@ class FeatureCardWidget(QGroupBox):
         custom_status: str | None = None,
         custom_button: str | None = None,
     ) -> None:
-        if self.spec.family == "afx":
-            self.status_label.setText(
-                tr("Installed") if installed else tr("Preview (coming soon)")
-            )
-            self.action_button.setText(tr("Coming Soon"))
-            self.action_button.setEnabled(False)
-            return
-
         if custom_status is not None:
             self.status_label.setText(custom_status)
         else:
@@ -194,13 +186,9 @@ class SdkCoreCardWidget(QGroupBox):
             self.recommended_button.clicked.connect(lambda: on_install_recommended(self.spec))
             form.addRow(self.recommended_button)
 
-            self.core_button = QPushButton(tr("Install SDK Core Only"), self)
-            self.core_button.clicked.connect(lambda: on_install_core(self.spec))
-            form.addRow(self.core_button)
-        else:
-            self.core_button = QPushButton(tr("Audio SDK Provisioning Coming Soon"), self)
-            self.core_button.setEnabled(False)
-            form.addRow(self.core_button)
+        self.core_button = QPushButton(tr("Install SDK Core Only"), self)
+        self.core_button.clicked.connect(lambda: on_install_core(self.spec))
+        form.addRow(self.core_button)
 
     def update_state(
         self,
@@ -217,13 +205,6 @@ class SdkCoreCardWidget(QGroupBox):
             self.setTitle(f"{self._base_title} · {gpu_name}")
         else:
             self.setTitle(self._base_title)
-
-        if not self.spec.pipeline_integrated:
-            self.status_label.setText(
-                tr("Installed") if core_installed else tr("Preview · local/nvidia/afxsdk prepared")
-            )
-            self.core_button.setEnabled(False)
-            return
 
         if runtime_summary:
             self.status_label.setText(runtime_summary)
@@ -301,7 +282,7 @@ class MaxineSdkTabWidget(QWidget):
             group_title = (
                 tr("Additional SDK Features (Downloadable · Pipeline Controls Coming Soon)")
                 if recommended
-                else tr("Planned Maxine Audio Effects Catalog")
+                else tr("Audio Effects Models")
             )
             self.additional_group = QGroupBox(group_title, self)
             add_layout = QVBoxLayout(self.additional_group)
@@ -609,12 +590,8 @@ class ModelsSetup(QWidget):
         self.ngc_key_status_label.setText(summary)
         self.refresh_catalog_states()
 
-    @property
-    def _supported_gpu(self) -> bool:
-        return bool(self.gpu and self.compute_capability in STUDIO_COMPUTE_CAPABILITIES)
-
-    def _can_setup_nvidia(self) -> bool:
-        return self._supported_gpu and self.script.is_file()
+    def _supported_gpu(self, family: str) -> bool:
+        return bool(self.gpu and format_sm(self.compute_capability, family))
 
     @property
     def _gpu_background(self) -> bool:
@@ -631,7 +608,7 @@ class ModelsSetup(QWidget):
         paths = self.config.paths
         caps = self._caps
         busy = self.running
-        can_nvidia = self._can_setup_nvidia()
+        script_available = self.script.is_file()
 
         # 1. CPU / Base Card
         cpu_installed = is_feature_installed(paths, CPU_BACKGROUND_SPEC, self.compute_capability)
@@ -664,15 +641,9 @@ class ModelsSetup(QWidget):
             core_spec = sdk_tab.core_spec
             core_ok = is_core_installed(paths, core_spec)
 
-            if not core_spec.pipeline_integrated:
-                sdk_tab.notice_label.setText(
-                    tr(
-                        "Preview catalog: local/nvidia/afxsdk is prepared in the native folder layout. "
-                        "Audio pipeline integration is planned for a future update."
-                    )
-                )
-                sdk_tab.notice_label.show()
-            elif not self._supported_gpu:
+            supported_gpu = self._supported_gpu(family)
+            can_nvidia = supported_gpu and script_available
+            if not supported_gpu:
                 sdk_tab.notice_label.setText(
                     tr(
                         "Not available on this device (no supported NVIDIA RTX GPU detected). "
@@ -680,7 +651,7 @@ class ModelsSetup(QWidget):
                     )
                 )
                 sdk_tab.notice_label.show()
-            elif not self.script.is_file():
+            elif not script_available:
                 sdk_tab.notice_label.setText(tr("Setup script missing from this installation."))
                 sdk_tab.notice_label.show()
             else:
@@ -692,7 +663,7 @@ class ModelsSetup(QWidget):
             )
 
             runtime_summary: str | None = None
-            if family == "vfx" and self._supported_gpu:
+            if family == "vfx" and supported_gpu:
                 if self._gpu_background and caps.relighting_available:
                     runtime_summary = tr("Ready · GPU Background & AI Relighting active")
                 elif self._gpu_background or caps.relighting_available:
@@ -704,7 +675,7 @@ class ModelsSetup(QWidget):
                     )
                 elif rec_installed:
                     runtime_summary = tr("Installed on disk · restart required to activate")
-            elif family == "ar" and self._supported_gpu:
+            elif family == "ar" and supported_gpu:
                 if caps.eye_contact_available:
                     runtime_summary = tr("Ready · Eye Contact active")
                 elif rec_installed:
@@ -712,7 +683,7 @@ class ModelsSetup(QWidget):
 
             sdk_tab.core_card.update_state(
                 gpu_name=self.gpu,
-                supported_gpu=self._supported_gpu,
+                supported_gpu=supported_gpu,
                 core_installed=core_ok,
                 recommended_ready=rec_installed,
                 runtime_summary=runtime_summary,
@@ -728,7 +699,7 @@ class ModelsSetup(QWidget):
     def _on_feature_action(self, spec: FeaturePackageSpec) -> None:
         if spec.family == "cpu":
             self._start_portable()
-        elif spec.family in ("vfx", "ar") and spec.ngc_feature_id:
+        elif spec.family in SDK_CORES and spec.ngc_feature_id:
             self._run_nvidia_setup(cores=spec.family, features_arg=spec.ngc_feature_id)
 
     def _start_recommended_pack(self, core_spec: SdkCoreSpec) -> None:
@@ -736,8 +707,7 @@ class ModelsSetup(QWidget):
             self._run_nvidia_setup(cores=core_spec.family, features_arg="recommended")
 
     def _start_core_only(self, core_spec: SdkCoreSpec) -> None:
-        if core_spec.family in ("vfx", "ar"):
-            self._run_nvidia_setup(cores=core_spec.family, features_arg="none")
+        self._run_nvidia_setup(cores=core_spec.family, features_arg="none")
 
     def _start_portable(self) -> None:
         if self.running:
@@ -752,7 +722,7 @@ class ModelsSetup(QWidget):
         )
 
     def _run_nvidia_setup(self, *, cores: str, features_arg: str) -> None:
-        if self.running or not self._can_setup_nvidia():
+        if self.running or not self._supported_gpu(cores) or not self.script.is_file():
             return
         try:
             candidates = resolve_ngc_keys(self.env_file)
@@ -769,10 +739,7 @@ class ModelsSetup(QWidget):
         if self.env_file.is_file():
             args.extend(["--env-file", str(self.env_file)])
         args.extend(["--accept-nvidia-eula", "--install-ngc-cli", "--from-gui", "--cores", cores])
-        if cores == "vfx":
-            args.extend(["--vfx-features", features_arg])
-        elif cores == "ar":
-            args.extend(["--ar-features", features_arg])
+        args.extend([f"--{cores}-features", features_arg])
 
         self._portable_setup = False
         self._target_cores = cores
@@ -799,6 +766,7 @@ class ModelsSetup(QWidget):
                 env.insert(name, value)
         env.insert("FRAME_FORGE_LOCAL_DIR", str(self.config.paths.local_dir))
         env.insert("FRAME_FORGE_GPU_ID", str(self.config.gpu_id))
+        env.insert("FRAME_FORGE_LOG_LEVEL", logging.getLevelName(get_logger().getEffectiveLevel()))
         self._attempt_output.clear()
         self.process.setProcessEnvironment(env)
         self.process.start("bash", self._current_nvidia_args)
@@ -856,10 +824,11 @@ class ModelsSetup(QWidget):
             line = bytes(self.process.readLine()).decode(errors="replace").rstrip()
             if self._portable_setup and self._read_progress(line):
                 continue
-            for key in sorted(self._all_ngc_keys, key=len, reverse=True):
-                if key:
-                    line = line.replace(key, "[redacted]")
+            if not self._portable_setup:
+                line = safe_ngc_output(line, self._all_ngc_keys)
             self._attempt_output.append(line)
+            if not self._portable_setup:
+                get_logger("native_install").debug("%s", line)
             self.log.appendPlainText(line)
             if (
                 not self._portable_setup
@@ -886,6 +855,8 @@ class ModelsSetup(QWidget):
     def _error(self, error: QProcess.ProcessError) -> None:
         if error == QProcess.ProcessError.FailedToStart:
             error_message = self.process.errorString()
+            if not self._portable_setup:
+                get_logger("native_install").debug("Could not start setup: %s", error_message)
             self.log.appendPlainText(error_message)
             self.log_toggle.setChecked(True)
             self._idle(tr("Could not start setup: ") + error_message)
@@ -903,6 +874,8 @@ class ModelsSetup(QWidget):
 
     def _finished(self, code: int, exit_status: QProcess.ExitStatus) -> None:
         self._read_log(final=True)
+        if not self._portable_setup:
+            get_logger("native_install").debug("Setup exited with code %d (%s)", code, exit_status.name)
         if self._cancel_requested:
             self._idle(tr("Setup canceled. You can try again."))
             return
@@ -943,7 +916,7 @@ class ModelsSetup(QWidget):
             self._idle(message)
             return
 
-        if self._target_already_active():
+        if self._target_cores == "afx" or self._target_already_active():
             self._idle(tr("Files verified."))
         else:
             self.restart.show()

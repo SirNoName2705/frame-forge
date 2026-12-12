@@ -58,7 +58,7 @@ Frame Forge retrieves the native Maxine SDK cores and selected feature packages 
 | AR feature models for face detection, landmarks and eye contact | Section 1.2(i) of the packaged April 15, 2025 [NVIDIA Community Model License](https://www.nvidia.com/content/dam/en-zz/Solutions/license-agreements/enterprise-software/NVIDIA-Models-Community-License-2025-04-15-FINAL.pdf) provides an exception to the production NIM/subscription requirement for designated RTX models on RTX PCs or workstations, excluding commercial kiosks, servers and similar multi-user systems. SDK terms apply separately. |
 | TensorRT Python bindings (optional RTX extra) | The installer retrieves the bindings from the [NVIDIA package on PyPI](https://pypi.org/project/tensorrt-cu12-bindings/10.9.0.34/). Consult the license supplied with that release. |
 
-Read the license files for the exact release under `{arsdk,vfxsdk}/share/` and `features/<feature>/license/` in each SDK. The AFX 3.0 preview package also carries Software License Agreement and AI Product Terms PDFs under `Audio_Effects_SDK/licenses/`. AFX is currently a catalog preview in Frame Forge.
+Read the license files for the exact release under `{arsdk,vfxsdk}/share/` and `features/<feature>/license/` in each SDK. For Audio Effects SDK 3.0.0, Models & Setup installs the Software License Agreement and AI Product Terms from the NVIDIA package under `afxsdk/licenses/`.
 
 ---
 
