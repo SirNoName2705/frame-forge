@@ -1,0 +1,291 @@
+"""Reusable controls for the desktop effect cards and settings."""
+
+from collections.abc import Callable, Iterable
+
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QSlider,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from frame_forge.ui.i18n import UiText, tr
+
+
+def apply_feature_availability(
+    widget: QWidget, *, available: bool, show_unavailable_debug: bool
+) -> None:
+    widget.setEnabled(available)
+    widget.setVisible(available or show_unavailable_debug)
+
+
+def _set_backend_wired(widget: QWidget, wired: bool) -> None:
+    unwired = not wired
+    if bool(widget.property("forgeUnwired")) == unwired:
+        return
+    widget.setProperty("forgeUnwired", unwired)
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    widget.update()
+
+
+class ForgeToggle(QPushButton):
+    active_changed = Signal(bool)
+
+    def __init__(
+        self,
+        label: UiText | None = None,
+        *,
+        active: bool = False,
+        backend_wired: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._label = label
+        self.setProperty("forgeToggle", True)
+        self.setCheckable(True)
+        self.toggled.connect(self._on_toggled)
+        self.set_active(active)
+        self.set_backend_wired(backend_wired)
+
+    def is_active(self) -> bool:
+        return self.isChecked()
+
+    def set_active(self, on: bool, *, emit: bool = False) -> None:
+        if emit:
+            self.setChecked(on)
+        else:
+            with QSignalBlocker(self):
+                self.setChecked(on)
+        self._update_text()
+
+    def set_backend_wired(self, wired: bool) -> None:
+        _set_backend_wired(self, wired)
+
+    def _on_toggled(self, on: bool) -> None:
+        self._update_text()
+        self.active_changed.emit(on)
+
+    def _update_text(self) -> None:
+        state = tr("On") if self.is_active() else tr("Off")
+        self.setText(self._label if self._label is not None else state)
+
+
+class ForgeSliderRow(QFrame):
+    value_changed = Signal(int)
+
+    def __init__(
+        self,
+        label: UiText,
+        minimum: int,
+        maximum: int,
+        value: int,
+        *,
+        formatter: Callable[[int], str] | None = None,
+        backend_wired: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._formatter = formatter or str
+        self._slider = QSlider(Qt.Orientation.Horizontal)
+        self._slider.setRange(minimum, maximum)
+        title = QLabel(label)
+        title.setBuddy(self._slider)
+        self._readout = QLabel()
+        layout = QHBoxLayout(self)
+        layout.addWidget(title)
+        layout.addWidget(self._slider, 1)
+        layout.addWidget(self._readout)
+        self._slider.valueChanged.connect(self._on_value_changed)
+        self.set_value(value)
+        self.set_backend_wired(backend_wired)
+
+    def get_value(self) -> int:
+        return self._slider.value()
+
+    def set_value(self, value: int, *, emit: bool = False) -> None:
+        if emit:
+            self._slider.setValue(value)
+        else:
+            with QSignalBlocker(self._slider):
+                self._slider.setValue(value)
+        self._update_readout()
+
+    def set_backend_wired(self, wired: bool) -> None:
+        _set_backend_wired(self, wired)
+
+    def _on_value_changed(self, value: int) -> None:
+        self._update_readout()
+        self.value_changed.emit(value)
+
+    def _update_readout(self) -> None:
+        self._readout.setText(self._formatter(self.get_value()))
+
+
+class ForgeChoiceRow(QFrame):
+    value_changed = Signal(object)
+
+    def __init__(
+        self,
+        label: UiText,
+        choices: Iterable[tuple[UiText, object]] = (),
+        *,
+        backend_wired: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._combo = QComboBox()
+        title = QLabel(label)
+        title.setBuddy(self._combo)
+        self._layout = QHBoxLayout(self)
+        self._layout.addWidget(title)
+        self._layout.addWidget(self._combo, 1)
+        self._combo.currentIndexChanged.connect(self._on_index_changed)
+        self.set_choices(choices)
+        self.set_backend_wired(backend_wired)
+
+    def get_value(self) -> object:
+        return self._combo.currentData()
+
+    def set_value(self, value: object, *, emit: bool = False) -> None:
+        index = self._combo.findData(value)
+        if emit:
+            self._combo.setCurrentIndex(index)
+        else:
+            with QSignalBlocker(self._combo):
+                self._combo.setCurrentIndex(index)
+
+    def set_choices(
+        self, choices: Iterable[tuple[UiText, object]], *, emit: bool = False
+    ) -> None:
+        had_selection = self._combo.currentIndex() >= 0
+        previous = self.get_value()
+        with QSignalBlocker(self._combo):
+            self._combo.clear()
+            for label, value in choices:
+                self._combo.addItem(label, value)
+            if had_selection:
+                index = self._combo.findData(previous)
+                if index >= 0:
+                    self._combo.setCurrentIndex(index)
+        if emit and self.get_value() != previous:
+            self.value_changed.emit(self.get_value())
+
+    def set_backend_wired(self, wired: bool) -> None:
+        _set_backend_wired(self, wired)
+
+    def _on_index_changed(self, _index: int) -> None:
+        self.value_changed.emit(self.get_value())
+
+
+class AssetPickerRow(ForgeChoiceRow):
+    refresh_requested = Signal()
+    open_folder_requested = Signal()
+
+    def __init__(
+        self,
+        label: UiText,
+        choices: Iterable[tuple[UiText, object]] = (),
+        *,
+        backend_wired: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(label, choices, backend_wired=backend_wired, parent=parent)
+        refresh = QPushButton(tr("Refresh"))
+        refresh.clicked.connect(self.refresh_requested)
+        self._layout.addWidget(refresh)
+        open_folder = QPushButton(tr("Open Folder"))
+        open_folder.clicked.connect(self.open_folder_requested)
+        self._layout.addWidget(open_folder)
+
+
+class ForgeCard(QFrame):
+    active_changed = Signal(bool)
+
+    def __init__(
+        self,
+        card_id: str,
+        title: UiText,
+        *,
+        active: bool = False,
+        backend_wired: bool = True,
+        toggleable: bool = True,
+        advanced_title: UiText | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.card_id = card_id
+        self.setProperty("forgeCard", True)
+        self.setObjectName(card_id)
+        self._advanced_title = advanced_title
+        self._advanced: ForgeCard | None = None
+        layout = QVBoxLayout(self)
+        header_layout = QHBoxLayout()
+        self._header = QToolButton()
+        self._header.setText(title)
+        self._header.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._header.setCheckable(True)
+        self._header.setAutoRaise(True)
+        self._header.toggled.connect(self.set_expanded)
+        header_layout.addWidget(self._header, 1)
+        self._toggle = ForgeToggle(active=active or not toggleable)
+        self._toggle.setAccessibleName(title)
+        self._toggle.active_changed.connect(self._on_active_changed)
+        self._toggle.setVisible(toggleable)
+        header_layout.addWidget(self._toggle)
+        layout.addLayout(header_layout)
+        self._body = QWidget()
+        self._body_layout = QVBoxLayout(self._body)
+        self._body_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._body)
+        self.set_expanded(self.is_active())
+        self.set_backend_wired(backend_wired)
+
+    def add_widget(self, widget: QWidget) -> None:
+        index = self._body_layout.indexOf(self._advanced) if self._advanced is not None else -1
+        self._body_layout.insertWidget(index, widget)
+
+    def add_advanced_widget(self, widget: QWidget) -> None:
+        if self._advanced is None:
+            title = self._advanced_title if self._advanced_title is not None else tr("Advanced")
+            self._advanced = ForgeCard(f"{self.card_id}_advanced", title, toggleable=False)
+            self._advanced.set_expanded(False)
+            self._body_layout.addWidget(self._advanced)
+        self._advanced.add_widget(widget)
+
+    def is_active(self) -> bool:
+        return self._toggle.is_active()
+
+    def set_active(self, on: bool, *, emit: bool = False) -> None:
+        if self.is_active() == on:
+            return
+        self._toggle.set_active(on)
+        self.set_expanded(on)
+        if emit:
+            self.active_changed.emit(on)
+
+    def is_expanded(self) -> bool:
+        return self._header.isChecked()
+
+    def set_expanded(self, expanded: bool) -> None:
+        with QSignalBlocker(self._header):
+            self._header.setChecked(expanded)
+        arrow = Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        self._header.setArrowType(arrow)
+        self._body.setVisible(expanded)
+
+    def set_backend_wired(self, wired: bool) -> None:
+        _set_backend_wired(self, wired)
+
+    def _on_active_changed(self, on: bool) -> None:
+        self.set_expanded(on)
+        self.active_changed.emit(on)

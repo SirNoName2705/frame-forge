@@ -7,6 +7,32 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 
+THEME_MODES = ("forge", "auto", "light", "dark")
+DEFAULT_THEME = "forge"
+
+_WIDGET_STYLE = """
+*[forgeUnwired="true"] { border: 1px solid #D946EF; border-radius: 4px; }
+"""
+
+_FORGE_STYLE = """
+QFrame[forgeCard="true"] {
+    background: #1C1D22;
+    border: 1px solid #393D45;
+    border-radius: 4px;
+}
+QFrame[forgeCard="true"][forgeUnwired="true"] { border-color: #D946EF; }
+QPushButton[forgeToggle="true"] {
+    border: 1px solid #7D8592;
+    border-radius: 4px;
+    color: #AEB4BF;
+    padding: 3px 12px;
+}
+QPushButton[forgeToggle="true"]:checked { border-color: #EA580C; color: #FFAD85; }
+QPushButton[forgeToggle="true"][forgeUnwired="true"] { border-color: #D946EF; }
+QPushButton[forgeToggle="true"]:focus { background: #30343B; }
+QPushButton[forgeToggle="true"]:disabled { color: #7D8592; }
+"""
+
 
 def _kde_window_color() -> QColor | None:
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -23,6 +49,9 @@ def _kde_window_color() -> QColor | None:
 
 
 def apply_theme(app: QApplication, mode: str) -> None:
+    stylesheet = _WIDGET_STYLE
+    if mode == "forge":
+        stylesheet += _FORGE_STYLE
     hints = app.styleHints()
     if mode == "auto":
         if hints.colorScheme() != Qt.ColorScheme.Unknown:
@@ -34,8 +63,13 @@ def apply_theme(app: QApplication, mode: str) -> None:
             if platform_style is not None:
                 app.setStyle(platform_style)
                 app.setPalette(QPalette())
+            if app.styleSheet() != stylesheet:
+                app.setStyleSheet(stylesheet)
             return
         dark = window.lightness() < 128
+    elif mode == "forge":
+        dark = True
+        window = QColor("#141518")
     else:
         dark = mode == "dark"
         window = QColor("#202326" if dark else "#eff0f1")
@@ -43,15 +77,23 @@ def apply_theme(app: QApplication, mode: str) -> None:
     # The generic Linux platform plugin can ignore setColorScheme().
     if app.property("frameForgePlatformStyle") is None:
         app.setProperty("frameForgePlatformStyle", app.style().name())
-    app.setStyle("Fusion")
+    if app.style().name() != "fusion":
+        app.setStyle("Fusion")
     palette = QPalette(window)
     role = QPalette.ColorRole
     accent = QColor("#3daee9" if dark else "#1769a0")
+    base = QColor("#181b1e" if dark else "#ffffff")
+    if mode == "forge":
+        accent = QColor("#EA580C")
+        base = QColor("#1C1D22")
+        palette.setColor(role.Button, base)
     palette.setColor(role.Accent, accent)
     palette.setColor(role.Highlight, accent)
     palette.setColor(role.HighlightedText, QColor("#101316" if dark else "#ffffff"))
     palette.setColor(role.Link, accent)
-    palette.setColor(role.Base, QColor("#181b1e" if dark else "#ffffff"))
+    palette.setColor(role.Base, base)
     for text_role in (role.WindowText, role.Text, role.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, text_role, QColor("#92969a" if dark else "#72767a"))
     app.setPalette(palette)
+    if app.styleSheet() != stylesheet:
+        app.setStyleSheet(stylesheet)

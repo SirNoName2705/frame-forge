@@ -11,6 +11,7 @@ from PySide6.QtCore import QSettings, QSize
 
 from frame_forge.logger import get_logger
 from frame_forge.ui.i18n import SUPPORTED_LANGUAGES
+from frame_forge.ui.theme import DEFAULT_THEME, THEME_MODES
 
 log = get_logger("app_settings")
 DEFAULT_WINDOW_SIZE = (1360, 860)
@@ -20,7 +21,7 @@ MIN_WINDOW_SIZE = (640, 480)
 @dataclass(frozen=True, slots=True)
 class AppSettings:
     language: str = "en"
-    theme: str = "auto"
+    theme: str = DEFAULT_THEME
     window_width: int = DEFAULT_WINDOW_SIZE[0]
     window_height: int = DEFAULT_WINDOW_SIZE[1]
     send_comparison_to_vcam: bool = False
@@ -36,7 +37,7 @@ class AppSettings:
         return cls(
             send_comparison_to_vcam=raw.get("send_comparison_to_vcam") is True,
             language=language if isinstance(language, str) and language in SUPPORTED_LANGUAGES else "en",
-            theme=theme if theme in ("auto", "light", "dark") else "auto",
+            theme=theme if theme in THEME_MODES else DEFAULT_THEME,
             window_width=width if type(width) is int and width >= MIN_WINDOW_SIZE[0] else DEFAULT_WINDOW_SIZE[0],
             window_height=height if type(height) is int and height >= MIN_WINDOW_SIZE[1] else DEFAULT_WINDOW_SIZE[1],
         )
@@ -59,6 +60,8 @@ class AppSettingsStore:
         legacy = QSettings("Frame Forge", "Frame Forge")
         raw = {"language": legacy.value("language")}
         size = legacy.value("window_size")
+        if legacy.contains("language") or legacy.contains("window_size"):
+            raw["theme"] = "auto"
         if isinstance(size, QSize):
             raw.update(window_width=size.width(), window_height=size.height())
         settings = AppSettings.from_mapping(raw)

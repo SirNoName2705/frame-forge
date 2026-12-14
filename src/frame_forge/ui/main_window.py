@@ -415,7 +415,12 @@ class MainWindow(QMainWindow):
         self.language_combo.currentIndexChanged.connect(self._change_language)
         form.addRow(tr("Language"), self.language_combo)
         self.theme_combo = QComboBox()
-        for label, mode in ((tr("System default"), "auto"), (tr("Light"), "light"), (tr("Dark"), "dark")):
+        for label, mode in (
+            (tr("Forge"), "forge"),
+            (tr("System default"), "auto"),
+            (tr("Light"), "light"),
+            (tr("Dark"), "dark"),
+        ):
             self.theme_combo.addItem(label, mode)
         self.theme_combo.setCurrentIndex(self.theme_combo.findData(self._theme))
         self.theme_combo.currentIndexChanged.connect(self._change_theme)

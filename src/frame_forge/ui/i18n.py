@@ -1,7 +1,11 @@
 """Translate English desktop UI messages using the selected catalog."""
 
+from typing import NewType
+
 from frame_forge.ui.locales import ar, de, es, fr, hi, it, ja, ko, nl, pl, pt, ru, zh_hans
 from frame_forge.ui.locales import tr as tr_catalog
+
+UiText = NewType("UiText", str)
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
     "en": "English",
@@ -53,5 +57,5 @@ def current_language() -> str:
     return _language
 
 
-def tr(message: str) -> str:
-    return _CATALOGS[_language].get(message, message)
+def tr(message: str) -> UiText:
+    return UiText(_CATALOGS[_language].get(message, message))

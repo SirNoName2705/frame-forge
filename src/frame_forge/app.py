@@ -17,6 +17,7 @@ from frame_forge.effects.vfx_studio import preload_vfx_studio_session
 from frame_forge.logger import get_log_file_path, get_logger
 from frame_forge.runtime_env import ensure_nvidia_runtime_env
 from frame_forge.ui.i18n import SUPPORTED_LANGUAGES
+from frame_forge.ui.theme import THEME_MODES
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -25,8 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Local Linux/Wayland webcam control & real-time RTX video effects studio",
     )
     parser.add_argument("--language", choices=SUPPORTED_LANGUAGES, help="Override the saved desktop UI language (initially en)")
-    parser.add_argument("--theme", choices=("auto", "light", "dark"),
-                        help="Override the saved desktop GUI color scheme (initially auto)")
+    parser.add_argument("--theme", choices=THEME_MODES,
+                        help="Override the saved desktop GUI color scheme (initially forge)")
     parser.add_argument(
         "--headless",
         action="store_true",
