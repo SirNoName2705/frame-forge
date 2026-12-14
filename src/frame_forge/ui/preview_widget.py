@@ -7,7 +7,7 @@ from dataclasses import replace
 import numpy as np
 from PySide6.QtCore import QRect, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from frame_forge.presets import CropRect, clamp_int
 from frame_forge.ui.i18n import tr
@@ -23,7 +23,10 @@ class PreviewWidget(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setMinimumSize(480, 320)
+        self.setMinimumSize(320, 180)
+        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self._current_frame: np.ndarray | None = None
@@ -39,6 +42,21 @@ class PreviewWidget(QWidget):
         self._split_ratio = 0.5
         self._dragging_split = False
         self._badge_text: str = ""
+        self._source_message = ""
+
+    def heightForWidth(self, width: int) -> int:
+        return round(width * 9 / 16)
+
+    def set_overlay(self, overlay: QWidget) -> None:
+        overlay.setParent(self)
+        overlay.adjustSize()
+        overlay.move(10, 10)
+        overlay.raise_()
+
+    def set_source_message(self, message: str) -> None:
+        if message != self._source_message:
+            self._source_message = message
+            self.update()
 
     @property
     def split_ratio(self) -> float:
@@ -92,10 +110,12 @@ class PreviewWidget(QWidget):
     def _image_rect(self) -> QRect:
         if self._pixmap is None:
             return self.rect()
-        scaled = self._pixmap.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        viewport = self.size()
+        viewport.setHeight(min(viewport.height(), self.heightForWidth(viewport.width())))
+        scaled = self._pixmap.size().scaled(viewport, Qt.AspectRatioMode.KeepAspectRatio)
         return QRect(
-            (self.width() - scaled.width()) // 2,
-            (self.height() - scaled.height()) // 2,
+            (viewport.width() - scaled.width()) // 2,
+            (viewport.height() - scaled.height()) // 2,
             scaled.width(),
             scaled.height(),
         )
@@ -267,28 +287,33 @@ class PreviewWidget(QWidget):
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
-        if self._pixmap is None:
+        if self._pixmap is None or self._source_message:
             painter.setPen(Qt.GlobalColor.lightGray)
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, tr("Waiting for video…"))
+            painter.drawText(
+                self.rect().adjusted(16, 0, -16, 0),
+                Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWordWrap.value,
+                self._source_message or tr("Waiting for video…"),
+            )
             return
         rect = self._image_rect()
         painter.drawPixmap(rect, self._pixmap)
 
+        badge_y = rect.bottom() - 34
         if self._split_enabled and not self._editing and rect.width() > 40:
             pill_bg = QColor(16, 18, 22, 185)
-            painter.fillRect(QRect(rect.x() + 10, rect.y() + 10, 74, 24), pill_bg)
-            painter.fillRect(QRect(rect.x() + rect.width() - 84, rect.y() + 10, 74, 24), pill_bg)
+            painter.fillRect(QRect(rect.x() + 10, badge_y, 74, 24), pill_bg)
+            painter.fillRect(QRect(rect.x() + rect.width() - 84, badge_y, 74, 24), pill_bg)
             painter.setPen(QColor(235, 238, 245))
-            painter.drawText(QRect(rect.x() + 10, rect.y() + 10, 74, 24), Qt.AlignmentFlag.AlignCenter, tr("BEFORE"))
+            painter.drawText(QRect(rect.x() + 10, badge_y, 74, 24), Qt.AlignmentFlag.AlignCenter, tr("BEFORE"))
             painter.drawText(
-                QRect(rect.x() + rect.width() - 84, rect.y() + 10, 74, 24), Qt.AlignmentFlag.AlignCenter, tr("AFTER")
+                QRect(rect.x() + rect.width() - 84, badge_y, 74, 24), Qt.AlignmentFlag.AlignCenter, tr("AFTER")
             )
         elif self._badge_text and not self._editing:
             pill_bg = QColor(16, 18, 22, 195)
-            painter.fillRect(QRect(rect.x() + 10, rect.y() + 10, 140, 26), pill_bg)
+            painter.fillRect(QRect(rect.x() + 10, badge_y, 140, 26), pill_bg)
             painter.setPen(QColor(255, 215, 110))
             painter.drawText(
-                QRect(rect.x() + 10, rect.y() + 10, 140, 26), Qt.AlignmentFlag.AlignCenter, self._badge_text
+                QRect(rect.x() + 10, badge_y, 140, 26), Qt.AlignmentFlag.AlignCenter, self._badge_text
             )
 
         shown = self.active_crop

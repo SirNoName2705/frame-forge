@@ -37,11 +37,13 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
     QSpinBox,
+    QStyle,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -94,7 +96,7 @@ from frame_forge.presets import (
     V4L2Settings,
     list_available_relight_hdrs,
 )
-from frame_forge.ui.i18n import SUPPORTED_LANGUAGES, current_language, set_language, tr
+from frame_forge.ui.i18n import SUPPORTED_LANGUAGES, UiText, current_language, set_language, tr
 from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.preview_widget import PreviewWidget
 from frame_forge.ui.restart_dialog import prompt_restart
@@ -303,91 +305,30 @@ class MainWindow(QMainWindow):
     def _build_ui(self) -> None:
         root = QWidget()
         layout = QVBoxLayout(root)
-        top = QHBoxLayout()
-        layout.addLayout(top)
-        self.activate_button = QPushButton(tr("Activate"))
-        self.activate_button.setMinimumHeight(44)
-        self.activate_button.clicked.connect(lambda: self._toggle_active(not self.controller.is_active))
-        top.addWidget(self.activate_button)
-        self.status = QLabel(tr("Starting preview…"))
-        top.addWidget(self.status, 1)
-        self.preset_combo = QComboBox()
-        self.preset_combo.currentTextChanged.connect(self._load_preset)
-        top.addWidget(self.preset_combo)
-        for label, callback in (
-            (tr("Save"), lambda: self._save_preset()),
-            (tr("Save As…"), lambda: self._save_as()),
-            (tr("Delete"), lambda: self._delete_preset()),
-        ):
-            button = QPushButton(label)
-            button.clicked.connect(callback)
-            top.addWidget(button)
-        self._reload_presets(self.preset.name)
-
-        source_row = QHBoxLayout()
-        layout.addLayout(source_row)
-        source_row.addWidget(QLabel(tr("Input source")))
-        self.source_combo = QComboBox()
-        self.source_combo.addItem(tr("Live Camera"), "camera")
-        self.source_combo.addItem(tr("Sample Loop"), "sample_loop")
-        self.source_combo.currentIndexChanged.connect(self._change_source)
-        source_row.addWidget(self.source_combo)
-        self.samples_button = QPushButton(tr("Choose clips…"))
-        self.samples_button.clicked.connect(self._choose_samples)
-        source_row.addWidget(self.samples_button)
-        self.record_button = QPushButton()
-        self.record_duration_combo = QComboBox()
-        self.record_duration_combo.setAccessibleName(tr("Sample recording duration"))
-        for seconds in (5, 10, 20, 30, 60):
-            self.record_duration_combo.addItem(f"{seconds} s", seconds)
-        self.record_duration_combo.currentIndexChanged.connect(
-            lambda: self.record_button.setText(tr("Record {seconds}s Sample").format(seconds=self.record_duration_combo.currentData()))
-        )
-        self.record_duration_combo.setCurrentIndex(self.record_duration_combo.findData(10))
-        source_row.addWidget(self.record_duration_combo)
-        self.record_cancel = threading.Event()
-        self.record_thread = None
-        self.record_status = QLabel()
-        layout.addWidget(self.record_status)
-        self.record_finished.connect(self._record_done)
-        self.record_progress.connect(self._record_progress)
-        self.record_button.clicked.connect(self._record_sample)
-        source_row.addWidget(self.record_button)
-        source_row.addWidget(QLabel(tr("Preview")))
-        self.preview_mode_combo = QComboBox()
-        self.preview_mode_combo.addItem(tr("Effect Preview"), "processed")
-        self.preview_mode_combo.addItem(tr("Split Before / After"), "split")
-        self.preview_mode_combo.addItem(tr("Raw Source"), "raw")
-        self.preview_mode_combo.currentIndexChanged.connect(self._on_preview_mode_changed)
-        source_row.addWidget(self.preview_mode_combo)
-        self.mirror_preview = QCheckBox(tr("Mirror local preview"))
-        self.mirror_preview.setToolTip(tr("Mirror the preview only. Crop editing uses source coordinates."))
-        self.mirror_preview.toggled.connect(self._consume_latest_frame)
-        source_row.addWidget(self.mirror_preview)
-        self.before_hold_button = QPushButton(tr("Hold: Before"))
-        self.before_hold_button.setToolTip(tr("Press and hold to compare raw (Before) vs processed (After)"))
-        self.before_hold_button.pressed.connect(lambda: self._set_before_hold(True))
-        self.before_hold_button.released.connect(lambda: self._set_before_hold(False))
-        source_row.addWidget(self.before_hold_button)
-        self.edit_crop_button = QPushButton(tr("Edit Crop"))
-        self.edit_crop_button.setCheckable(True)
-        self.edit_crop_button.toggled.connect(self._set_crop_editing)
-        source_row.addWidget(self.edit_crop_button)
-        self.reset_crop_button = QPushButton(tr("Reset Crop"))
-        self.reset_crop_button.clicked.connect(self._reset_crop)
-        source_row.addWidget(self.reset_crop_button)
-
         body = QHBoxLayout()
         layout.addLayout(body, 1)
-        body.addWidget(self._preview, 3)
+        body.addLayout(self._build_preview_pane(), 1)
+
         self.tabs = QTabWidget()
-        self.tabs.setMinimumWidth(420)
-        body.addWidget(self.tabs, 2)
-        self._build_effects_tab()
-        self._build_lighting_tab()
+        self.tabs.setObjectName("forgeNavigation")
+        self.tabs.setIconSize(QSize(16, 16))
+        self.tabs.setFixedWidth(430)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self.tabs.tabBar().setExpanding(True)
+        body.addWidget(self.tabs)
+        effects = QWidget()
+        effect_layout = QVBoxLayout(effects)
+        effect_layout.setContentsMargins(0, 0, 0, 0)
+        effect_layout.addWidget(self._build_effects_tab())
+        effect_layout.addWidget(self._build_lighting_tab())
         self.vsr_tab = VsrTab(self.config.width, self.config.height)
         self.vsr_tab.changed.connect(lambda changes: self._update_effect(**changes))
-        self.tabs.addTab(self._wrap_scroll(self.vsr_tab), tr("VSR"))
+        effect_layout.addWidget(self.vsr_tab)
+        effect_layout.addStretch(1)
+        self._add_navigation_tab(
+            self._wrap_scroll(effects), tr("Effects"), "applications-graphics",
+            QStyle.StandardPixmap.SP_FileDialogDetailedView,
+        )
         self._build_camera_tab()
         self._build_audio_tab()
         self.models_setup = ModelsSetup(self.config)
@@ -397,10 +338,150 @@ class MainWindow(QMainWindow):
         self.models_setup.hdri_installed.connect(self._on_models_hdri_installed)
         self.ngc_key_changed.connect(self.models_setup.refresh_ngc_key_status)
         self._models_setup_tab = self._wrap_scroll(self.models_setup)
-        self.tabs.addTab(self._models_setup_tab, tr("Models && Setup"))
+        self._add_navigation_tab(
+            self._models_setup_tab, tr("Setup"), "system-software-install", QStyle.StandardPixmap.SP_DialogOpenButton
+        )
         self._build_settings_tab()
-        self.setCentralWidget(self._wrap_scroll(root))
+        layout.addWidget(self._build_master_bar())
+        self.setCentralWidget(root)
         self._update_capabilities()
+
+    def _build_preview_pane(self) -> QVBoxLayout:
+        preview_pane = QVBoxLayout()
+        preview_pane.addWidget(self._preview)
+        preview_controls = QFormLayout()
+        preview_controls.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        preview_pane.addLayout(preview_controls)
+        source_controls = QWidget()
+        source_row = QHBoxLayout(source_controls)
+        source_row.setContentsMargins(0, 0, 0, 0)
+        self.source_combo = QComboBox()
+        source_label = QLabel(tr("Input:"))
+        source_label.setBuddy(self.source_combo)
+        source_row.addWidget(source_label)
+        self.source_combo.addItem(tr("Live Camera"), "camera")
+        self.source_combo.addItem(tr("Sample Loop"), "sample_loop")
+        self.source_combo.currentIndexChanged.connect(self._change_source)
+        source_row.addWidget(self.source_combo)
+        self.samples_button = QPushButton(tr("Choose clip…"))
+        self.samples_button.clicked.connect(self._choose_samples)
+        source_row.addWidget(self.samples_button)
+        self.record_button = QPushButton(tr("Record sample"))
+        self.record_duration_combo = QComboBox()
+        self.record_duration_combo.setAccessibleName(tr("Sample recording duration"))
+        for seconds in (5, 10, 20, 30, 60):
+            self.record_duration_combo.addItem(tr("{seconds}s").format(seconds=seconds), seconds)
+        self.record_duration_combo.setCurrentIndex(self.record_duration_combo.findData(10))
+        source_row.addWidget(self.record_duration_combo)
+        self.record_cancel = threading.Event()
+        self.record_thread = None
+        self.record_status = QLabel()
+        self.record_status.setWordWrap(True)
+        self.record_finished.connect(self._record_done)
+        self.record_progress.connect(self._record_progress)
+        self.record_button.clicked.connect(self._record_sample)
+        source_row.addWidget(self.record_button)
+        source_row.addStretch(1)
+
+        self.preview_mode_combo = QComboBox(self._preview)
+        self.preview_mode_combo.setAccessibleName(tr("Preview mode"))
+        self.preview_mode_combo.setObjectName("forgePreviewMode")
+        self.preview_mode_combo.addItem(tr("Effect Preview"), "processed")
+        self.preview_mode_combo.addItem(tr("Split Compare"), "split")
+        self.preview_mode_combo.addItem(tr("Raw Input"), "raw")
+        self.preview_mode_combo.currentIndexChanged.connect(self._on_preview_mode_changed)
+        self._preview.set_overlay(self.preview_mode_combo)
+
+        tools_row = QHBoxLayout()
+        preview_controls.addRow(source_controls, tools_row)
+        self.edit_crop_button = QPushButton(tr("Edit crop"))
+        self.edit_crop_button.setCheckable(True)
+        self.edit_crop_button.toggled.connect(self._set_crop_editing)
+        tools_row.addWidget(self.edit_crop_button)
+        self.mirror_preview = QPushButton(tr("⇄ Mirror"))
+        self.mirror_preview.setCheckable(True)
+        self.mirror_preview.setToolTip(tr("Mirror the preview only. Crop editing uses source coordinates."))
+        self.mirror_preview.toggled.connect(self._consume_latest_frame)
+        tools_row.addWidget(self.mirror_preview)
+        self.before_hold_button = QPushButton(tr("Hold: Before"))
+        self.before_hold_button.setToolTip(tr("Press and hold to compare raw (Before) vs processed (After)"))
+        self.before_hold_button.pressed.connect(lambda: self._set_before_hold(True))
+        self.before_hold_button.released.connect(lambda: self._set_before_hold(False))
+        tools_row.addWidget(self.before_hold_button)
+        self.crop_text = QLabel()
+        self.crop_text.setAccessibleName(tr("Crop rectangle"))
+        tools_row.addWidget(self.crop_text)
+        tools_row.addStretch(1)
+
+        self.crop_tools = QWidget()
+        crop_row = QHBoxLayout(self.crop_tools)
+        crop_row.setContentsMargins(0, 0, 0, 0)
+        self.crop_enabled = QCheckBox(tr("Enable pre-crop"))
+        self.crop_enabled.toggled.connect(self._crop_toggle)
+        crop_row.addWidget(self.crop_enabled)
+        self.crop_lock = QCheckBox(tr("Lock 16:9 aspect ratio"))
+        self.crop_lock.toggled.connect(self._set_crop_lock)
+        crop_row.addWidget(self.crop_lock)
+        self.reset_crop_button = QPushButton(tr("Reset Crop"))
+        self.reset_crop_button.clicked.connect(self._reset_crop)
+        crop_row.addWidget(self.reset_crop_button)
+        crop_row.addStretch(1)
+        self.crop_tools.hide()
+        preview_pane.addWidget(self.crop_tools)
+        preview_pane.addWidget(self.record_status)
+        preview_pane.addStretch(1)
+        return preview_pane
+
+    def _add_navigation_tab(
+        self, page: QWidget, label: UiText, icon_name: str, fallback: QStyle.StandardPixmap
+    ) -> None:
+        icon = QIcon.fromTheme(icon_name)
+        if icon.isNull():
+            icon = self.style().standardIcon(fallback)
+        index = self.tabs.addTab(page, icon, label)
+        self.tabs.setTabToolTip(index, label)
+
+    def _build_master_bar(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("forgeMasterBar")
+        row = QHBoxLayout(bar)
+        icon = QLabel()
+        icon.setPixmap(self.windowIcon().pixmap(24, 24))
+        row.addWidget(icon)
+        brand = QLabel("FrameForge")
+        brand.setObjectName("forgeBrand")
+        row.addWidget(brand)
+        self.status = QLabel(tr("Starting preview…"))
+        row.addWidget(self.status)
+        row.addStretch(1)
+
+        self.preset_combo = QComboBox()
+        preset_label = QLabel(tr("Preset:"))
+        preset_label.setBuddy(self.preset_combo)
+        row.addWidget(preset_label)
+        self.preset_combo.setMinimumContentsLength(12)
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.preset_combo.currentTextChanged.connect(self._load_preset)
+        row.addWidget(self.preset_combo)
+        save = QPushButton(tr("Save"))
+        save.clicked.connect(lambda: self._save_preset())
+        row.addWidget(save)
+        more = QPushButton(tr("More"))
+        menu = QMenu(more)
+        menu.addAction(tr("Save As…"), lambda: self._save_as())
+        menu.addAction(tr("Delete"), lambda: self._delete_preset())
+        more.setMenu(menu)
+        row.addWidget(more)
+        self._reload_presets(self.preset.name)
+        row.addStretch(1)
+
+        self.activate_button = QPushButton(tr("Activate Virtual Camera"))
+        self.activate_button.setObjectName("forgeActivateCamera")
+        self.activate_button.setCheckable(True)
+        self.activate_button.setMinimumHeight(44)
+        self.activate_button.clicked.connect(lambda: self._toggle_active(not self.controller.is_active))
+        row.addWidget(self.activate_button)
+        return bar
 
     def _build_settings_tab(self) -> None:
         tab = QWidget()
@@ -496,7 +577,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(storage)
         layout.addStretch()
         self._settings_tab = self._wrap_scroll(tab)
-        self.tabs.addTab(self._settings_tab, tr("Settings"))
+        self._add_navigation_tab(
+            self._settings_tab, tr("Settings"), "preferences-system", QStyle.StandardPixmap.SP_FileDialogContentsView
+        )
 
     def open_ngc_key_settings(self) -> None:
         self.tabs.setCurrentWidget(self._settings_tab)
@@ -608,18 +691,9 @@ class MainWindow(QMainWindow):
         self._reset_window_geometry = self.normalGeometry().size()
         self.settings_store.update(window_width=DEFAULT_WINDOW_SIZE[0], window_height=DEFAULT_WINDOW_SIZE[1])
 
-    def _build_effects_tab(self) -> None:
+    def _build_effects_tab(self) -> QWidget:
         tab = QWidget()
         form = QFormLayout(tab)
-        self.crop_enabled = QCheckBox(tr("Enable pre-crop"))
-        self.crop_enabled.toggled.connect(self._crop_toggle)
-        form.addRow(self.crop_enabled)
-        self.crop_lock = QCheckBox(tr("Lock 16:9 aspect ratio"))
-        self.crop_lock.toggled.connect(self._set_crop_lock)
-        form.addRow(self.crop_lock)
-        self.crop_text = QLabel()
-        form.addRow(tr("Crop rectangle"), self.crop_text)
-
         outer_form = form
         self.eye_group = QGroupBox(tr("Eye Contact"))
         outer_form.addRow(self.eye_group)
@@ -695,9 +769,9 @@ class MainWindow(QMainWindow):
         form.addRow(tr("Fault mode"), self.fault_mode)
         self.fault_intensity = self._slider(0, 100, 85, lambda v: self._update_effect(fault_sim_intensity=v / 100))
         form.addRow(tr("Fault intensity"), self.fault_intensity)
-        self.tabs.addTab(self._wrap_scroll(tab), tr("Effects"))
+        return tab
 
-    def _build_lighting_tab(self) -> None:
+    def _build_lighting_tab(self) -> QWidget:
         tab = QWidget()
         vbox = QVBoxLayout(tab)
 
@@ -788,8 +862,7 @@ class MainWindow(QMainWindow):
         )
         self.reset_lighting_button.clicked.connect(self._reset_lighting_and_tune)
         vbox.addWidget(self.reset_lighting_button)
-        vbox.addStretch(1)
-        self.tabs.addTab(self._wrap_scroll(tab), tr("Lighting && Color"))
+        return tab
 
     @staticmethod
     def _slider(low: int, high: int, value: int, changed) -> QSlider:
@@ -853,7 +926,9 @@ class MainWindow(QMainWindow):
         self.profile_30fps_button = QPushButton(tr("Apply 30 FPS Profile"))
         self.profile_30fps_button.clicked.connect(self._apply_30fps_profile)
         form.addRow(self.profile_30fps_button)
-        self.tabs.addTab(self._wrap_scroll(tab), tr("Camera (V4L2)"))
+        self._add_navigation_tab(
+            self._wrap_scroll(tab), tr("Camera"), "camera-video", QStyle.StandardPixmap.SP_ComputerIcon
+        )
 
     def _build_camera_fields(self, specs: dict[str, CameraControl] | None) -> None:
         while self._camera_fields.rowCount():
@@ -929,7 +1004,9 @@ class MainWindow(QMainWindow):
         self.apply_audio_button.clicked.connect(self._apply_audio_hooks_now)
         btn_row.addWidget(self.apply_audio_button)
         form.addRow(btn_row)
-        self.tabs.addTab(self._wrap_scroll(tab), tr("Audio && Device Hooks"))
+        self._add_navigation_tab(
+            self._wrap_scroll(tab), tr("Audio"), "audio-volume-high", QStyle.StandardPixmap.SP_MediaVolume
+        )
 
     def _refresh_audio_choices(self) -> None:
         raw_out, raw_in = list_easyeffects_presets()
@@ -1361,6 +1438,9 @@ class MainWindow(QMainWindow):
 
     def _set_crop_editing(self, enabled: bool) -> None:
         self._editing_crop = enabled
+        if enabled:
+            self._holding_before = False
+        self.crop_tools.setVisible(enabled)
         blocker = QSignalBlocker(self.preview_mode_combo)
         shown_mode = "raw" if enabled else self._preview_mode
         self.preview_mode_combo.setCurrentIndex(max(self.preview_mode_combo.findData(shown_mode), 0))
@@ -1538,11 +1618,12 @@ class MainWindow(QMainWindow):
                 self.controller.activate(source_mode=mode, sample_path=sample_arg)
             else:
                 self.controller.deactivate(stop_preview=False)
-            self._refresh_status()
         except VirtualCameraUnavailableError as exc:
             self._show_virtual_camera_setup(exc.filename)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Frame Forge", str(exc))
+        finally:
+            self._refresh_status()
 
     def _show_virtual_camera_setup(self, device: str) -> None:
         dialog = QDialog(self)
@@ -1668,24 +1749,18 @@ class MainWindow(QMainWindow):
             _, _, width, height = self.preset.crop.clamp_to_frame(raw.shape[1], raw.shape[0])
             self.vsr_tab.show_scale(width, height)
         metrics = self.controller.get_metrics()
-        caps = self.controller.capabilities
-        eye_ok = bool(caps.eye_contact_available is True)
-        blur_ok = bool(caps.blur_available is True)
-        relight_ok = bool(getattr(caps, "relighting_available", False) is True)
-        capture_status = (
-            tr("No physical camera detected. Connect a USB camera or select Sample Loop.")
-            if metrics.camera_missing else f"{metrics.capture_fps:.1f} FPS · GPU {metrics.process_ms:.1f} ms"
-        )
         self.status.setText(
-            f"{capture_status} · "
-            + tr("Eye {eye} · Blur {blur} · Relight {relight} · VCam {vcam}").format(
-                eye=tr("ready") if eye_ok else tr("off"),
-                blur=tr("ready") if blur_ok else tr("off"),
-                relight=tr("ready") if relight_ok else tr("off"),
-                vcam=tr("ACTIVE") if metrics.active else tr("inactive"),
-            )
+            tr("{fps:.1f} FPS · GPU {gpu:.1f} ms").format(fps=metrics.capture_fps, gpu=metrics.process_ms)
         )
-        self.activate_button.setText(tr("Deactivate") if metrics.active else tr("Activate"))
+        camera_hint = tr("No physical camera detected. Connect a USB camera or select Sample Loop.")
+        self.status.setToolTip(camera_hint if metrics.camera_missing else "")
+        self._preview.set_source_message(camera_hint if metrics.camera_missing else "")
+        with QSignalBlocker(self.activate_button):
+            self.activate_button.setChecked(metrics.active)
+        self.activate_button.setText(
+            tr("● Virtual Camera LIVE") if metrics.active else tr("Activate Virtual Camera")
+        )
+        self.activate_button.setToolTip(tr("Deactivate Virtual Camera") if metrics.active else "")
         self.mic_level.setText(f"{metrics.mic_level_db:.1f} dB · {tr('SPEAKING') if metrics.mic_speaking else tr('quiet')}")
 
     def request_restart(self) -> None:

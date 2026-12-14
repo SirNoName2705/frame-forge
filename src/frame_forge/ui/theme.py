@@ -15,6 +15,30 @@ _WIDGET_STYLE = """
 """
 
 _FORGE_STYLE = """
+QFrame#forgeMasterBar {
+    background: #1C1D22;
+    border-top: 1px solid #393D45;
+}
+QLabel#forgeBrand { font-weight: bold; }
+QPushButton#forgeActivateCamera {
+    background: #C94C12;
+    border: 1px solid #EA580C;
+    border-radius: 4px;
+    color: #FFFFFF;
+    font-weight: bold;
+    padding: 0 16px;
+}
+QPushButton#forgeActivateCamera:hover, QPushButton#forgeActivateCamera:focus { background: #9D3609; }
+QPushButton#forgeActivateCamera:checked { background: #8A3410; }
+QComboBox#forgePreviewMode {
+    background: #1C1D22;
+    border: 1px solid #545864;
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+QTabWidget#forgeNavigation QTabBar::tab:selected {
+    border-bottom: 2px solid #EA580C;
+}
 QFrame[forgeCard="true"] {
     background: #1C1D22;
     border: 1px solid #393D45;
