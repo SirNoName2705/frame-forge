@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -104,7 +103,7 @@ from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.preview_widget import PreviewWidget
 from frame_forge.ui.restart_dialog import prompt_restart
 from frame_forge.ui.theme import apply_theme
-from frame_forge.ui.widgets import apply_feature_availability
+from frame_forge.ui.widgets import ForgeCard, apply_feature_availability
 
 log = get_logger("ui.main_window")
 
@@ -164,7 +163,7 @@ class MainWindow(QMainWindow):
         self.controller.register_preview_callback(self._on_raw_preview_frame, raw=True)
         self.controller.register_preview_callback(self._on_processed_preview_frame, raw=False)
         self._last_capabilities = None
-        self._show_unavailable = False
+        self._show_unavailable = self._settings.show_unavailable_features
         self._build_ui()
         self._sync_ui(refresh_audio=True)
         self._restore_window_size()
@@ -466,8 +465,8 @@ class MainWindow(QMainWindow):
     def _build_settings_tab(self) -> None:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        appearance = QGroupBox(tr("Appearance && Language"))
-        form = QFormLayout(appearance)
+        appearance = ForgeCard("appearance", tr("Appearance && Language"), toggleable=False)
+        form = self._add_card_form(appearance)
         self.language_combo = QComboBox()
         self.language_combo.setToolTip(tr("Language (after restart)"))
         for code, name in SUPPORTED_LANGUAGES.items():
@@ -489,8 +488,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(appearance)
 
         self._dotenv_path = resolve_dotenv_path(self.config.paths)
-        self.ngc_key_group = QGroupBox(tr("NVIDIA NGC API Key"))
-        ngc_layout = QVBoxLayout(self.ngc_key_group)
+        self.ngc_key_group = ForgeCard("ngc_key", tr("NVIDIA NGC API Key"), toggleable=False)
         ngc_hint = QLabel(
             tr(
                 "Used to download official NVIDIA Maxine SDK packages in Models & Setup. "
@@ -499,9 +497,11 @@ class MainWindow(QMainWindow):
         )
         ngc_hint.setTextFormat(Qt.TextFormat.PlainText)
         ngc_hint.setWordWrap(True)
-        ngc_layout.addWidget(ngc_hint)
+        self.ngc_key_group.add_widget(ngc_hint)
 
-        key_row = QHBoxLayout()
+        key_controls = QWidget()
+        key_row = QHBoxLayout(key_controls)
+        key_row.setContentsMargins(0, 0, 0, 0)
         self.ngc_key_input = QLineEdit()
         self.ngc_key_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.ngc_key_input.setPlaceholderText(tr("Enter NVIDIA NGC API key"))
@@ -511,13 +511,15 @@ class MainWindow(QMainWindow):
         self.ngc_key_show_button.setCheckable(True)
         self.ngc_key_show_button.toggled.connect(self._toggle_ngc_key_visibility)
         key_row.addWidget(self.ngc_key_show_button)
-        ngc_layout.addLayout(key_row)
+        self.ngc_key_group.add_widget(key_controls)
 
         self.ngc_key_remember = QCheckBox(tr("Remember key across restarts"))
         self.ngc_key_remember.setChecked(has_persisted_ngc_key(self._dotenv_path))
-        ngc_layout.addWidget(self.ngc_key_remember)
+        self.ngc_key_group.add_widget(self.ngc_key_remember)
 
-        action_row = QHBoxLayout()
+        key_actions = QWidget()
+        action_row = QHBoxLayout(key_actions)
+        action_row.setContentsMargins(0, 0, 0, 0)
         self.ngc_key_save_button = QPushButton(tr("Save Key"))
         self.ngc_key_save_button.clicked.connect(self._save_ngc_key)
         action_row.addWidget(self.ngc_key_save_button)
@@ -525,35 +527,55 @@ class MainWindow(QMainWindow):
         self.ngc_key_clear_button.clicked.connect(self._clear_ngc_key)
         action_row.addWidget(self.ngc_key_clear_button)
         action_row.addStretch(1)
-        ngc_layout.addLayout(action_row)
+        self.ngc_key_group.add_widget(key_actions)
 
         self.ngc_key_status = QLabel()
         self.ngc_key_status.setTextFormat(Qt.TextFormat.PlainText)
         self.ngc_key_status.setWordWrap(True)
-        ngc_layout.addWidget(self.ngc_key_status)
+        self.ngc_key_group.add_widget(self.ngc_key_status)
         self._refresh_ngc_key_status()
         layout.addWidget(self.ngc_key_group)
 
+        preview = ForgeCard("preview_output", tr("Preview && Output"), toggleable=False)
         self.send_comparison_to_vcam = QCheckBox(
             tr("Send Before/After comparison (Split and Hold: Before) to virtual camera")
+            .replace(" (", "\n(", 1)
         )
         self.send_comparison_to_vcam.setChecked(self._settings.send_comparison_to_vcam)
         self.send_comparison_to_vcam.toggled.connect(self._change_comparison_setting)
-        layout.addWidget(self.send_comparison_to_vcam)
+        preview.add_widget(self.send_comparison_to_vcam)
+        layout.addWidget(preview)
 
-        storage = QGroupBox(tr("Window && Storage"))
-        storage_layout = QVBoxLayout(storage)
+        debug = ForgeCard("ui_debug", tr("UI && Debug"), toggleable=False)
+        self.show_unavailable_features = QCheckBox(
+            tr("Show unavailable features as disabled\n(Debug / Preview UI)")
+        )
+        self.show_unavailable_features.setChecked(self._show_unavailable)
+        self.show_unavailable_features.toggled.connect(self.set_show_unavailable_features)
+        debug.add_widget(self.show_unavailable_features)
+        for field, label in (
+            ("hide_image_tune", tr("Hide Image Tune card")),
+            ("hide_kaputt", tr("Hide Kaputt card")),
+        ):
+            option = QCheckBox(label)
+            option.setObjectName(field)
+            option.setChecked(getattr(self._settings, field))
+            option.toggled.connect(partial(self._set_cpu_card_hidden, field))
+            debug.add_widget(option)
+        layout.addWidget(debug)
+
+        storage = ForgeCard("window_storage", tr("Window && Storage"), toggleable=False)
         note = QLabel(tr("Window size is saved automatically when closing Frame Forge."))
         note.setWordWrap(True)
-        storage_layout.addWidget(note)
+        storage.add_widget(note)
         reset_window = QPushButton(tr("Reset window size to default (1360 × 860)"))
         reset_window.clicked.connect(self._reset_window_size)
-        storage_layout.addWidget(reset_window)
+        storage.add_widget(reset_window)
         config_path = QLabel(tr("Config file: {path}").format(path=self.settings_store.path))
         config_path.setTextFormat(Qt.TextFormat.PlainText)
         config_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         config_path.setWordWrap(True)
-        storage_layout.addWidget(config_path)
+        storage.add_widget(config_path)
         layout.addWidget(storage)
         layout.addStretch()
         self._settings_tab = self._wrap_scroll(tab)
@@ -563,7 +585,18 @@ class MainWindow(QMainWindow):
 
     def open_ngc_key_settings(self) -> None:
         self.tabs.setCurrentWidget(self._settings_tab)
+        self.ngc_key_group.set_expanded(True)
+        self._settings_tab.ensureWidgetVisible(self.ngc_key_input)
         self.ngc_key_input.setFocus()
+
+    @staticmethod
+    def _add_card_form(card: ForgeCard) -> QFormLayout:
+        content = QWidget()
+        form = QFormLayout(content)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        card.add_widget(content)
+        return form
 
     def _toggle_ngc_key_visibility(self, show: bool) -> None:
         self.ngc_key_input.setEchoMode(QLineEdit.EchoMode.Normal if show else QLineEdit.EchoMode.Password)
@@ -725,9 +758,15 @@ class MainWindow(QMainWindow):
 
     def _build_camera_tab(self) -> None:
         tab = QWidget()
-        form = QFormLayout(tab)
+        layout = QVBoxLayout(tab)
+        device_card = ForgeCard("camera_device", tr("Camera Device"), toggleable=False)
+        form = self._add_card_form(device_card)
         cam_row = QHBoxLayout()
         self.camera_device_combo = QComboBox()
+        self.camera_device_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.camera_device_combo.setMinimumContentsLength(12)
         self.camera_device_combo.currentIndexChanged.connect(self._on_camera_device_changed)
         cam_row.addWidget(self.camera_device_combo, 1)
         cam_refresh = QPushButton("↻")
@@ -740,18 +779,22 @@ class MainWindow(QMainWindow):
         self.watchdog = QCheckBox(tr("USB Auto-Reconnect Watchdog"))
         self.watchdog.toggled.connect(self._set_watchdog)
         form.addRow(self.watchdog)
+        layout.addWidget(device_card)
+
+        controls_card = ForgeCard("camera_controls", tr("V4L2 Hardware Controls"), toggleable=False)
         self.v4l2_controls: dict[str, QSpinBox | QComboBox] = {}
         self._v4l2_timer = QTimer(self)
         self._v4l2_timer.setSingleShot(True)
         self._v4l2_timer.timeout.connect(self._apply_v4l2)
 
         self._control_specs: dict[str, CameraControl] | None = None
-        self._camera_fields = QFormLayout()
-        form.addRow(self._camera_fields)
+        self._camera_fields = self._add_card_form(controls_card)
         self._build_camera_fields(None)
         self.profile_30fps_button = QPushButton(tr("Apply 30 FPS Profile"))
         self.profile_30fps_button.clicked.connect(self._apply_30fps_profile)
-        form.addRow(self.profile_30fps_button)
+        controls_card.add_widget(self.profile_30fps_button)
+        layout.addWidget(controls_card)
+        layout.addStretch()
         self._add_navigation_tab(
             self._wrap_scroll(tab), tr("Camera"), "camera-video", QStyle.StandardPixmap.SP_ComputerIcon
         )
@@ -796,31 +839,41 @@ class MainWindow(QMainWindow):
 
     def _build_audio_tab(self) -> None:
         tab = QWidget()
-        form = QFormLayout(tab)
+        layout = QVBoxLayout(tab)
+        devices = ForgeCard("default_audio_devices", tr("System Default Audio Devices"), toggleable=False)
+        device_form = self._add_card_form(devices)
+        self.ee_card = ForgeCard("easyeffects_presets", tr("EasyEffects Presets"), toggleable=False)
+        preset_form = self._add_card_form(self.ee_card)
         self.ee_enabled = QCheckBox(tr("Switch EasyEffects presets"))
         self.ee_enabled.toggled.connect(self._on_audio_hooks_edited)
-        form.addRow(self.ee_enabled)
+        preset_form.addRow(self.ee_enabled)
         self.ee_output = QComboBox()
         self.ee_output.currentTextChanged.connect(self._on_audio_hooks_edited)
         self.ee_input = QComboBox()
         self.ee_input.currentTextChanged.connect(self._on_audio_hooks_edited)
-        form.addRow(tr("Output preset"), self.ee_output)
-        form.addRow(tr("Input preset"), self.ee_input)
-        if Path("/.dockerenv").exists() and resolve_easyeffects_cmd() is None:
-            for widget in (self.ee_enabled, self.ee_output, self.ee_input):
-                widget.setEnabled(False)
-            form.addRow(QLabel(tr("Host EasyEffects not reachable inside container.")))
+        preset_form.addRow(tr("Output preset"), self.ee_output)
+        preset_form.addRow(tr("Input preset"), self.ee_input)
+        self._ee_in_container = Path("/.dockerenv").exists()
+        self._ee_available = True
+        self._ee_unavailable_note = QLabel(tr("Host EasyEffects not reachable inside container."))
+        self._ee_unavailable_note.setWordWrap(True)
+        self.ee_card.add_widget(self._ee_unavailable_note)
 
         self.devices_enabled = QCheckBox(tr("Switch default audio devices"))
         self.devices_enabled.toggled.connect(self._on_audio_hooks_edited)
-        form.addRow(self.devices_enabled)
+        device_form.addRow(self.devices_enabled)
         self.audio_sink = QComboBox()
         self.audio_sink.currentTextChanged.connect(self._on_audio_hooks_edited)
         self.audio_source = QComboBox()
         self.audio_source.currentTextChanged.connect(self._on_audio_hooks_edited)
+        for combo in (self.ee_output, self.ee_input, self.audio_sink, self.audio_source):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
         self.audio_sink.setToolTip(tr("Changes the system-wide PipeWire output. Sample Loop clips are silent video."))
-        form.addRow(tr("System default speaker / headset (PipeWire)"), self.audio_sink)
-        form.addRow(tr("Input device"), self.audio_source)
+        device_form.addRow(tr("System default speaker / headset (PipeWire)"), self.audio_sink)
+        device_form.addRow(tr("Input device"), self.audio_source)
+        layout.addWidget(devices)
+        layout.addWidget(self.ee_card)
 
         btn_row = QHBoxLayout()
         refresh = QPushButton(tr("Refresh audio choices"))
@@ -829,12 +882,15 @@ class MainWindow(QMainWindow):
         self.apply_audio_button = QPushButton(tr("Apply audio hooks now"))
         self.apply_audio_button.clicked.connect(self._apply_audio_hooks_now)
         btn_row.addWidget(self.apply_audio_button)
-        form.addRow(btn_row)
+        layout.addLayout(btn_row)
+        layout.addStretch()
         self._add_navigation_tab(
             self._wrap_scroll(tab), tr("Audio"), "audio-volume-high", QStyle.StandardPixmap.SP_MediaVolume
         )
 
     def _refresh_audio_choices(self) -> None:
+        self._ee_available = not self._ee_in_container or resolve_easyeffects_cmd() is not None
+        self._update_audio_visibility()
         raw_out, raw_in = list_easyeffects_presets()
         output = [clean_easyeffects_preset_name(p) for p in raw_out if clean_easyeffects_preset_name(p)]
         input_ = [clean_easyeffects_preset_name(p) for p in raw_in if clean_easyeffects_preset_name(p)]
@@ -1346,7 +1402,22 @@ class MainWindow(QMainWindow):
     def set_show_unavailable_features(self, show: bool) -> None:
         if show != self._show_unavailable:
             self._show_unavailable = show
+            with QSignalBlocker(self.show_unavailable_features):
+                self.show_unavailable_features.setChecked(show)
+            self.settings_store.update(show_unavailable_features=show)
             self._update_capabilities(force=True)
+            self._update_audio_visibility()
+
+    def _set_cpu_card_hidden(self, field: str, hidden: bool) -> None:
+        self._settings = replace(self._settings, **{field: hidden})
+        self.settings_store.update(**{field: hidden})
+        self._update_effect_visibility()
+
+    def _update_audio_visibility(self) -> None:
+        self._ee_unavailable_note.setVisible(not self._ee_available)
+        apply_feature_availability(
+            self.ee_card, available=self._ee_available, show_unavailable_debug=self._show_unavailable
+        )
 
     def _update_capabilities(
         self, caps: EffectCapabilities | None = None, *, force: bool = False
@@ -1386,6 +1457,8 @@ class MainWindow(QMainWindow):
         self._update_effect_visibility()
 
     def _update_effect_visibility(self) -> None:
+        self.effect_cards["image_tune"].setVisible(not self._settings.hide_image_tune)
+        self.effect_cards["kaputt"].setVisible(not self._settings.hide_kaputt)
         any_visible = False
         for heading, cards in self._effect_sections:
             visible = any(not card.isHidden() for card in cards)

@@ -25,6 +25,9 @@ class AppSettings:
     window_width: int = DEFAULT_WINDOW_SIZE[0]
     window_height: int = DEFAULT_WINDOW_SIZE[1]
     send_comparison_to_vcam: bool = False
+    show_unavailable_features: bool = False
+    hide_image_tune: bool = False
+    hide_kaputt: bool = False
 
     @classmethod
     def from_mapping(cls, raw: object) -> "AppSettings":
@@ -36,6 +39,9 @@ class AppSettings:
         height = raw.get("window_height")
         return cls(
             send_comparison_to_vcam=raw.get("send_comparison_to_vcam") is True,
+            show_unavailable_features=raw.get("show_unavailable_features") is True,
+            hide_image_tune=raw.get("hide_image_tune") is True,
+            hide_kaputt=raw.get("hide_kaputt") is True,
             language=language if isinstance(language, str) and language in SUPPORTED_LANGUAGES else "en",
             theme=theme if theme in THEME_MODES else DEFAULT_THEME,
             window_width=width if type(width) is int and width >= MIN_WINDOW_SIZE[0] else DEFAULT_WINDOW_SIZE[0],

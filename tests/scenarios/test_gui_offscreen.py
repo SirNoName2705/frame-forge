@@ -18,6 +18,7 @@ from PySide6.QtCore import QLocale, QSettings, QSize, Qt, QTimer, QTranslator
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QInputDialog,
@@ -34,9 +35,11 @@ from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
-from frame_forge.ui.i18n import _CATALOGS, SUPPORTED_LANGUAGES
+from frame_forge.ui.i18n import _CATALOGS, SUPPORTED_LANGUAGES, tr
 from frame_forge.ui.main_window import MainWindow, run_gui
 from frame_forge.ui.restart_dialog import prompt_restart
+from frame_forge.ui.theme import apply_theme
+from frame_forge.ui.widgets import ForgeSliderRow, ForgeToggle
 
 
 def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch) -> None:
@@ -112,15 +115,12 @@ def legacy_settings(tmp_path, monkeypatch):
     return settings
 
 
-def _find_button(window: MainWindow, label: str) -> QPushButton:
+def _find_button(window: QWidget, label: str) -> QPushButton:
     return next(btn for btn in window.findChildren(QPushButton) if btn.text() == label)
 
 
-@pytest.mark.parametrize(("language", "mirror", "effects"), [
-    ("en", "Mirror local preview", "Effects"),
-    ("de", "Lokale Vorschau spiegeln", "Effekte"),
-])
-def test_main_window_offscreen_construct_apply_close(tmp_path, monkeypatch, language, mirror, effects) -> None:
+@pytest.mark.parametrize(("language", "effects"), [("en", "Effects"), ("de", "Effekte")])
+def test_main_window_offscreen_construct_apply_close(tmp_path, monkeypatch, language, effects) -> None:
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
@@ -130,16 +130,26 @@ def test_main_window_offscreen_construct_apply_close(tmp_path, monkeypatch, lang
     store = PresetStore(paths.presets_dir)
     preset = Preset()
     window = MainWindow(config, store, preset)
-    assert window.mirror_preview.text() == mirror
+    assert window.mirror_preview.text() == tr("⇄ Mirror")
     assert effects in [window.tabs.tabText(i) for i in range(window.tabs.count())]
     assert window.tabs.tabText(window.tabs.count() - 1) == {"en": "Settings", "de": "Einstellungen"}[language]
-    reset = window.reset_lighting_button
-    expected_label, expected_hdr = {
-        "en": ("Restore AI Relighting && Image Tune Defaults", "Daylight (Glasshouse)"),
-        "de": ("KI-Beleuchtung && Bildkorrektur auf Standard setzen", "Tageslicht (Gewächshaus)"),
-    }[language]
-    assert reset.text() == expected_label
-    assert f"{expected_hdr}, 65%" in reset.toolTip()
+    for card in (window.relight_card, window.effect_cards["image_tune"]):
+        assert card.isAncestorOf(_find_button(card, tr("Restore Defaults")))
+
+    assert window.relight_card.isHidden()
+    window.show_unavailable_features.click()
+    assert window.settings_store.load().show_unavailable_features
+    assert not window.relight_card.isHidden() and not window.relight_card.isEnabled()
+    hide_image_tune = window._settings_tab.findChild(QCheckBox, "hide_image_tune")
+    hide_kaputt = window._settings_tab.findChild(QCheckBox, "hide_kaputt")
+    hide_image_tune.click()
+    hide_kaputt.click()
+    assert window.effect_cards["image_tune"].isHidden() and window.effect_cards["kaputt"].isHidden()
+    assert window.settings_store.load().hide_image_tune and window.settings_store.load().hide_kaputt
+    window.set_show_unavailable_features(False)
+    assert not window.show_unavailable_features.isChecked()
+    assert window.relight_card.isHidden()
+
     assert window.source_combo.currentData() == "camera"
     window._load_preset(preset.name)
     window.close()
@@ -180,7 +190,7 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
                     (selector.itemData(i), selector.itemText(i)) for i in range(selector.count())
                 ] == list(SUPPORTED_LANGUAGES.items())
                 assert window.activate_button.text() == label
-                assert window.theme_combo.currentData() == overrides.get("theme", "auto")
+                assert window.theme_combo.currentData() == overrides.get("theme", "forge")
                 if next_language is not None:
                     shutdown = Mock(wraps=window.controller.shutdown)
                     monkeypatch.setattr(window.controller, "shutdown", shutdown)
@@ -206,11 +216,13 @@ def test_window_language_changes_on_next_launch(tmp_path, monkeypatch) -> None:
 
     languages = list(SUPPORTED_LANGUAGES)
     for code, next_code in zip(languages, languages[1:] + languages[:1], strict=True):
-        launch(code, _CATALOGS[code].get("Activate", "Activate"), next_code)
-    launch("de", "Aktivieren", language="de", theme="dark")
+        launch(code, _CATALOGS[code].get("Activate Virtual Camera", "Activate Virtual Camera"), next_code)
+    launch(
+        "de", _CATALOGS["de"].get("Activate Virtual Camera", "Activate Virtual Camera"), language="de", theme="dark"
+    )
     saved = yaml.safe_load(settings_path.read_text())
-    assert (saved["language"], saved["theme"]) == ("en", "auto")
-    launch("en", "Activate")
+    assert (saved["language"], saved["theme"]) == ("en", "forge")
+    launch("en", "Activate Virtual Camera")
 
 
 @pytest.mark.parametrize("change_theme", [False, True])
@@ -244,7 +256,7 @@ def test_window_language_restart_closes_then_reexecs(tmp_path, monkeypatch, chan
         assert window.record_cancel.is_set()
         shutdown.assert_called_once()
         assert window.settings_store.load().language == "de"
-        assert window.settings_store.load().theme == ("light" if change_theme else "auto")
+        assert window.settings_store.load().theme == ("light" if change_theme else "forge")
         return 0
 
     def execv(executable, arguments):
@@ -309,7 +321,7 @@ def test_window_size_is_restored_within_available_screen(tmp_path, monkeypatch) 
         available = window.screen().availableGeometry().size()
         frame = window.frameGeometry().size() - window.size()
         assert window.size() == QSize(1360, 860).boundedTo(available - frame)
-        chosen = window.size() - QSize(100, 100)
+        chosen = window.size() - QSize(0, 100)
         window.resize(chosen)
     finally:
         window.close()
@@ -324,10 +336,12 @@ def test_window_size_is_restored_within_available_screen(tmp_path, monkeypatch) 
     window = open_window()
     try:
         assert window.frameGeometry().size() == available
-        scroll = window.centralWidget()
-        scroll.ensureWidgetVisible(window.reset_crop_button)
+        scroll = window._effects_tab
+        window.tabs.setCurrentWidget(scroll)
+        window.pre_crop_card.set_expanded(True)
+        control = _find_button(window.pre_crop_card, tr("Reset Crop"))
+        scroll.ensureWidgetVisible(control)
         viewport = scroll.viewport()
-        control = window.reset_crop_button
         assert viewport.rect().contains(control.mapTo(viewport, control.rect().center()))
         window.resize(chosen)
         _find_button(window, "Reset window size to default (1360 × 860)").click()
@@ -345,7 +359,7 @@ def test_app_settings_migrates_qsettings_once(tmp_path, monkeypatch, legacy_sett
     paths = resolve_paths(local_dir_override=tmp_path / "local")
     assert paths.config_dir == tmp_path / "local" / "config"
     store = AppSettingsStore(paths.config_dir / "app.yaml")
-    expected = AppSettings(language="de", window_width=1200, window_height=720)
+    expected = AppSettings(language="de", theme="auto", window_width=1200, window_height=720)
     assert store.load() == expected
 
     def unexpected_qsettings(*_args):
@@ -389,9 +403,15 @@ def test_theme_changes_live_and_save(tmp_path, monkeypatch) -> None:
     window = MainWindow(config, PresetStore(paths.presets_dir), Preset())
     selector = window.theme_combo
     role = QPalette.ColorRole.Window
+    apply_theme(app, "auto")
     system_color = app.palette().color(role)
     try:
-        for mode, color in (("dark", "#202326"), ("light", "#eff0f1"), ("auto", system_color.name())):
+        for mode, color in (
+            ("dark", "#202326"),
+            ("light", "#eff0f1"),
+            ("forge", "#141518"),
+            ("auto", system_color.name()),
+        ):
             selector.setCurrentIndex(selector.findData(mode))
             assert app.palette().color(role).name() == color
             assert window.settings_store.load().theme == mode
@@ -432,7 +452,11 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
         mic_level_db=-60.0,
         mic_speaking=False,
     )
-    controller.capabilities = Mock(eye_contact_available=False, blur_available=False)
+    controller.capabilities = Mock(eye_contact_available=False, blur_available=False, vsr_available=True)
+    monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda _index: ("Mock RTX", (8, 6)))
+    monkeypatch.setattr(
+        "frame_forge.ui.main_window.is_feature_installed", lambda _paths, feature, _compute: feature.id == "vfx_denoising"
+    )
 
     config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent", width=1920, height=1080, fps=30)
     window = MainWindow(config, store, fancy, controller=controller)
@@ -450,17 +474,22 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
         assert window._get_v4l2_control_value("gamma") == 179
         assert window._get_v4l2_control_value("contrast") == 52
         assert window._get_v4l2_control_value("brightness") == -23
-        assert window.eye_enabled.isChecked() is True
-        assert not window.eye_enabled.isEnabled() and not window.blur_strength.isEnabled()
-        assert "Models & Setup" in window.eye_group.toolTip()
-        assert window.fault_enabled.isEnabled()
+        eye_toggle = next(
+            toggle for toggle in window.eye_contact_card.findChildren(ForgeToggle)
+            if toggle.accessibleName() == tr("Eye Contact")
+        )
+        assert window.eye_contact_card.is_active()
+        assert eye_toggle.isHidden() and not eye_toggle.isEnabled()
+        assert window.background_card.blur.isHidden() and not window.background_card.blur.isEnabled()
+        assert window.effect_cards["kaputt"].isEnabled()
         assert window.ee_output.currentText() == ""
         assert window.audio_source.currentText() == ""
 
         # Start -> immediate Save As without touching controls preserves every single setting
         controller.apply_preset.reset_mock()
         monkeypatch.setattr(QInputDialog, "getText", lambda *_a, **_kw: ("Fancy Eyes test", True))
-        _find_button(window, "Save As…").click()
+        next(action for action in _find_button(window, tr("More")).menu().actions()
+             if action.text() == tr("Save As…")).trigger()
         app.processEvents()
 
         controller.apply_preset.assert_not_called()
@@ -510,25 +539,26 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
         assert window._get_v4l2_control_value("saturation") == 84
         assert isinstance(V4L2Settings(), V4L2Settings)
 
-        # The regular VSR tab updates the running controller and persists both filters.
-        vsr = window.vsr_tab
-        vsr.vsr.setChecked(True)
-        vsr.position.setCurrentIndex(vsr.position.findData("early"))
-        vsr.quality.setCurrentIndex(vsr.quality.findData(23))
-        vsr.strength.setValue(73)
-        vsr.denoise.setChecked(True)
-        vsr.method.setCurrentIndex(vsr.method.findData("webcam"))
-        vsr.webcam_strength.setCurrentIndex(vsr.webcam_strength.findData(1))
+        # Super Resolution and Denoise both update the running controller and persist their settings.
+        vsr, denoise = window.super_resolution_card, window.denoise_card
+        vsr.set_active(True, emit=True)
+        vsr.position.set_value("early", emit=True)
+        vsr.profile.set_value("streaming", emit=True)
+        vsr.quality.set_value(23, emit=True)
+        vsr.strength.set_value(73, emit=True)
+        denoise.set_active(True, emit=True)
+        denoise.method.set_value("webcam", emit=True)
+        denoise.temporal_strength.set_value(1, emit=True)
         controller.update_effects.assert_called_with(window.preset.effects)
         assert window._save_as("VSR webcam")
         window._load_preset("Fancy Eyes test")
-        assert not vsr.vsr.isChecked() and not vsr.denoise.isChecked()
+        assert not vsr.is_active() and not denoise.is_active()
         window._load_preset("VSR webcam")
-        assert vsr.vsr.isChecked() and vsr.denoise.isChecked()
-        assert (vsr.position.currentData(), vsr.quality.currentData(), vsr.strength.value()) == (
+        assert vsr.is_active() and denoise.is_active()
+        assert (vsr.position.get_value(), vsr.quality.get_value(), vsr.strength.get_value()) == (
             "early", 23, 73
         )
-        assert (vsr.method.currentData(), vsr.webcam_strength.currentData()) == ("webcam", 1)
+        assert (denoise.method.get_value(), denoise.temporal_strength.get_value()) == ("webcam", 1)
     finally:
         window.close()
         app.processEvents()
@@ -622,7 +652,7 @@ def test_preview_raw_vs_processed_switch_coalescing_and_crop_restore(
         window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("processed"))
         app.processEvents()
         clean_crop = window._preview.current_frame.copy()
-        window.fault_enabled.setChecked(True)
+        window.effect_cards["kaputt"].set_active(True, emit=True)
         wait_preview(lambda f: f.shape == (120, 200, 3) and not np.array_equal(f, clean_crop))
 
         # Switching preview mode during a running raw recording leaves recorded raw frames & active effects untouched
@@ -670,7 +700,7 @@ def test_preview_raw_vs_processed_switch_coalescing_and_crop_restore(
         assert window.preview_mode_combo.currentData() == "raw"
 
         # 4. Sample Loop also supports Raw vs Effect Preview without disturbing effects or pipeline buffer
-        window.fault_enabled.setChecked(False)
+        window.effect_cards["kaputt"].set_active(False, emit=True)
         window.source_combo.setCurrentIndex(window.source_combo.findData("sample_loop"))
         window.preview_mode_combo.setCurrentIndex(window.preview_mode_combo.findData("processed"))
         wait_preview(lambda f: f.shape == (120, 200, 3) and int(f[5, 5, 0]) > 140 and int(f[5, 5, 2]) < 50)
@@ -771,7 +801,7 @@ def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
         p_mid = src_to_pt(960, 540)
         p_end = src_to_pt(1440, 840)
 
-        assert window.crop_lock.isChecked()
+        assert window.pre_crop_card.lock.is_active()
         QTest.mousePress(preview, Qt.MouseButton.LeftButton, pos=p_start)
         QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, pos=p_mid)
         for handle in ("east", "northwest"):
@@ -785,8 +815,8 @@ def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
             resized = window.preset.crop
             assert resized.width != crop.width and resized.width * 9 == resized.height * 16
 
-        window.reset_crop_button.click()
-        window.crop_lock.setChecked(False)
+        _find_button(window.pre_crop_card, tr("Reset Crop")).click()
+        window.pre_crop_card.lock.set_active(False, emit=True)
         QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p_start)
         QTest.mouseMove(preview, p_mid)
         app.processEvents()
@@ -896,7 +926,7 @@ def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
         assert buf_frame.shape == (nudged.height, nudged.width, 3)
 
         # 7. Reset Crop restores full 1920x1080 frame immediately
-        window.reset_crop_button.click()
+        _find_button(window.pre_crop_card, tr("Reset Crop")).click()
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
             app.processEvents()
@@ -916,6 +946,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.main_window.resolve_easyeffects_cmd", lambda: ["easyeffects"])
     monkeypatch.setattr(
         "frame_forge.ui.main_window.list_easyeffects_presets",
         lambda: (["1\tOutput_safe"], ["1\tSTT_clean_input"]),
@@ -946,6 +977,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(local_dir_override=tmp_path / "local")
     paths.ensure_dirs()
+    (paths.hdr_dir / "glasshouse_interior_1k.hdr").touch()
     store = PresetStore(paths.presets_dir)
     store.ensure_defaults()
     preset = store.load("Fancy Eyes")
@@ -971,7 +1003,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
     try:
         app.processEvents()
         window._refresh_status()
-        assert "Relight ready" in window.status.text()
+        assert not window.relight_card.isHidden() and window.relight_card.isEnabled()
 
         # Camera device dropdown starts on "auto" and switches live camera via controller.set_camera_device
         assert window.camera_device_combo.currentData() == "auto"
@@ -987,32 +1019,40 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         assert "Terra HD1080PC Camera Analog Stereo" in src_items
 
         # Select Terra camera mic specifically for the Eye Contact Mic Gate
-        terra_idx = window.mic_source_combo.findData("Terra HD1080PC Camera Analog Stereo")
-        assert terra_idx >= 1
         controller.apply_preset.reset_mock()
-        window.mic_source_combo.setCurrentIndex(terra_idx)
+        window.eye_contact_card.mic_source.set_value("Terra HD1080PC Camera Analog Stereo", emit=True)
         assert window.preset.effects.eye_contact_mic_source == "Terra HD1080PC Camera Analog Stereo"
         controller.apply_preset.assert_called_once_with(window.preset, run_audio_hooks=False)
 
         # Configure Studio Dim + AI Video Relighting + Image Tune
-        window.blur_mode_combo.setCurrentIndex(window.blur_mode_combo.findData("studio_dim"))
-        window.studio_dim_darkness.setValue(55)
-        window.relight_enabled.setChecked(True)
-        window.relight_hdr_combo.setCurrentIndex(window.relight_hdr_combo.findData("glasshouse"))
-        window.relight_alpha.setValue(48)
-        window.relight_pan.setValue(-60)
-        window.relight_brightness.setValue(120)
-        window.image_tune_enabled.setChecked(True)
-        window.shadow_lift.setValue(40)
-        window.color_temp.setValue(35)
-        window.sharpen_amount.setValue(50)
+        background, relight = window.background_card, window.relight_card
+        image_tune = window.effect_cards["image_tune"]
+        background.mode.set_value("studio_dim", emit=True)
+        background.darkness.set_value(55, emit=True)
+        relight.set_active(True, emit=True)
+        relight.asset.set_value("glasshouse", emit=True)
+        image_tune.set_active(True, emit=True)
 
-        assert window.relight_alpha_label.text() == "48%"
-        assert window.relight_pan_label.text() == "-60°"
-        assert window.relight_brightness_label.text() == "120%"
-        assert window.shadow_lift_label.text() == "40%"
-        assert window.color_temp_label.text() == "35"
-        assert window.sharpen_amount_label.text() == "50%"
+        def slider(card, label):
+            return next(row for row in card.findChildren(ForgeSliderRow)
+                        if any(child.text() == tr(label) for child in row.findChildren(QLabel)))
+
+        relight_alpha = slider(relight, "Relight mix")
+        relight_pan = slider(relight, "Light angle (pan)")
+        relight_brightness = slider(relight, "Subject brightness")
+        shadow_lift = slider(image_tune, "Shadow / Backlight lift")
+        color_temp = slider(image_tune, "Color temp (Cool↔Warm)")
+        sharpen = slider(image_tune, "Post-crop sharpen")
+        for row, value, readout in (
+            (relight_alpha, 48, "48%"),
+            (relight_pan, -60, "-60°"),
+            (relight_brightness, 120, "120%"),
+            (shadow_lift, 40, "40%"),
+            (color_temp, 35, "35"),
+            (sharpen, 50, "50%"),
+        ):
+            row.set_value(value, emit=True)
+            assert readout in [label.text() for label in row.findChildren(QLabel)]
 
         # Live audio hook switching with Terra HD1080PC Camera mic
         window.audio_source.setCurrentText("Terra HD1080PC Camera Analog Stereo")
@@ -1044,7 +1084,8 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         assert fx.sharpen_amount == pytest.approx(0.50)
 
         # Restore the defaults for both groups while preserving the rest of the preset.
-        window.reset_lighting_button.click()
+        _find_button(relight, tr("Restore Defaults")).click()
+        _find_button(image_tune, tr("Restore Defaults")).click()
         assert window.preset.effects == replace(
             fx,
             relight_enabled=False,
@@ -1057,9 +1098,9 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
             color_temp=0.0,
             sharpen_amount=0.0,
         )
-        assert window.relight_hdr_combo.currentData() == "glasshouse"
-        assert window.relight_alpha_label.text() == "65%"
-        assert window.shadow_lift_label.text() == "0%"
+        assert relight.asset.get_value() == "glasshouse"
+        assert relight_alpha.get_value() == 65
+        assert shadow_lift.get_value() == 0
     finally:
         window.close()
         app.processEvents()
@@ -1076,7 +1117,6 @@ def test_split_before_after_drag_and_hold_before_comparison(
 
     from frame_forge.pipeline import PipelineController, sources
     from frame_forge.presets import CropRect
-    from frame_forge.ui.i18n import tr
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr("frame_forge.ui.main_window.list_easyeffects_presets", lambda: ([], []))
@@ -1427,7 +1467,6 @@ def test_portable_model_setup_progress_and_outcomes(
 
     from frame_forge.effects.providers import Provider
     from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING, model_path
-    from frame_forge.ui.i18n import tr
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
@@ -1449,7 +1488,8 @@ def test_portable_model_setup_progress_and_outcomes(
     assert not panel.vfx_tab.core_card.recommended_button.isEnabled()
     assert not panel.ar_tab.core_card.recommended_button.isEnabled()
     assert panel.vfx_tab.notice_label.text().startswith("Not available on this device")
-    assert not window.blur_group.isEnabled()
+    assert window.background_card.blur.isHidden()
+    assert not window.background_card.blur.isEnabled()
     worker = tmp_path / "model-worker"
     worker.touch(mode=0o700)
     monkeypatch.setattr("frame_forge.ui.models_setup.sys.executable", str(worker))
@@ -1488,7 +1528,8 @@ def test_portable_model_setup_progress_and_outcomes(
     assert panel.cpu_status.text() == ready and panel.portable.text() == verify
     assert panel.status.text() == tr("CPU background model ready — you can enable Background Blur or Studio Dim in the Effects tab right away.")
     assert window.controller.capabilities.background_provider == Provider.PORTABLE_CPU_ONNX
-    assert window.controller.capabilities.blur_available and window.blur_group.isEnabled()
+    assert window.controller.capabilities.blur_available
+    assert not window.background_card.blur.isHidden() and window.background_card.blur.isEnabled()
     assert panel.log.isHidden() and not window.restart_requested
 
     run_worker("echo 'integrity check failed' >&2\nexit 1\n")
