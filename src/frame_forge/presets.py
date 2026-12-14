@@ -16,7 +16,7 @@ from frame_forge.config import (
     MAX_SAFE_FOCUS_ABSOLUTE,
 )
 from frame_forge.logger import get_logger
-from frame_forge.pipeline_spec import VSR_QUALITIES
+from frame_forge.pipeline_spec import VSR_DEBLUR_QUALITIES, VSR_DENOISE_QUALITIES, VSR_QUALITIES
 
 log = get_logger("presets")
 
@@ -264,11 +264,16 @@ class EffectsSettings:
     webcam_denoise_strength: int = 0
     denoise_quality: int = 10
     denoise_strength: float = 1.0
+    deblur_enabled: bool = False
+    deblur_position: str = "early"
+    deblur_quality: int = 12
+    deblur_strength: float = 1.0
 
     def sanitized(self) -> EffectsSettings:
         valid_blur_modes = {slug for slug, _ in BLUR_MODE_CHOICES}
         vsr_quality = int(self.vsr_quality)
         denoise_quality = int(self.denoise_quality)
+        deblur_quality = int(self.deblur_quality)
         return EffectsSettings(
             eye_contact_enabled=bool(self.eye_contact_enabled),
             eye_contact_alpha=clamp_float(self.eye_contact_alpha, 0.0, 1.0),
@@ -305,8 +310,14 @@ class EffectsSettings:
             denoise_enabled=bool(self.denoise_enabled),
             denoise_method="webcam" if self.denoise_method == "webcam" else "vsr",
             webcam_denoise_strength=clamp_int(self.webcam_denoise_strength, 0, 1),
-            denoise_quality=denoise_quality if denoise_quality in range(8, 12) else 10,
+            denoise_quality=denoise_quality if denoise_quality in VSR_DENOISE_QUALITIES else 10,
             denoise_strength=clamp_float(self.denoise_strength, 0.0, 1.0),
+            deblur_enabled=bool(self.deblur_enabled),
+            deblur_position=(
+                self.deblur_position if self.deblur_position in ("early", "late") else "early"
+            ),
+            deblur_quality=deblur_quality if deblur_quality in VSR_DEBLUR_QUALITIES else 12,
+            deblur_strength=clamp_float(self.deblur_strength, 0.0, 1.0),
         )
 
 
@@ -379,6 +390,13 @@ class Preset:
         effects = EffectsSettings(
             **{k: v for k, v in effects_raw.items() if k in EffectsSettings.__dataclass_fields__}
         )
+        if int(effects.vsr_quality) in VSR_DEBLUR_QUALITIES and "deblur_enabled" not in effects_raw:
+            effects.deblur_enabled = effects.vsr_enabled
+            effects.deblur_position = effects.vsr_position
+            effects.deblur_quality = effects.vsr_quality
+            effects.deblur_strength = effects.vsr_strength
+            effects.vsr_enabled = False
+            effects.vsr_quality = 3
         audio = AudioHookSettings(
             **{k: v for k, v in audio_raw.items() if k in AudioHookSettings.__dataclass_fields__}
         )

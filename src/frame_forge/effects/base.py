@@ -18,6 +18,17 @@ from frame_forge.effects.webcam_denoise import WebcamDenoiseEffect
 from frame_forge.presets import EffectsSettings
 
 
+_VSR_STAGE_SETTINGS = {
+    "_denoise": ("denoise_enabled", "denoise_method", "denoise_quality"),
+    "_deblur": ("deblur_enabled", "deblur_position", "deblur_quality"),
+    "_vsr": ("vsr_enabled", "vsr_position", "vsr_quality"),
+}
+
+
+def _fault_active(cfg: EffectsSettings) -> bool:
+    return cfg.fault_sim_enabled and cfg.fault_sim_intensity > 0.01
+
+
 def apply_eye_contact_settings(
     effect: EyeContactEffect, frame: np.ndarray, cfg: EffectsSettings, *, strict: bool = False
 ) -> np.ndarray:
@@ -72,6 +83,7 @@ class EffectCapabilities:
     vsr_available: bool = False
     vsr_fallback: str | None = None
     denoise_bypassed: bool = False
+    deblur_fallback: str | None = None
 
     @property
     def eye_contact_provider(self) -> Provider | None:
@@ -95,14 +107,16 @@ class EffectChain:
     ) -> None:
         self._settings = (initial_settings or EffectsSettings()).sanitized()
         self._settings_lock = threading.Lock()
+        self._pending_vsr_resets: set[str] = set()
         self._background_lock = threading.Lock()
         self._nvidia_dir = nvidia_dir
         self._gpu_id = gpu_id
         self._output_size = output_size
         self._closed = False
 
-        self._denoise = LiveVideoSuperResolution(nvidia_dir, gpu_id, isolate_denoise=True)
+        self._denoise = LiveVideoSuperResolution(nvidia_dir, gpu_id, isolate_same_size=True)
         self._webcam_denoise = WebcamDenoiseEffect(nvidia_dir, gpu_id)
+        self._deblur = LiveVideoSuperResolution(nvidia_dir, gpu_id, isolate_same_size=True)
         self._vsr = LiveVideoSuperResolution(nvidia_dir, gpu_id)
         self.eye_contact = EyeContactEffect(arsdk_dir=nvidia_dir / "arsdk", gpu_id=gpu_id)
         self.vfx_studio = VFXStudioEngine(nvidia_dir=nvidia_dir, gpu_id=gpu_id)
@@ -121,7 +135,7 @@ class EffectChain:
     def _capabilities(self) -> EffectCapabilities:
         fallback_available = self.blur is not None and self.blur.is_available
         settings = self._settings
-        fault_active = settings.fault_sim_enabled and settings.fault_sim_intensity > 0.01
+        fault_active = _fault_active(settings)
         denoise_bypassed = (
             self._webcam_denoise.bypassed if settings.denoise_method == "webcam" else self._denoise.fallback
         )
@@ -134,6 +148,9 @@ class EffectChain:
             vsr_available=vsr_runtime_installed(self._nvidia_dir),
             vsr_fallback=self._vsr.fallback if settings.vsr_enabled and not fault_active else None,
             denoise_bypassed=bool(settings.denoise_enabled and denoise_bypassed and not fault_active),
+            deblur_fallback=(
+                self._deblur.fallback if settings.deblur_enabled and not fault_active else None
+            ),
         )
 
     def reload_background_fallback(self) -> EffectCapabilities:
@@ -155,19 +172,42 @@ class EffectChain:
         """Atomically update effect settings for the very next frame (0 ms stream interruption)."""
         clean = settings.sanitized()
         with self._settings_lock:
+            previous = self._settings
+            if _fault_active(clean) and not _fault_active(previous):
+                self._pending_vsr_resets.update(_VSR_STAGE_SETTINGS)
+            for stage, fields in _VSR_STAGE_SETTINGS.items():
+                if any(getattr(clean, field) != getattr(previous, field) for field in fields):
+                    self._pending_vsr_resets.add(stage)
             self._settings = clean
+
+    def prepare_frame(self) -> EffectsSettings:
+        """Release dirty VSR stages on the capture thread, even while input is idle."""
+        with self._settings_lock:
+            cfg = self._settings
+            if not self._pending_vsr_resets:
+                return cfg
+            pending = self._pending_vsr_resets
+            self._pending_vsr_resets = set()
+        for stage in pending:
+            getattr(self, stage).reset()
+        return cfg
+
+    def release_vsr(self) -> None:
+        """Release VSR resources when the current run is interrupted."""
+        for stage in _VSR_STAGE_SETTINGS:
+            getattr(self, stage).reset()
 
     def process(self, frame: np.ndarray) -> np.ndarray:
         """Run enabled effects in order on a BGR uint8 frame."""
-        cfg = self._settings
-        return self.process_with_settings(frame, cfg)
+        return self.process_with_settings(frame, self.prepare_frame())
 
     def process_with_settings(
         self, frame: np.ndarray, cfg: EffectsSettings, *, reset_temporal: bool = False
     ) -> np.ndarray:
         """Process one frame using an immutable per-frame settings snapshot."""
         # When Fault Sim ('Kaputt') is active, skip GPU AI models to save power and maximize alibi look
-        if cfg.fault_sim_enabled and cfg.fault_sim_intensity > 0.01:
+        if _fault_active(cfg):
+            self.release_vsr()
             self._webcam_denoise.apply(frame, enabled=False, strength=cfg.webcam_denoise_strength)
             return self.fault_sim.apply(
                 frame,
@@ -190,44 +230,70 @@ class EffectChain:
             strength=cfg.webcam_denoise_strength,
             reset_temporal=reset_temporal,
         )
-        if cfg.vsr_position == "early":
-            out = self._apply_vsr(out, cfg)
+        pipeline_order = (
+            self._apply_early_vsr,
+            self._apply_eye_contact,
+            self._apply_background,
+            self._apply_late_vsr,
+            self._apply_image_tune,
+        )
+        for apply in pipeline_order:
+            out = apply(out, cfg)
+        return out
 
+    def _apply_eye_contact(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
         if cfg.eye_contact_enabled and cfg.eye_contact_alpha > 0.001:
-            out = apply_eye_contact_settings(self.eye_contact, out, cfg)
+            return apply_eye_contact_settings(self.eye_contact, frame, cfg)
+        return frame
 
+    def _apply_background(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
         if self.vfx_studio.blur_available:
-            out = apply_vfx_studio_settings(self.vfx_studio, out, cfg)
-        elif cfg.blur_enabled:
+            return apply_vfx_studio_settings(self.vfx_studio, frame, cfg)
+        if cfg.blur_enabled:
             with self._background_lock:
                 if self.blur is not None:
-                    out = self.blur.apply(
-                        out,
+                    return self.blur.apply(
+                        frame,
                         enabled=True,
                         strength=cfg.blur_strength,
                         mode=cfg.blur_mode,
                         studio_dim_darkness=cfg.studio_dim_darkness,
                     )
 
-        if cfg.vsr_position == "late":
-            out = self._apply_vsr(out, cfg)
+        return frame
 
+    def _apply_image_tune(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
         if cfg.image_tune_enabled:
-            out = apply_image_tune_settings(self.image_tune, out, cfg)
+            return apply_image_tune_settings(self.image_tune, frame, cfg)
+        return frame
 
-        return out
+    def _apply_early_vsr(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
+        return self._apply_vsr(frame, cfg, position="early")
 
-    def _apply_vsr(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
-        return self._vsr.apply(
-            frame,
-            enabled=cfg.vsr_enabled,
-            quality=cfg.vsr_quality,
-            strength=cfg.vsr_strength,
-            output_size=self._output_size,
-        )
+    def _apply_late_vsr(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
+        return self._apply_vsr(frame, cfg, position="late")
+
+    def _apply_vsr(self, frame: np.ndarray, cfg: EffectsSettings, *, position: str) -> np.ndarray:
+        if cfg.deblur_position == position:
+            frame = self._deblur.apply(
+                frame,
+                enabled=cfg.deblur_enabled,
+                quality=cfg.deblur_quality,
+                strength=cfg.deblur_strength,
+            )
+        if cfg.vsr_position == position:
+            frame = self._vsr.apply(
+                frame,
+                enabled=cfg.vsr_enabled,
+                quality=cfg.vsr_quality,
+                strength=cfg.vsr_strength,
+                output_size=self._output_size,
+            )
+        return frame
 
     def close(self) -> None:
         self._vsr.close()
+        self._deblur.close()
         self._denoise.close()
         self._webcam_denoise.close()
         with self._background_lock:

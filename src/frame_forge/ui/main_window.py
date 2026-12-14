@@ -41,7 +41,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSlider,
     QSpinBox,
     QStyle,
     QTabWidget,
@@ -67,14 +66,8 @@ from frame_forge.devices.audio_hooks import (
 from frame_forge.devices.camera_controls import CameraControl
 from frame_forge.devices.v4l2 import VirtualCameraUnavailableError, list_capture_cameras
 from frame_forge.effects.base import EffectCapabilities
-from frame_forge.integrations.polyhaven import (
-    SUPPORTED_HDRI_RESOLUTIONS,
-    PolyHavenError,
-    download_hdri,
-    fetch_hdri_offer,
-    is_offer_installed,
-)
 from frame_forge.logger import get_logger
+from frame_forge.models_catalog import FEATURE_PACKAGES, is_feature_installed
 from frame_forge.ngc_credentials import (
     get_session_ngc_key,
     has_persisted_ngc_key,
@@ -86,24 +79,36 @@ from frame_forge.ngc_credentials import (
 from frame_forge.pipeline import PipelineController
 from frame_forge.pipeline.controller import compose_comparison
 from frame_forge.presets import (
-    BLUR_MODE_CHOICES,
-    DEFAULT_RELIGHT_HDR,
-    RELIGHT_HDR_CHOICES,
     AudioHookSettings,
     CropRect,
     Preset,
     PresetStore,
     V4L2Settings,
-    list_available_relight_hdrs,
 )
+from frame_forge.ui.cards import (
+    EFFECT_CARD_ORDER,
+    BackgroundStudioCard,
+    DenoiseCard,
+    EyeContactCard,
+    FrameGenerationCard,
+    ImageTuneCard,
+    KaputtCard,
+    LensDeblurCard,
+    PreCropCard,
+    RelightingCard,
+    SuperResolutionCard,
+)
+from frame_forge.ui.cards.base import EffectCard
 from frame_forge.ui.i18n import SUPPORTED_LANGUAGES, UiText, current_language, set_language, tr
 from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.preview_widget import PreviewWidget
 from frame_forge.ui.restart_dialog import prompt_restart
 from frame_forge.ui.theme import apply_theme
-from frame_forge.ui.vsr import VsrTab
+from frame_forge.ui.widgets import apply_feature_availability
 
 log = get_logger("ui.main_window")
+
+_WEBCAM_DENOISE = next(feature for feature in FEATURE_PACKAGES if feature.id == "vfx_denoising")
 
 INSTALL_COMMAND = "curl -fsSL https://raw.githubusercontent.com/SirNoName2705/frame-forge/main/install.sh | bash"
 
@@ -159,6 +164,7 @@ class MainWindow(QMainWindow):
         self.controller.register_preview_callback(self._on_raw_preview_frame, raw=True)
         self.controller.register_preview_callback(self._on_processed_preview_frame, raw=False)
         self._last_capabilities = None
+        self._show_unavailable = False
         self._build_ui()
         self._sync_ui(refresh_audio=True)
         self._restore_window_size()
@@ -316,17 +322,9 @@ class MainWindow(QMainWindow):
         self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self.tabs.tabBar().setExpanding(True)
         body.addWidget(self.tabs)
-        effects = QWidget()
-        effect_layout = QVBoxLayout(effects)
-        effect_layout.setContentsMargins(0, 0, 0, 0)
-        effect_layout.addWidget(self._build_effects_tab())
-        effect_layout.addWidget(self._build_lighting_tab())
-        self.vsr_tab = VsrTab(self.config.width, self.config.height)
-        self.vsr_tab.changed.connect(lambda changes: self._update_effect(**changes))
-        effect_layout.addWidget(self.vsr_tab)
-        effect_layout.addStretch(1)
+        self._effects_tab = self._wrap_scroll(self._build_effects_tab())
         self._add_navigation_tab(
-            self._wrap_scroll(effects), tr("Effects"), "applications-graphics",
+            self._effects_tab, tr("Effects"), "applications-graphics",
             QStyle.StandardPixmap.SP_FileDialogDetailedView,
         )
         self._build_camera_tab()
@@ -408,26 +406,8 @@ class MainWindow(QMainWindow):
         self.before_hold_button.pressed.connect(lambda: self._set_before_hold(True))
         self.before_hold_button.released.connect(lambda: self._set_before_hold(False))
         tools_row.addWidget(self.before_hold_button)
-        self.crop_text = QLabel()
-        self.crop_text.setAccessibleName(tr("Crop rectangle"))
-        tools_row.addWidget(self.crop_text)
         tools_row.addStretch(1)
 
-        self.crop_tools = QWidget()
-        crop_row = QHBoxLayout(self.crop_tools)
-        crop_row.setContentsMargins(0, 0, 0, 0)
-        self.crop_enabled = QCheckBox(tr("Enable pre-crop"))
-        self.crop_enabled.toggled.connect(self._crop_toggle)
-        crop_row.addWidget(self.crop_enabled)
-        self.crop_lock = QCheckBox(tr("Lock 16:9 aspect ratio"))
-        self.crop_lock.toggled.connect(self._set_crop_lock)
-        crop_row.addWidget(self.crop_lock)
-        self.reset_crop_button = QPushButton(tr("Reset Crop"))
-        self.reset_crop_button.clicked.connect(self._reset_crop)
-        crop_row.addWidget(self.reset_crop_button)
-        crop_row.addStretch(1)
-        self.crop_tools.hide()
-        preview_pane.addWidget(self.crop_tools)
         preview_pane.addWidget(self.record_status)
         preview_pane.addStretch(1)
         return preview_pane
@@ -693,209 +673,55 @@ class MainWindow(QMainWindow):
 
     def _build_effects_tab(self) -> QWidget:
         tab = QWidget()
-        form = QFormLayout(tab)
-        outer_form = form
-        self.eye_group = QGroupBox(tr("Eye Contact"))
-        outer_form.addRow(self.eye_group)
-        form = QFormLayout(self.eye_group)
-        self.eye_enabled = QCheckBox(tr("Eye Contact"))
-        self.eye_enabled.toggled.connect(lambda value: self._update_effect(eye_contact_enabled=value))
-        form.addRow(self.eye_enabled)
-        self.lookaway = QCheckBox(tr("Allow natural lookaway"))
-        self.lookaway.toggled.connect(lambda value: self._update_effect(eye_contact_lookaway=value))
-        form.addRow(self.lookaway)
-        self.eye_alpha = self._slider(0, 100, 100, lambda v: self._update_effect(eye_contact_alpha=v / 100))
-        form.addRow(tr("Eye Contact strength"), self.eye_alpha)
-        self.mic_gate = QCheckBox(tr("Only while I am speaking (Mic Gate)"))
-        self.mic_gate.toggled.connect(lambda value: self._update_effect(eye_contact_mic_gate=value))
-        form.addRow(self.mic_gate)
+        layout = QVBoxLayout(tab)
 
-        mic_row = QHBoxLayout()
-        self.mic_source_combo = QComboBox()
-        self.mic_source_combo.currentIndexChanged.connect(self._on_mic_source_changed)
-        mic_row.addWidget(self.mic_source_combo, 1)
-        mic_refresh = QPushButton("↻")
-        mic_refresh.setFixedWidth(34)
-        mic_refresh.setToolTip(tr("Refresh PipeWire microphones"))
-        mic_refresh.clicked.connect(self._refresh_audio_choices)
-        mic_row.addWidget(mic_refresh)
-        form.addRow(tr("Mic Gate device"), mic_row)
-
-        self.mic_level = QLabel(tr("Mic: —"))
-        form.addRow(tr("Microphone"), self.mic_level)
-        self.mic_threshold = self._slider(
-            -70, -10, -38, lambda v: self._update_effect(eye_contact_mic_threshold_db=float(v))
-        )
-        form.addRow(tr("Mic threshold (dB)"), self.mic_threshold)
-        self.mic_hold = QSpinBox()
-        self.mic_hold.setRange(0, 10000)
-        self.mic_hold.setSuffix(" ms")
-        self.mic_hold.valueChanged.connect(lambda value: self._update_effect(eye_contact_mic_hold_ms=value))
-        form.addRow(tr("Speaking hold"), self.mic_hold)
-        self.mic_ramp = QSpinBox()
-        self.mic_ramp.setRange(0, 2000)
-        self.mic_ramp.setSuffix(" ms")
-        self.mic_ramp.valueChanged.connect(lambda value: self._update_effect(eye_contact_mic_ramp_ms=value))
-        form.addRow(tr("Alpha ramp"), self.mic_ramp)
-
-        self.blur_group = QGroupBox(tr("Background"))
-        outer_form.addRow(self.blur_group)
-        form = QFormLayout(self.blur_group)
-        self.blur_enabled = QCheckBox(tr("Background Effect (Blur / Studio Dim)"))
-        self.blur_enabled.toggled.connect(lambda value: self._update_effect(blur_enabled=value))
-        form.addRow(self.blur_enabled)
-        self.blur_mode_combo = QComboBox()
-        for slug, label in BLUR_MODE_CHOICES:
-            self.blur_mode_combo.addItem(tr(label), slug)
-        self.blur_mode_combo.currentIndexChanged.connect(self._on_blur_mode_changed)
-        form.addRow(tr("Background mode"), self.blur_mode_combo)
-        self.blur_strength = self._slider(0, 100, 65, lambda v: self._update_effect(blur_strength=v / 100))
-        form.addRow(tr("Blur strength"), self.blur_strength)
-        self.studio_dim_darkness = self._slider(
-            0, 85, 45, lambda v: self._update_effect(studio_dim_darkness=v / 100)
-        )
-        form.addRow(tr("Studio Dim darkness"), self.studio_dim_darkness)
-
-        form = outer_form
-        self.fault_enabled = QCheckBox(tr("Fault simulation (Kaputt)"))
-        self.fault_enabled.toggled.connect(lambda value: self._update_effect(fault_sim_enabled=value))
-        form.addRow(self.fault_enabled)
-        self.fault_mode = QComboBox()
-        for mode in ("freeze_glitch", "heavy_pixelation", "artifact_storm"):
-            self.fault_mode.addItem(tr(mode), mode)
-        self.fault_mode.currentIndexChanged.connect(
-            lambda: self._update_effect(fault_sim_mode=self.fault_mode.currentData())
-        )
-        form.addRow(tr("Fault mode"), self.fault_mode)
-        self.fault_intensity = self._slider(0, 100, 85, lambda v: self._update_effect(fault_sim_intensity=v / 100))
-        form.addRow(tr("Fault intensity"), self.fault_intensity)
-        return tab
-
-    def _build_lighting_tab(self) -> QWidget:
-        tab = QWidget()
-        vbox = QVBoxLayout(tab)
-
-        self.relight_group = QGroupBox(tr("NVIDIA AI Video Relighting (RTX VideoFX)"))
-        r_form = QFormLayout(self.relight_group)
-        self.relight_enabled = QCheckBox(tr("Enable AI Video Relighting"))
-        self.relight_enabled.toggled.connect(lambda value: self._update_effect(relight_enabled=value))
-        r_form.addRow(self.relight_enabled)
-
-        self.relight_hdr_combo = QComboBox()
-        self._refresh_relight_hdr_choices()
-        self.relight_hdr_combo.currentIndexChanged.connect(self._on_relight_hdr_changed)
-        r_form.addRow(tr("Environment HDRI"), self.relight_hdr_combo)
-
-        ph_row = QWidget()
-        ph_layout = QHBoxLayout(ph_row)
-        ph_layout.setContentsMargins(0, 0, 0, 0)
-        ph_layout.setSpacing(6)
-        self.polyhaven_id_input = QLineEdit()
-        self.polyhaven_id_input.setClearButtonEnabled(True)
-        self.polyhaven_id_input.setPlaceholderText(tr("Asset ID or polyhaven.com/a/… link"))
-        self.polyhaven_id_input.returnPressed.connect(self._on_fetch_polyhaven_hdri)
-        ph_layout.addWidget(self.polyhaven_id_input, 1)
-
-        self.polyhaven_res_combo = QComboBox()
-        for res in SUPPORTED_HDRI_RESOLUTIONS:
-            self.polyhaven_res_combo.addItem(res.upper(), res)
-        ph_layout.addWidget(self.polyhaven_res_combo)
-
-        self.polyhaven_fetch_button = QPushButton(tr("Fetch HDRI…"))
-        self.polyhaven_fetch_button.clicked.connect(self._on_fetch_polyhaven_hdri)
-        ph_layout.addWidget(self.polyhaven_fetch_button)
-        r_form.addRow(tr("Add Poly Haven HDRI"), ph_row)
-
-        self.polyhaven_attribution_label = QLabel(
-            tr('CC0 HDRIs powered by <a href="https://polyhaven.com">Poly Haven</a>')
-        )
-        self.polyhaven_attribution_label.setTextFormat(Qt.TextFormat.RichText)
-        self.polyhaven_attribution_label.setOpenExternalLinks(True)
-        r_form.addRow("", self.polyhaven_attribution_label)
-
-        self.relight_alpha, self.relight_alpha_label = self._slider_with_readout(
-            0, 100, 65, "%", lambda v: self._update_effect(relight_alpha=v / 100)
-        )
-        r_form.addRow(tr("Relight mix"), self._pair_row(self.relight_alpha, self.relight_alpha_label))
-
-        self.relight_pan, self.relight_pan_label = self._slider_with_readout(
-            -180, 180, 0, "°", lambda v: self._update_effect(relight_pan_deg=int(v))
-        )
-        r_form.addRow(tr("Light angle (pan)"), self._pair_row(self.relight_pan, self.relight_pan_label))
-
-        self.relight_brightness, self.relight_brightness_label = self._slider_with_readout(
-            50, 200, 100, "%", lambda v: self._update_effect(relight_brightness=v / 100)
-        )
-        r_form.addRow(tr("Subject brightness"), self._pair_row(self.relight_brightness, self.relight_brightness_label))
-        vbox.addWidget(self.relight_group)
-
-        tune_box = QGroupBox(tr("Image Tune (Backlight, Color && Sharpness)"))
-        t_form = QFormLayout(tune_box)
-        self.image_tune_enabled = QCheckBox(tr("Enable Image Tune"))
-        self.image_tune_enabled.toggled.connect(lambda value: self._update_effect(image_tune_enabled=value))
-        t_form.addRow(self.image_tune_enabled)
-
-        self.shadow_lift, self.shadow_lift_label = self._slider_with_readout(
-            0, 100, 0, "%", lambda v: self._update_effect(shadow_lift=v / 100)
-        )
-        t_form.addRow(tr("Shadow / Backlight lift"), self._pair_row(self.shadow_lift, self.shadow_lift_label))
-
-        self.color_temp, self.color_temp_label = self._slider_with_readout(
-            -100, 100, 0, "", lambda v: self._update_effect(color_temp=v / 100)
-        )
-        t_form.addRow(tr("Color temp (Cool↔Warm)"), self._pair_row(self.color_temp, self.color_temp_label))
-
-        self.sharpen_amount, self.sharpen_amount_label = self._slider_with_readout(
-            0, 100, 0, "%", lambda v: self._update_effect(sharpen_amount=v / 100)
-        )
-        t_form.addRow(tr("Post-crop sharpen"), self._pair_row(self.sharpen_amount, self.sharpen_amount_label))
-        vbox.addWidget(tune_box)
-
-        self.reset_lighting_button = QPushButton(tr("Restore AI Relighting && Image Tune Defaults"))
-        self.reset_lighting_button.setToolTip(
-            tr(
-                "Turns off AI Relighting and Image Tune in the current preset.\n"
-                "AI Relighting: Daylight (Glasshouse), 65% mix, 0° angle, 100% subject brightness.\n"
-                "Image Tune: 0% shadow lift, 0 color temperature, 0% sharpening.\n"
-                "Camera controls, other effects, crop and audio settings are kept."
+        self.pre_crop_card = PreCropCard()
+        self.pre_crop_card.active_changed.connect(self._crop_toggle)
+        self.pre_crop_card.lock_changed.connect(self._set_crop_lock)
+        self.pre_crop_card.reset_requested.connect(self._reset_crop)
+        self.denoise_card = DenoiseCard()
+        self.deblur_card = LensDeblurCard()
+        self.eye_contact_card = EyeContactCard()
+        self.eye_contact_card.mic_refresh_requested.connect(self._refresh_audio_choices)
+        self.background_card = BackgroundStudioCard(self.config.paths)
+        self.relight_card = RelightingCard(self.config.paths)
+        self.super_resolution_card = SuperResolutionCard(self.config.width, self.config.height)
+        self.effect_cards = {
+            card.card_id: card for card in (
+                self.pre_crop_card,
+                self.denoise_card,
+                self.deblur_card,
+                self.eye_contact_card,
+                self.background_card,
+                self.relight_card,
+                self.super_resolution_card,
+                ImageTuneCard(),
+                FrameGenerationCard(),
+                KaputtCard(),
             )
-        )
-        self.reset_lighting_button.clicked.connect(self._reset_lighting_and_tune)
-        vbox.addWidget(self.reset_lighting_button)
+        }
+        self._effect_sections = []
+        for title, card_ids in EFFECT_CARD_ORDER:
+            heading = QLabel(tr(title))
+            heading.setObjectName("forgeEffectSection")
+            layout.addWidget(heading)
+            cards = [self.effect_cards[card_id] for card_id in card_ids]
+            self._effect_sections.append((heading, cards))
+            for card in cards:
+                layout.addWidget(card)
+                if isinstance(card, EffectCard):
+                    card.changed.connect(self._on_effect_card_edit)
+        layout.addStretch(1)
         return tab
 
-    @staticmethod
-    def _slider(low: int, high: int, value: int, changed) -> QSlider:
-        slider = QSlider(Qt.Orientation.Horizontal)
-        slider.setRange(low, high)
-        slider.setValue(value)
-        slider.valueChanged.connect(changed)
-        return slider
+    def _on_effect_card_edit(self, changes: dict) -> None:
+        self._update_effect(**changes)
+        self._sync_effect_cards()
 
-    @staticmethod
-    def _slider_with_readout(low: int, high: int, value: int, suffix: str, changed) -> tuple[QSlider, QLabel]:
-        label = QLabel(f"{value}{suffix}")
-        label.setMinimumWidth(46)
-        label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        slider = QSlider(Qt.Orientation.Horizontal)
-        slider.setRange(low, high)
-        slider.setValue(value)
-
-        def _on_val(v: int) -> None:
-            label.setText(f"{v}{suffix}")
-            changed(v)
-
-        slider.valueChanged.connect(_on_val)
-        return slider, label
-
-    @staticmethod
-    def _pair_row(slider: QSlider, readout: QLabel) -> QWidget:
-        box = QWidget()
-        row = QHBoxLayout(box)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(slider, 1)
-        row.addWidget(readout)
-        return box
+    def _sync_effect_cards(self) -> None:
+        for card in self.effect_cards.values():
+            if isinstance(card, EffectCard):
+                card.sync(self.preset.effects)
 
     def _build_camera_tab(self) -> None:
         tab = QWidget()
@@ -1044,24 +870,7 @@ class MainWindow(QMainWindow):
             cur_source if cur_source in source_names else "",
             allow_empty=True,
         )
-        self._fill_mic_source_combo(sources, self.preset.effects.eye_contact_mic_source)
-
-    def _fill_mic_source_combo(self, sources, selected_source: str) -> None:
-        blocker = QSignalBlocker(self.mic_source_combo)
-        self.mic_source_combo.clear()
-        self.mic_source_combo.addItem(tr("System Default Microphone"), "")
-        clean_selected = clean_pipewire_device_label(selected_source)
-        matched_idx = 0
-        for node in sources:
-            suffix = tr(" (default)") if node.is_default else ""
-            self.mic_source_combo.addItem(f"{node.name}{suffix}", node.name)
-            if clean_selected and node.name.lower() == clean_selected.lower():
-                matched_idx = self.mic_source_combo.count() - 1
-        if clean_selected and matched_idx == 0:
-            self.mic_source_combo.addItem(clean_selected, clean_selected)
-            matched_idx = self.mic_source_combo.count() - 1
-        self.mic_source_combo.setCurrentIndex(matched_idx)
-        del blocker
+        self.eye_contact_card.set_mic_sources(sources)
 
     @staticmethod
     def _fill_combo(combo: QComboBox, values: list[str], current: str = "", allow_empty: bool = False) -> None:
@@ -1072,14 +881,6 @@ class MainWindow(QMainWindow):
         if current and combo.findText(current) < 0:
             combo.addItem(current)
         idx = combo.findText(current)
-        if idx >= 0:
-            combo.setCurrentIndex(idx)
-        del blocker
-
-    @staticmethod
-    def _select_combo_data(combo: QComboBox, data_value: object) -> None:
-        blocker = QSignalBlocker(combo)
-        idx = combo.findData(data_value)
         if idx >= 0:
             combo.setCurrentIndex(idx)
         del blocker
@@ -1121,13 +922,9 @@ class MainWindow(QMainWindow):
 
     def _sync_crop_ui(self) -> None:
         crop = self.preset.crop
-        blocker = QSignalBlocker(self.crop_enabled)
-        self.crop_enabled.setChecked(crop.enabled)
-        del blocker
-        with QSignalBlocker(self.crop_lock):
-            self.crop_lock.setChecked(crop.lock_aspect)
-        self.crop_text.setText(f"x={crop.x}, y={crop.y}, {crop.width}×{crop.height}")
+        self.pre_crop_card.sync(crop)
         self._preview.set_crop(crop, self._editing_crop)
+        self._update_scale()
 
     def _sync_audio_ui(self, refresh_choices: bool = False) -> None:
         hooks = self.preset.audio_hooks
@@ -1151,83 +948,19 @@ class MainWindow(QMainWindow):
             if combo in (self.audio_sink, self.audio_source) and current not in existing:
                 current = ""
             self._fill_combo(combo, existing, current, allow_empty=True)
-        # Sync Mic Gate combo selection without re-querying wpctl
-        blocker = QSignalBlocker(self.mic_source_combo)
-        target_mic = clean_pipewire_device_label(self.preset.effects.eye_contact_mic_source)
-        idx = self.mic_source_combo.findData(target_mic)
-        if idx < 0 and target_mic:
-            self.mic_source_combo.addItem(target_mic, target_mic)
-            idx = self.mic_source_combo.count() - 1
-        self.mic_source_combo.setCurrentIndex(max(idx, 0))
-        del blocker
 
     def _sync_ui(self, refresh_audio: bool = False) -> None:
-        preset = self.preset
-        fx = preset.effects
-        self.vsr_tab.sync(fx)
-        for widget, value in (
-            (self.eye_enabled, fx.eye_contact_enabled),
-            (self.lookaway, fx.eye_contact_lookaway),
-            (self.mic_gate, fx.eye_contact_mic_gate),
-            (self.blur_enabled, fx.blur_enabled),
-            (self.relight_enabled, fx.relight_enabled),
-            (self.image_tune_enabled, fx.image_tune_enabled),
-            (self.fault_enabled, fx.fault_sim_enabled),
-        ):
-            blocker = QSignalBlocker(widget)
-            widget.setChecked(value)
-            del blocker
-        for widget, value in (
-            (self.eye_alpha, round(fx.eye_contact_alpha * 100)),
-            (self.blur_strength, round(fx.blur_strength * 100)),
-            (self.studio_dim_darkness, round(fx.studio_dim_darkness * 100)),
-            (self.fault_intensity, round(fx.fault_sim_intensity * 100)),
-            (self.mic_threshold, round(fx.eye_contact_mic_threshold_db)),
-            (self.mic_hold, fx.eye_contact_mic_hold_ms),
-            (self.mic_ramp, fx.eye_contact_mic_ramp_ms),
-        ):
-            blocker = QSignalBlocker(widget)
-            widget.setValue(value)
-            del blocker
-        for slider, readout, value, suffix in (
-            (self.relight_alpha, self.relight_alpha_label, round(fx.relight_alpha * 100), "%"),
-            (self.relight_pan, self.relight_pan_label, int(fx.relight_pan_deg), "°"),
-            (self.relight_brightness, self.relight_brightness_label, round(fx.relight_brightness * 100), "%"),
-            (self.shadow_lift, self.shadow_lift_label, round(fx.shadow_lift * 100), "%"),
-            (self.color_temp, self.color_temp_label, round(fx.color_temp * 100), ""),
-            (self.sharpen_amount, self.sharpen_amount_label, round(fx.sharpen_amount * 100), "%"),
-        ):
-            blocker = QSignalBlocker(slider)
-            slider.setValue(value)
-            del blocker
-            readout.setText(f"{value}{suffix}")
-
-        self._select_combo_data(self.blur_mode_combo, fx.blur_mode)
-        self._refresh_relight_hdr_choices()
-        self._select_combo_data(self.relight_hdr_combo, fx.relight_hdr)
-        self._select_combo_data(self.fault_mode, fx.fault_sim_mode)
-        blocker = QSignalBlocker(self.watchdog)
-        self.watchdog.setChecked(preset.usb_auto_reconnect)
-        del blocker
+        self.eye_contact_card.reset_preview()
+        self.background_card.reset_preview_mode()
+        self.super_resolution_card.reset_preview_mode()
+        self._sync_effect_cards()
+        with QSignalBlocker(self.watchdog):
+            self.watchdog.setChecked(self.preset.usb_auto_reconnect)
         self._sync_crop_ui()
         if refresh_audio:
             self._refresh_camera_choices(inspect=False)
         self._sync_audio_ui(refresh_choices=refresh_audio)
         self._sync_v4l2_ui()
-
-    def _refresh_relight_hdr_choices(self) -> None:
-        paths = self.config.paths
-        choices = list_available_relight_hdrs(paths.vfxsdk_dir / "hdr")
-        choices.update(list_available_relight_hdrs(paths.hdr_dir))
-        blocker = QSignalBlocker(self.relight_hdr_combo)
-        current = str(self.relight_hdr_combo.currentData() or self.preset.effects.relight_hdr or DEFAULT_RELIGHT_HDR)
-        self.relight_hdr_combo.clear()
-        for slug, (label, _filename) in choices.items():
-            display = tr(label) if slug in RELIGHT_HDR_CHOICES else label
-            self.relight_hdr_combo.addItem(display, slug)
-        target = current if current in choices else DEFAULT_RELIGHT_HDR
-        self._select_combo_data(self.relight_hdr_combo, target)
-        del blocker
 
     def _refresh_camera_choices(self, *, inspect: bool = True) -> None:
         blocker = QSignalBlocker(self.camera_device_combo)
@@ -1278,118 +1011,9 @@ class MainWindow(QMainWindow):
         if "eye_contact_mic_gate" in changes or "eye_contact_mic_source" in changes:
             self.controller.apply_preset(self.preset, run_audio_hooks=False)
 
-    def _on_mic_source_changed(self, _index: int = 0) -> None:
-        data = self.mic_source_combo.currentData()
-        self._update_effect(eye_contact_mic_source=str(data or ""))
-
-    def _on_blur_mode_changed(self, _index: int = 0) -> None:
-        mode = str(self.blur_mode_combo.currentData() or "bokeh")
-        self._update_effect(blur_mode=mode)
-
-    def _on_relight_hdr_changed(self, _index: int = 0) -> None:
-        slug = str(self.relight_hdr_combo.currentData() or DEFAULT_RELIGHT_HDR)
-        self._update_effect(relight_hdr=slug)
-
-    def _on_fetch_polyhaven_hdri(self) -> None:
-        raw = self.polyhaven_id_input.text().strip()
-        if not raw:
-            QMessageBox.information(
-                self,
-                tr("Poly Haven HDRI"),
-                tr("Enter a Poly Haven HDRI ID (for example studio_small_09) or link first."),
-            )
-            return
-
-        resolution = str(self.polyhaven_res_combo.currentData() or "1k")
-        hdr_dir = self.config.paths.hdr_dir
-
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            offer = fetch_hdri_offer(raw, resolution=resolution)
-            already_installed = is_offer_installed(offer, hdr_dir) or is_offer_installed(
-                offer, self.config.paths.vfxsdk_dir / "hdr"
-            )
-        except PolyHavenError as exc:
-            log.warning("Poly Haven HDRI lookup failed for %r (%s): %s", raw, resolution, exc)
-            QMessageBox.warning(
-                self,
-                tr("Poly Haven HDRI"),
-                tr("Could not download Poly Haven HDRI:\n{error}").format(error=str(exc)),
-            )
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-
-        if already_installed:
-            self._refresh_relight_hdr_choices()
-            self._select_combo_data(self.relight_hdr_combo, offer.choice_slug)
-            self._update_effect(relight_hdr=offer.choice_slug)
-            self.polyhaven_id_input.clear()
-            QMessageBox.information(
-                self,
-                tr("Poly Haven HDRI"),
-                tr("This HDRI is already installed locally and has been selected: {name}").format(
-                    name=offer.display_label
-                ),
-            )
-            return
-
-        answer = QMessageBox.question(
-            self,
-            tr("Poly Haven HDRI"),
-            tr(
-                'Download HDRI "{name}" ({resolution}) from Poly Haven (CC0)?\n\n'
-                "Download size: {mib} MiB ({bytes} bytes)"
-            ).format(
-                name=offer.name,
-                resolution=offer.resolution.upper(),
-                mib=f"{offer.size_mib:.2f}",
-                bytes=f"{offer.size_bytes:,}",
-            ),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            download_hdri(offer, hdr_dir)
-        except PolyHavenError as exc:
-            log.warning("Poly Haven HDRI download failed for %s: %s", offer.filename, exc)
-            QMessageBox.warning(
-                self,
-                tr("Poly Haven HDRI"),
-                tr("Could not download Poly Haven HDRI:\n{error}").format(error=str(exc)),
-            )
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-
-        self._refresh_relight_hdr_choices()
-        self.models_setup.refresh_hdri_status()
-        self._select_combo_data(self.relight_hdr_combo, offer.choice_slug)
-        self._update_effect(relight_hdr=offer.choice_slug)
-        self.polyhaven_id_input.clear()
-
     def _on_models_hdri_installed(self, choice_slug: str) -> None:
-        self._refresh_relight_hdr_choices()
-        self._select_combo_data(self.relight_hdr_combo, choice_slug)
-        self._update_effect(relight_hdr=choice_slug)
-
-    def _reset_lighting_and_tune(self) -> None:
-        self._update_effect(
-            relight_enabled=False,
-            relight_alpha=0.65,
-            relight_hdr=DEFAULT_RELIGHT_HDR,
-            relight_pan_deg=0,
-            relight_brightness=1.0,
-            image_tune_enabled=False,
-            shadow_lift=0.0,
-            color_temp=0.0,
-            sharpen_amount=0.0,
-        )
-        self._sync_ui(refresh_audio=False)
+        self.relight_card.refresh_assets()
+        self._on_effect_card_edit({"relight_hdr": choice_slug})
 
     def _set_crop_lock(self, locked: bool) -> None:
         crop = replace(self.preset.crop, lock_aspect=locked)
@@ -1440,7 +1064,6 @@ class MainWindow(QMainWindow):
         self._editing_crop = enabled
         if enabled:
             self._holding_before = False
-        self.crop_tools.setVisible(enabled)
         blocker = QSignalBlocker(self.preview_mode_combo)
         shown_mode = "raw" if enabled else self._preview_mode
         self.preview_mode_combo.setCurrentIndex(max(self.preview_mode_combo.findData(shown_mode), 0))
@@ -1720,34 +1343,68 @@ class MainWindow(QMainWindow):
     def _reload_background_fallback(self) -> None:
         self._update_capabilities(self.controller.reload_background_fallback())
 
-    def _update_capabilities(self, caps: EffectCapabilities | None = None) -> None:
+    def set_show_unavailable_features(self, show: bool) -> None:
+        if show != self._show_unavailable:
+            self._show_unavailable = show
+            self._update_capabilities(force=True)
+
+    def _update_capabilities(
+        self, caps: EffectCapabilities | None = None, *, force: bool = False
+    ) -> None:
         if caps is None:
             caps = self.controller.capabilities
-        if caps == self._last_capabilities:
+        if not force and caps == self._last_capabilities:
             return
         self._last_capabilities = caps
         self.models_setup.set_capabilities(caps)
-        self.vsr_tab.set_runtime_status(
-            caps.vsr_available is True, caps.vsr_fallback, caps.denoise_bypassed is True
-        )
-        for group, available, title, requirement in (
-            (self.eye_group, caps.eye_contact_available, tr("Eye Contact"), "NVIDIA AR SDK"),
-            (self.blur_group, caps.blur_available, tr("Background"), tr("VideoFX, TensorRT MODNet or CPU background model")),
-            (self.relight_group, caps.relighting_available, tr("NVIDIA AI Video Relighting"), tr("VideoFX relighting")),
+        debug = self._show_unavailable
+        compute = self.models_setup.compute_capability
+        vsr = caps.vsr_available is True and compute is not None
+        webcam = is_feature_installed(self.config.paths, _WEBCAM_DENOISE, compute)
+        self.denoise_card.set_runtime(webcam, vsr, debug)
+        self.eye_contact_card.set_runtime(caps.eye_contact_available is True, debug)
+        self.background_card.set_runtime(caps.blur_available is True, debug)
+        self.super_resolution_card.set_runtime(vsr, bool(vsr and compute >= (8, 0)), debug)
+        for card, available, requirement in (
+            (self.deblur_card, vsr, tr("NVIDIA Video Super Resolution")),
+            (self.relight_card, caps.relighting_available is True, tr("VideoFX relighting")),
         ):
-            enabled = available is True
-            group.setEnabled(enabled)
+            apply_feature_availability(card, available=available, show_unavailable_debug=debug)
             reason = tr("Requires {requirement}. Open Models & Setup.").format(requirement=requirement)
-            group.setTitle(title if enabled else tr("{title} · see Models && Setup").format(title=title))
-            group.setToolTip("" if enabled else reason)
+            card.setToolTip("" if available else reason)
+        self.denoise_card.show_runtime_note(
+            tr("Denoise after crop is bypassed.") if caps.denoise_bypassed is True else ""
+        )
+        self.deblur_card.show_runtime_note(
+            tr("Lens Deblur is bypassed. See the session log for details.") if caps.deblur_fallback else ""
+        )
+        vsr_note = {
+            "bicubic": tr("VSR is using bicubic scaling. See the session log for details."),
+            "bypass": tr("The selected VSR mode is bypassed. See the session log for details."),
+        }
+        self.super_resolution_card.show_runtime_note(vsr_note.get(caps.vsr_fallback, ""))
+        self._update_effect_visibility()
+
+    def _update_effect_visibility(self) -> None:
+        any_visible = False
+        for heading, cards in self._effect_sections:
+            visible = any(not card.isHidden() for card in cards)
+            heading.setVisible(visible)
+            any_visible |= visible
+        self.tabs.setTabVisible(self.tabs.indexOf(self._effects_tab), any_visible)
+
+    def _update_scale(self) -> None:
+        raw = self._latest_raw_frame
+        source_width, source_height = self.config.width, self.config.height
+        if raw is not None:
+            source_height, source_width = raw.shape[:2]
+        _, _, width, height = self.preset.crop.clamp_to_frame(source_width, source_height)
+        self.super_resolution_card.show_scale(width, height)
 
     def _refresh_status(self) -> None:
         self._refresh_camera_fields()
         self._update_capabilities()
-        raw = self._latest_raw_frame
-        if raw is not None and self.vsr_tab.isVisible():
-            _, _, width, height = self.preset.crop.clamp_to_frame(raw.shape[1], raw.shape[0])
-            self.vsr_tab.show_scale(width, height)
+        self._update_scale()
         metrics = self.controller.get_metrics()
         self.status.setText(
             tr("{fps:.1f} FPS · GPU {gpu:.1f} ms").format(fps=metrics.capture_fps, gpu=metrics.process_ms)
@@ -1761,7 +1418,7 @@ class MainWindow(QMainWindow):
             tr("● Virtual Camera LIVE") if metrics.active else tr("Activate Virtual Camera")
         )
         self.activate_button.setToolTip(tr("Deactivate Virtual Camera") if metrics.active else "")
-        self.mic_level.setText(f"{metrics.mic_level_db:.1f} dB · {tr('SPEAKING') if metrics.mic_speaking else tr('quiet')}")
+        self.eye_contact_card.show_mic_level(metrics.mic_level_db, metrics.mic_speaking)
 
     def request_restart(self) -> None:
         self.restart_requested = True

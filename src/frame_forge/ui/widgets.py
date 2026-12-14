@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -143,6 +144,8 @@ class ForgeChoiceRow(QFrame):
     ) -> None:
         super().__init__(parent)
         self._combo = QComboBox()
+        self._combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._combo.setMinimumContentsLength(8)
         title = QLabel(label)
         title.setBuddy(self._combo)
         self._layout = QHBoxLayout(self)
@@ -179,6 +182,34 @@ class ForgeChoiceRow(QFrame):
         if emit and self.get_value() != previous:
             self.value_changed.emit(self.get_value())
 
+    def set_feature_choices(
+        self,
+        choices: Iterable[tuple[UiText, object, bool, bool]],
+        *,
+        current: object,
+        show_unavailable_debug: bool,
+    ) -> None:
+        """Show wired choices by runtime availability and always show unwired choices."""
+        visible = [
+            (label, value, wired, available)
+            for label, value, wired, available in choices
+            if not wired or available or show_unavailable_debug
+        ]
+        self.set_choices((label, value) for label, value, _, _ in visible)
+        model = self._combo.model()
+        for index, (_, _, wired, available) in enumerate(visible):
+            item = model.item(index)
+            item.setEnabled(available or not wired)
+            if not wired:
+                item.setForeground(QBrush(QColor("#D946EF")))
+        self.set_value(current)
+        self.set_backend_wired(all(wired for _, value, wired, _ in visible if value == current))
+        usable = sum(available or not wired for _, _, wired, available in visible)
+        self.setVisible(len(visible) > 1 if show_unavailable_debug else usable > 1)
+
+    def add_button(self, button: QPushButton) -> None:
+        self._layout.addWidget(button)
+
     def set_backend_wired(self, wired: bool) -> None:
         _set_backend_wired(self, wired)
 
@@ -199,7 +230,9 @@ class AssetPickerRow(ForgeChoiceRow):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(label, choices, backend_wired=backend_wired, parent=parent)
-        refresh = QPushButton(tr("Refresh"))
+        refresh = QPushButton("↻")
+        refresh.setToolTip(tr("Refresh"))
+        refresh.setAccessibleName(tr("Refresh"))
         refresh.clicked.connect(self.refresh_requested)
         self._layout.addWidget(refresh)
         open_folder = QPushButton(tr("Open Folder"))
@@ -261,6 +294,12 @@ class ForgeCard(QFrame):
             self._advanced.set_expanded(False)
             self._body_layout.addWidget(self._advanced)
         self._advanced.add_widget(widget)
+
+    def set_toggle_available(self, available: bool, *, debug: bool) -> None:
+        apply_feature_availability(self._toggle, available=available, show_unavailable_debug=debug)
+
+    def set_toggle_backend_wired(self, wired: bool) -> None:
+        self._toggle.set_backend_wired(wired)
 
     def is_active(self) -> bool:
         return self._toggle.is_active()

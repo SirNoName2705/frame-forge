@@ -269,19 +269,21 @@ class VideoSuperResolution:
             if not self._stream.value:
                 return
             self._select_device()
-            self._release_effect()
-            self._vfx.NvVFX_CudaStreamDestroy(self._stream)
-            self._stream = ctypes.c_void_p()
+            try:
+                self._release_effect()
+            finally:
+                self._vfx.NvVFX_CudaStreamDestroy(self._stream)
+                self._stream = ctypes.c_void_p()
 
 
 class LiveVideoSuperResolution:
     """Manage a lazily loaded VSR stage and keep live frames flowing after SDK errors."""
 
-    def __init__(self, nvidia_dir: Path, gpu_id: int, *, isolate_denoise: bool = False) -> None:
+    def __init__(self, nvidia_dir: Path, gpu_id: int, *, isolate_same_size: bool = False) -> None:
         self._nvidia_dir = nvidia_dir
         self._gpu_id = gpu_id
         self._lock = threading.Lock()
-        self._engine_type = IsolatedDenoise if isolate_denoise else VideoSuperResolution
+        self._engine_type = IsolatedDenoise if isolate_same_size else VideoSuperResolution
         self._engine: VideoSuperResolution | IsolatedDenoise | None = None
         self._configuration: tuple[int, int, int] | None = None
         self._failed_request: tuple[int, int, int, int, int, float] | None = None
@@ -301,9 +303,7 @@ class LiveVideoSuperResolution:
             if self._closed:
                 return frame
             if not enabled:
-                self._release_engine()
-                self._failed_request = None
-                self.fallback = None
+                self._reset()
                 return frame
 
             height, width = frame.shape[:2]
@@ -314,7 +314,10 @@ class LiveVideoSuperResolution:
 
             configuration = (out_width, out_height, quality)
             request = (width, height, *configuration, strength)
-            if width <= out_width and height <= out_height and request != self._failed_request:
+            if width > out_width or height > out_height:
+                self._release_engine()
+                self._failed_request = None
+            elif request != self._failed_request:
                 try:
                     if self._engine is None or configuration != self._configuration:
                         self._release_engine()
@@ -346,15 +349,25 @@ class LiveVideoSuperResolution:
         return cv2.resize(frame, (out_width, out_height), interpolation=cv2.INTER_CUBIC)
 
     def _release_engine(self) -> None:
-        if self._engine is not None:
+        engine, self._engine = self._engine, None
+        self._configuration = None
+        if engine is not None:
             try:
-                self._engine.close()
+                engine.close()
             except (OSError, RuntimeError) as exc:
                 log.warning("Failed to release NVIDIA VSR: %s", exc)
-            self._engine = None
-        self._configuration = None
 
     def close(self) -> None:
         with self._lock:
             self._closed = True
-            self._release_engine()
+            self._reset()
+
+    def reset(self) -> None:
+        """Release runtime state while allowing the stage to load again."""
+        with self._lock:
+            self._reset()
+
+    def _reset(self) -> None:
+        self._release_engine()
+        self._failed_request = None
+        self.fallback = None

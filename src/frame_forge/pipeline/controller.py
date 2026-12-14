@@ -80,6 +80,7 @@ class PipelineMetrics:
     vsr_available: bool = False
     vsr_fallback: str | None = None
     denoise_bypassed: bool = False
+    deblur_fallback: str | None = None
 
 
 class LastGoodFrameBuffer:
@@ -476,6 +477,7 @@ class PipelineController:
             vsr_available=caps.vsr_available,
             vsr_fallback=caps.vsr_fallback,
             denoise_bypassed=caps.denoise_bypassed,
+            deblur_fallback=caps.deblur_fallback,
         )
 
     def _set_mic_level(self, level_db: float) -> None:
@@ -517,6 +519,7 @@ class PipelineController:
 
         try:
             while not self._capture_stop.is_set():
+                self.effect_chain.prepare_frame()
                 if source is None or self._pending_source_reload.is_set():
                     reset_temporal = True
                     self._pending_source_reload.clear()
@@ -555,7 +558,7 @@ class PipelineController:
                 crop = self._crop
                 cropped = apply_pre_crop(raw_frame, crop)
                 before = cropped.copy()
-                effects = self.effect_chain.get_settings()
+                effects = self.effect_chain.prepare_frame()
                 if effects.eye_contact_mic_gate:
                     with self._mic_lock:
                         alpha = self._mic_gate.value(
@@ -607,10 +610,13 @@ class PipelineController:
                     except Exception as exc:  # noqa: BLE001
                         log.debug("Preview callback error: %s", exc)
         finally:
-            if source is not None:
-                source.close()
-            with self._state_lock:
-                self._active_source = None
+            try:
+                if source is not None:
+                    source.close()
+            finally:
+                self.effect_chain.release_vsr()
+                with self._state_lock:
+                    self._active_source = None
 
     def set_vcam_comparison(self, mode: str, split_ratio: float) -> None:
         with self._comparison_lock:
