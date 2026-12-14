@@ -279,11 +279,7 @@ class MaxineSdkTabWidget(QWidget):
         self.additional_toggle: QPushButton | None = None
         self.additional_group: QGroupBox | None = None
         if additional:
-            group_title = (
-                tr("Additional SDK Features (Downloadable · Pipeline Controls Coming Soon)")
-                if recommended
-                else tr("Audio Effects Models")
-            )
+            group_title = tr("Additional SDK Features") if recommended else tr("Audio Effects Models")
             self.additional_group = QGroupBox(group_title, self)
             add_layout = QVBoxLayout(self.additional_group)
             for spec in additional:

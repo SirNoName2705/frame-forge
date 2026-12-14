@@ -272,6 +272,28 @@ def bgr_to_yuyv422(bgr: np.ndarray, out_yuyv: np.ndarray | None = None) -> np.nd
     return out_yuyv
 
 
+def fit_bgr_frame(
+    frame: np.ndarray, size: tuple[int, int], *, interpolation: int = cv2.INTER_LINEAR
+) -> np.ndarray:
+    """Center the image in the output frame while preserving its aspect ratio."""
+    h, w = frame.shape[:2]
+    width, height = size
+    if (w, h) == size:
+        return frame
+    scale = min(width / w, height / h)
+    fitted = max(1, round(w * scale)), max(1, round(h * scale))
+    if fitted != (w, h):
+        frame = cv2.resize(frame, fitted, interpolation=interpolation)
+    pad_x, pad_y = width - fitted[0], height - fitted[1]
+    return cv2.copyMakeBorder(
+        frame,
+        pad_y // 2, pad_y - pad_y // 2,
+        pad_x // 2, pad_x - pad_x // 2,
+        cv2.BORDER_CONSTANT,
+        value=0,
+    )
+
+
 class VirtualCameraUnavailableError(OSError):
     """The output device is missing or cannot be opened for writing."""
 
@@ -338,18 +360,7 @@ class VirtualCameraSink:
             if self._fd is None:
                 return False
 
-            h, w = bgr_frame.shape[:2]
-            if (w, h) != (self.width, self.height):
-                scale = min(self.width / w, self.height / h)
-                size = max(1, round(w * scale)), max(1, round(h * scale))
-                bgr_frame = cv2.resize(bgr_frame, size, interpolation=cv2.INTER_LINEAR)
-                pad_x, pad_y = self.width - size[0], self.height - size[1]
-                if pad_x or pad_y:
-                    bgr_frame = cv2.copyMakeBorder(
-                        bgr_frame, pad_y // 2, pad_y - pad_y // 2,
-                        pad_x // 2, pad_x - pad_x // 2, cv2.BORDER_CONSTANT, value=0,
-                    )
-
+            bgr_frame = fit_bgr_frame(bgr_frame, (self.width, self.height))
             bgr_to_yuyv422(bgr_frame, out_yuyv=self._yuyv_buf)
             try:
                 os.write(self._fd, memoryview(self._yuyv_buf))

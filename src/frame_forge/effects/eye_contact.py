@@ -469,9 +469,11 @@ class EyeContactEffect:
         enabled: bool = True,
         alpha: float = 1.0,
         lookaway: bool = True,
+        *,
+        strict: bool = False,
     ) -> np.ndarray:
         """Apply GazeRedirection and blend smoothly by alpha in [0.0, 1.0]."""
-        if not enabled or alpha <= 0.001 or not self.is_available:
+        if not enabled or alpha <= 0.001:
             return bgr_frame
 
         import cv2
@@ -480,6 +482,8 @@ class EyeContactEffect:
         with self._lock:
             session = self._session
             if session is None or session._closed:
+                if strict:
+                    raise RuntimeError("NVIDIA Eye Contact is unavailable")
                 return bgr_frame
 
             src = np.ascontiguousarray(bgr_frame)
@@ -497,7 +501,9 @@ class EyeContactEffect:
                     width=w,
                     height=h,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
+                if strict:
+                    raise
                 log.warning("Eye Contact frame inference failed (%s); returning original frame", exc)
                 return bgr_frame
 

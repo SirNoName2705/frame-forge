@@ -99,6 +99,7 @@ from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.preview_widget import PreviewWidget
 from frame_forge.ui.restart_dialog import prompt_restart
 from frame_forge.ui.theme import apply_theme
+from frame_forge.ui.vsr import VsrTab
 
 log = get_logger("ui.main_window")
 
@@ -384,6 +385,9 @@ class MainWindow(QMainWindow):
         body.addWidget(self.tabs, 2)
         self._build_effects_tab()
         self._build_lighting_tab()
+        self.vsr_tab = VsrTab(self.config.width, self.config.height)
+        self.vsr_tab.changed.connect(lambda changes: self._update_effect(**changes))
+        self.tabs.addTab(self._wrap_scroll(self.vsr_tab), tr("VSR"))
         self._build_camera_tab()
         self._build_audio_tab()
         self.models_setup = ModelsSetup(self.config)
@@ -1078,6 +1082,7 @@ class MainWindow(QMainWindow):
     def _sync_ui(self, refresh_audio: bool = False) -> None:
         preset = self.preset
         fx = preset.effects
+        self.vsr_tab.sync(fx)
         for widget, value in (
             (self.eye_enabled, fx.eye_contact_enabled),
             (self.lookaway, fx.eye_contact_lookaway),
@@ -1636,6 +1641,9 @@ class MainWindow(QMainWindow):
             return
         self._last_capabilities = caps
         self.models_setup.set_capabilities(caps)
+        self.vsr_tab.set_runtime_status(
+            caps.vsr_available is True, caps.vsr_fallback, caps.denoise_bypassed is True
+        )
         for group, available, title, requirement in (
             (self.eye_group, caps.eye_contact_available, tr("Eye Contact"), "NVIDIA AR SDK"),
             (self.blur_group, caps.blur_available, tr("Background"), tr("VideoFX, TensorRT MODNet or CPU background model")),
@@ -1650,6 +1658,10 @@ class MainWindow(QMainWindow):
     def _refresh_status(self) -> None:
         self._refresh_camera_fields()
         self._update_capabilities()
+        raw = self._latest_raw_frame
+        if raw is not None and self.vsr_tab.isVisible():
+            _, _, width, height = self.preset.crop.clamp_to_frame(raw.shape[1], raw.shape[0])
+            self.vsr_tab.show_scale(width, height)
         metrics = self.controller.get_metrics()
         caps = self.controller.capabilities
         eye_ok = bool(caps.eye_contact_available is True)

@@ -118,6 +118,12 @@ def sdk_cudart_path(sdk_dir: Path) -> Path:
     return shared if shared.is_file() else sdk_dir / relative
 
 
+def sdk_nvcv_path(nvidia_dir: Path) -> Path:
+    """Choose the NvCVImage ABI used when AR and VFX share the same SONAME."""
+    ar_library = nvidia_dir / "arsdk" / "lib" / "libNVCVImage.so.1.2.0"
+    return ar_library if ar_library.is_file() else nvidia_dir / "vfxsdk" / "lib" / "libNVCVImage.so.1"
+
+
 def ensure_osrelease_shim(paths: AppPaths) -> Path | None:
     """Return path to libosrelease_shim.so, compiling scripts/osrelease_shim.c if needed."""
     if not any((sdk / "lib").is_dir() for sdk in (paths.arsdk_dir, paths.vfxsdk_dir)):

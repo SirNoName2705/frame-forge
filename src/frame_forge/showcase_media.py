@@ -11,7 +11,7 @@ import numpy as np
 
 
 @contextmanager
-def video_writer(path, size, fps):
+def video_writer(path, size, fps, *, crf=23):
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
@@ -47,6 +47,8 @@ def video_writer(path, size, fps):
         "3",
         "-preset",
         "veryfast",
+        "-crf",
+        str(crf),
         "-pix_fmt",
         "yuv420p",
         "-movflags",

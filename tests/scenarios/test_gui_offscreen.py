@@ -509,6 +509,26 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
         assert window._get_v4l2_control_value("exposure_time_absolute") == 175
         assert window._get_v4l2_control_value("saturation") == 84
         assert isinstance(V4L2Settings(), V4L2Settings)
+
+        # The regular VSR tab updates the running controller and persists both filters.
+        vsr = window.vsr_tab
+        vsr.vsr.setChecked(True)
+        vsr.position.setCurrentIndex(vsr.position.findData("early"))
+        vsr.quality.setCurrentIndex(vsr.quality.findData(23))
+        vsr.strength.setValue(73)
+        vsr.denoise.setChecked(True)
+        vsr.method.setCurrentIndex(vsr.method.findData("webcam"))
+        vsr.webcam_strength.setCurrentIndex(vsr.webcam_strength.findData(1))
+        controller.update_effects.assert_called_with(window.preset.effects)
+        assert window._save_as("VSR webcam")
+        window._load_preset("Fancy Eyes test")
+        assert not vsr.vsr.isChecked() and not vsr.denoise.isChecked()
+        window._load_preset("VSR webcam")
+        assert vsr.vsr.isChecked() and vsr.denoise.isChecked()
+        assert (vsr.position.currentData(), vsr.quality.currentData(), vsr.strength.value()) == (
+            "early", 23, 73
+        )
+        assert (vsr.method.currentData(), vsr.webcam_strength.currentData()) == ("webcam", 1)
     finally:
         window.close()
         app.processEvents()

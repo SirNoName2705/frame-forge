@@ -309,6 +309,7 @@ class SampleLoopSource:
             raise ValueError("No sample clips selected")
         self.index = 0
         self.sample_path = self.paths[0]
+        self.starts_new_clip = False
         self.target_fps = target_fps
         self.realtime = realtime
         self._cap: cv2.VideoCapture | None = None
@@ -340,6 +341,7 @@ class SampleLoopSource:
 
     def read(self) -> np.ndarray | None:
         with self._lock:
+            self.starts_new_clip = False
             if self._cap is None:
                 return None
 
@@ -370,6 +372,7 @@ class SampleLoopSource:
                         self._next_deadline = time.monotonic() + self._frame_interval
                     ok, frame = self._cap.read()
                     if ok and frame is not None:
+                        self.starts_new_clip = True
                         return frame
                 return None
             return frame

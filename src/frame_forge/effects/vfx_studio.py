@@ -455,10 +455,13 @@ class VFXStudioEngine:
         relight_hdr: str = DEFAULT_RELIGHT_HDR,
         relight_pan_deg: int = 0,
         relight_brightness: float = 1.0,
+        strict: bool = False,
     ) -> np.ndarray:
         """Run shared AIGS matte + optional Relighting + optional GPU Blur / Studio Dim in one pass."""
         sess = self._session
         if sess is None or not sess.aigs_blur_ready:
+            if strict and (blur_enabled or relight_enabled):
+                raise RuntimeError("NVIDIA Background Blur and Relighting are unavailable")
             return bgr_frame
 
         want_blur = bool(
@@ -466,6 +469,8 @@ class VFXStudioEngine:
             and (blur_strength > 0.01 or (blur_mode == "studio_dim" and studio_dim_darkness > 0.01))
         )
         want_relight = bool(relight_enabled and relight_alpha > 0.01 and sess.relighting_ready)
+        if strict and relight_enabled and relight_alpha > 0.01 and not want_relight:
+            raise RuntimeError("NVIDIA Relighting is unavailable")
         if not want_blur and not want_relight:
             return bgr_frame
 
@@ -501,7 +506,10 @@ class VFXStudioEngine:
 
                 # 2. Optional AI Video Relighting on foreground
                 ran_relight = False
-                if want_relight and sess._ensure_hdr_bound(relight_hdr):
+                hdr_ready = want_relight and sess._ensure_hdr_bound(relight_hdr)
+                if strict and want_relight and not hdr_ready:
+                    raise RuntimeError(f"Unable to load an HDR environment for '{relight_hdr}'")
+                if hdr_ready:
                     pan_rad = float(math.radians(relight_pan_deg))
                     fg_gain = float(relight_brightness)
                     if abs(pan_rad - sess._last_pan_rad) > 1e-4:
@@ -623,7 +631,9 @@ class VFXStudioEngine:
                 )
                 sess.cudart.cudaStreamSynchronize(sess.stream)
                 return self._out_buf.copy()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
+                if strict:
+                    raise
                 log.warning("VFXStudioEngine frame failure (%s); returning input frame", exc)
                 return bgr_frame
 

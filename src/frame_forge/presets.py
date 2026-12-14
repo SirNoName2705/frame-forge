@@ -16,6 +16,7 @@ from frame_forge.config import (
     MAX_SAFE_FOCUS_ABSOLUTE,
 )
 from frame_forge.logger import get_logger
+from frame_forge.pipeline_spec import VSR_QUALITIES
 
 log = get_logger("presets")
 
@@ -254,9 +255,20 @@ class EffectsSettings:
     fault_sim_mode: str = "artifact_storm"
     fault_sim_intensity: float = 0.85
     fault_sim_fps_cap: float = 5.0
+    vsr_enabled: bool = False
+    vsr_position: str = "late"
+    vsr_quality: int = 3
+    vsr_strength: float = 1.0
+    denoise_enabled: bool = False
+    denoise_method: str = "vsr"
+    webcam_denoise_strength: int = 0
+    denoise_quality: int = 10
+    denoise_strength: float = 1.0
 
     def sanitized(self) -> EffectsSettings:
         valid_blur_modes = {slug for slug, _ in BLUR_MODE_CHOICES}
+        vsr_quality = int(self.vsr_quality)
+        denoise_quality = int(self.denoise_quality)
         return EffectsSettings(
             eye_contact_enabled=bool(self.eye_contact_enabled),
             eye_contact_alpha=clamp_float(self.eye_contact_alpha, 0.0, 1.0),
@@ -286,6 +298,15 @@ class EffectsSettings:
             else "artifact_storm",
             fault_sim_intensity=clamp_float(self.fault_sim_intensity, 0.0, 1.0),
             fault_sim_fps_cap=clamp_float(self.fault_sim_fps_cap, 1.0, 30.0),
+            vsr_enabled=bool(self.vsr_enabled),
+            vsr_position=self.vsr_position if self.vsr_position in ("early", "late") else "late",
+            vsr_quality=vsr_quality if vsr_quality in VSR_QUALITIES else 3,
+            vsr_strength=clamp_float(self.vsr_strength, 0.0, 1.0),
+            denoise_enabled=bool(self.denoise_enabled),
+            denoise_method="webcam" if self.denoise_method == "webcam" else "vsr",
+            webcam_denoise_strength=clamp_int(self.webcam_denoise_strength, 0, 1),
+            denoise_quality=denoise_quality if denoise_quality in range(8, 12) else 10,
+            denoise_strength=clamp_float(self.denoise_strength, 0.0, 1.0),
         )
 
 

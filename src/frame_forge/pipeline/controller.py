@@ -15,7 +15,7 @@ from frame_forge.config import RuntimeConfig
 from frame_forge.devices.audio_hooks import apply_audio_hooks
 from frame_forge.devices.camera_controls import CameraControl
 from frame_forge.devices.mic_monitor import MicMonitor, SpeakingGate
-from frame_forge.devices.v4l2 import V4L2Controller, VirtualCameraSink
+from frame_forge.devices.v4l2 import V4L2Controller, VirtualCameraSink, fit_bgr_frame
 from frame_forge.effects.base import EffectCapabilities, EffectChain
 from frame_forge.logger import get_logger
 from frame_forge.pipeline.sources import (
@@ -25,6 +25,7 @@ from frame_forge.pipeline.sources import (
     SampleLoopSource,
     record_standalone_sample_clip,
 )
+from frame_forge.pipeline_spec import VSR_SAME_SIZE_QUALITIES
 from frame_forge.presets import CropRect, EffectsSettings, Preset, V4L2Settings
 
 log = get_logger("pipeline.controller")
@@ -76,6 +77,9 @@ class PipelineMetrics:
     mic_speaking: bool
     relighting_available: bool = False
     camera_missing: bool = False
+    vsr_available: bool = False
+    vsr_fallback: str | None = None
+    denoise_bypassed: bool = False
 
 
 class LastGoodFrameBuffer:
@@ -149,15 +153,17 @@ class PipelineController:
         self._effective_eye_alpha = self._preset.effects.eye_contact_alpha
 
         self.frame_buffer = LastGoodFrameBuffer(width=config.width, height=config.height)
-        self.effect_chain = EffectChain(
-            nvidia_dir=config.paths.nvidia_dir,
-            gpu_id=config.gpu_id,
-            initial_settings=self._preset.effects,
-        )
         self.vcam_sink = VirtualCameraSink(
             device=config.vcam_device,
             width=config.width,
             height=config.height,
+        )
+        self._output_size = (self.vcam_sink.width, self.vcam_sink.height)
+        self.effect_chain = EffectChain(
+            nvidia_dir=config.paths.nvidia_dir,
+            gpu_id=config.gpu_id,
+            initial_settings=self._preset.effects,
+            output_size=self._output_size,
         )
         self.v4l2_controller = V4L2Controller(device=config.camera_device)
 
@@ -467,6 +473,9 @@ class PipelineController:
             mic_speaking=mic_speaking,
             camera_missing=self._source_mode == "camera" and getattr(self._active_source, "camera_missing", False),
             relighting_available=caps.relighting_available,
+            vsr_available=caps.vsr_available,
+            vsr_fallback=caps.vsr_fallback,
+            denoise_bypassed=caps.denoise_bypassed,
         )
 
     def _set_mic_level(self, level_db: float) -> None:
@@ -502,10 +511,14 @@ class PipelineController:
         source: FrameSource | None = None
         fps_window_start = time.monotonic()
         fps_window_count = 0
+        reset_temporal = True
+        previous_crop: CropRect | None = None
+        previous_shape: tuple[int, ...] | None = None
 
         try:
             while not self._capture_stop.is_set():
                 if source is None or self._pending_source_reload.is_set():
+                    reset_temporal = True
                     self._pending_source_reload.clear()
                     if source is not None:
                         source.close()
@@ -529,6 +542,7 @@ class PipelineController:
 
                 raw_frame = source.read()
                 if raw_frame is None:
+                    reset_temporal = True
                     self._capture_stop.wait(0.005)
                     continue
 
@@ -538,7 +552,8 @@ class PipelineController:
                     recorder.push(raw_frame)
 
                 t0 = time.perf_counter()
-                cropped = apply_pre_crop(raw_frame, self._crop)
+                crop = self._crop
+                cropped = apply_pre_crop(raw_frame, crop)
                 before = cropped.copy()
                 effects = self.effect_chain.get_settings()
                 if effects.eye_contact_mic_gate:
@@ -549,12 +564,25 @@ class PipelineController:
                         )
                         self._effective_eye_alpha = alpha
                     effects = replace(effects, eye_contact_alpha=alpha)
-                    processed = self.effect_chain.process_with_settings(cropped, effects)
-                else:
-                    processed = self.effect_chain.process(cropped)
+                processed = self.effect_chain.process_with_settings(
+                    cropped,
+                    effects,
+                    reset_temporal=(
+                        reset_temporal
+                        or crop != previous_crop
+                        or raw_frame.shape != previous_shape
+                        or (isinstance(source, SampleLoopSource) and source.starts_new_clip)
+                    ),
+                )
+                reset_temporal = False
+                previous_crop = crop
+                previous_shape = raw_frame.shape
                 self._last_process_ms = (time.perf_counter() - t0) * 1000.0
 
-                if before.shape[:2] != processed.shape[:2]:
+                if effects.vsr_enabled and effects.vsr_quality not in VSR_SAME_SIZE_QUALITIES:
+                    before = fit_bgr_frame(before, self._output_size, interpolation=cv2.INTER_CUBIC)
+                    processed = fit_bgr_frame(processed, self._output_size)
+                elif before.shape[:2] != processed.shape[:2]:
                     before = cv2.resize(before, (processed.shape[1], processed.shape[0]))
                 self.frame_buffer.update(raw_frame=raw_frame, processed_frame=processed, before_frame=before)
                 self._frames_captured += 1
