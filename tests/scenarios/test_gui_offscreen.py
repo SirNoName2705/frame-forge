@@ -448,6 +448,7 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
     controller.get_metrics.return_value = Mock(
         capture_fps=30.0,
         process_ms=1.5,
+        gpu_stage_ms=1.0,
         active=False,
         mic_level_db=-60.0,
         mic_speaking=False,
@@ -770,7 +771,7 @@ def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
     window = MainWindow(config, store, initial, controller=controller)
     window.show()
     preview = window._preview
-    # Force a 4:3 widget size (800x600) so 1920x1080 is scaled to 800x450 with 75px top/bottom letterboxing
+    # Force a 4:3 widget size (800x600) so 1920x1080 is scaled to 800x450 with 150px of space below the top-aligned canvas
     preview.setFixedSize(800, 600)
     app.processEvents()
 
@@ -788,7 +789,7 @@ def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
         app.processEvents()
         img_rect = preview._image_rect()
         assert img_rect.width() == 800 and img_rect.height() == 450
-        assert img_rect.y() == 75
+        assert img_rect.y() == 0 and preview.height() - img_rect.height() == 150
 
         # Map desired source rectangle (480, 240) .. (1440, 840) -> widget coordinates inside letterboxed rect
         def src_to_pt(sx: int, sy: int) -> QPoint:
@@ -855,7 +856,7 @@ def test_interactive_crop_draw_move_resize_keys_letterbox_and_reset(
         # Dragging deep into letterbox / outside frame clamps cleanly to [0, 1920-w] x [0, 1080-h]
         overlay = preview._crop_to_widget_rect(moved)
         c2 = QPoint(overlay.x() + overlay.width() // 2, overlay.y() + overlay.height() // 2)
-        far_tl = QPoint(-100, 10)  # inside top black letterbox & outside left
+        far_tl = QPoint(-100, -100)  # outside the top-left image bounds
         QTest.mousePress(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, c2)
         QTest.mouseMove(preview, far_tl)
         QTest.mouseRelease(preview, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, far_tl)
@@ -988,6 +989,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
     controller.get_metrics.return_value = Mock(
         capture_fps=30.0,
         process_ms=8.4,
+        gpu_stage_ms=7.6,
         active=True,
         mic_level_db=-32.0,
         mic_speaking=True,

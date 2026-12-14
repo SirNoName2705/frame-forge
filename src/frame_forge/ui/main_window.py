@@ -363,13 +363,14 @@ class MainWindow(QMainWindow):
         self.samples_button = QPushButton(tr("Choose clip…"))
         self.samples_button.clicked.connect(self._choose_samples)
         source_row.addWidget(self.samples_button)
+        recording_row = QHBoxLayout()
         self.record_button = QPushButton(tr("Record sample"))
         self.record_duration_combo = QComboBox()
         self.record_duration_combo.setAccessibleName(tr("Sample recording duration"))
         for seconds in (5, 10, 20, 30, 60):
             self.record_duration_combo.addItem(tr("{seconds}s").format(seconds=seconds), seconds)
         self.record_duration_combo.setCurrentIndex(self.record_duration_combo.findData(10))
-        source_row.addWidget(self.record_duration_combo)
+        recording_row.addWidget(self.record_duration_combo)
         self.record_cancel = threading.Event()
         self.record_thread = None
         self.record_status = QLabel()
@@ -377,8 +378,8 @@ class MainWindow(QMainWindow):
         self.record_finished.connect(self._record_done)
         self.record_progress.connect(self._record_progress)
         self.record_button.clicked.connect(self._record_sample)
-        source_row.addWidget(self.record_button)
-        source_row.addStretch(1)
+        recording_row.addWidget(self.record_button)
+        recording_row.addStretch(1)
 
         self.preview_mode_combo = QComboBox(self._preview)
         self.preview_mode_combo.setAccessibleName(tr("Preview mode"))
@@ -390,7 +391,8 @@ class MainWindow(QMainWindow):
         self._preview.set_overlay(self.preview_mode_combo)
 
         tools_row = QHBoxLayout()
-        preview_controls.addRow(source_controls, tools_row)
+        preview_controls.addRow(source_controls, recording_row)
+        preview_controls.addRow(tools_row)
         self.edit_crop_button = QPushButton(tr("Edit crop"))
         self.edit_crop_button.setCheckable(True)
         self.edit_crop_button.toggled.connect(self._set_crop_editing)
@@ -405,6 +407,8 @@ class MainWindow(QMainWindow):
         self.before_hold_button.pressed.connect(lambda: self._set_before_hold(True))
         self.before_hold_button.released.connect(lambda: self._set_before_hold(False))
         tools_row.addWidget(self.before_hold_button)
+        self.preview_crop_size = QLabel()
+        tools_row.addWidget(self.preview_crop_size)
         tools_row.addStretch(1)
 
         preview_pane.addWidget(self.record_status)
@@ -1472,6 +1476,7 @@ class MainWindow(QMainWindow):
         if raw is not None:
             source_height, source_width = raw.shape[:2]
         _, _, width, height = self.preset.crop.clamp_to_frame(source_width, source_height)
+        self.preview_crop_size.setText(f"{width}×{height}")
         self.super_resolution_card.show_scale(width, height)
 
     def _refresh_status(self) -> None:
@@ -1480,10 +1485,10 @@ class MainWindow(QMainWindow):
         self._update_scale()
         metrics = self.controller.get_metrics()
         self.status.setText(
-            tr("{fps:.1f} FPS · GPU {gpu:.1f} ms").format(fps=metrics.capture_fps, gpu=metrics.process_ms)
+            tr("{fps:.1f} FPS · GPU {gpu:.1f} ms").format(fps=metrics.capture_fps, gpu=metrics.gpu_stage_ms)
         )
         camera_hint = tr("No physical camera detected. Connect a USB camera or select Sample Loop.")
-        self.status.setToolTip(camera_hint if metrics.camera_missing else "")
+        self.status.setToolTip(camera_hint if metrics.camera_missing else tr("GPU stage time includes transfers."))
         self._preview.set_source_message(camera_hint if metrics.camera_missing else "")
         with QSignalBlocker(self.activate_button):
             self.activate_button.setChecked(metrics.active)

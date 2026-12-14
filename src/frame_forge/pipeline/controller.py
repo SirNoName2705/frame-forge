@@ -81,6 +81,7 @@ class PipelineMetrics:
     vsr_fallback: str | None = None
     denoise_bypassed: bool = False
     deblur_fallback: str | None = None
+    gpu_stage_ms: float = 0.0
 
 
 class LastGoodFrameBuffer:
@@ -191,7 +192,7 @@ class PipelineController:
         self._frames_captured = 0
         self._frames_written = 0
         self._capture_fps = 0.0
-        self._last_process_ms = 0.0
+        self._last_process_ms = self._last_gpu_stage_ms = 0.0
 
     @property
     def is_running(self) -> bool:
@@ -468,6 +469,7 @@ class PipelineController:
             frames_written=self._frames_written,
             capture_fps=self._capture_fps,
             process_ms=self._last_process_ms,
+            gpu_stage_ms=self._last_gpu_stage_ms,
             eye_contact_available=caps.eye_contact_available,
             blur_available=caps.blur_available,
             mic_level_db=mic_level_db,
@@ -580,6 +582,7 @@ class PipelineController:
                 reset_temporal = False
                 previous_crop = crop
                 previous_shape = raw_frame.shape
+                self._last_gpu_stage_ms = self.effect_chain.gpu_stage_ms
                 self._last_process_ms = (time.perf_counter() - t0) * 1000.0
 
                 if effects.vsr_enabled and effects.vsr_quality not in VSR_SAME_SIZE_QUALITIES:
