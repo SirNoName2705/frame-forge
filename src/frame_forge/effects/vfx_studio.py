@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from frame_forge.effects.eye_contact import NvCVImage
+from frame_forge.environments import ENVIRONMENTS_SUBDIR, hdr_library_dirs, list_environment_files
 from frame_forge.logger import get_logger
 from frame_forge.presets import DEFAULT_RELIGHT_HDR, resolve_relight_hdr_path
 from frame_forge.runtime_env import sdk_cudart_path
@@ -32,7 +33,9 @@ HDR_GPU_HEIGHT = 512
 class _NvVFXStudioSession:
     """Process-lifetime singleton wrapping modular NvVFX GreenScreen + BackgroundBlur + Relighting on GPU."""
 
-    def __init__(self, arsdk_dir: Path, vfxsdk_dir: Path, gpu_id: int = 0) -> None:
+    def __init__(
+        self, arsdk_dir: Path, vfxsdk_dir: Path, environments_dir: Path, gpu_id: int = 0
+    ) -> None:
         self.arsdk_dir = arsdk_dir
         self.vfxsdk_dir = vfxsdk_dir
         self.gpu_id = gpu_id
@@ -133,9 +136,8 @@ class _NvVFXStudioSession:
         self.aigs_blur_ready = True
 
         # 3. AI Video Relighting (optional if relight_*.trtpkg + hdr/*.hdr exist)
-        self.hdr_dir = vfxsdk_dir.parent / "hdr"
-        self.legacy_hdr_dir = vfxsdk_dir / "hdr"
-        has_hdr = any(self.hdr_dir.glob("*.hdr")) or any(self.legacy_hdr_dir.glob("*.hdr"))
+        self.hdr_dirs = hdr_library_dirs(environments_dir, vfxsdk_dir.parent)
+        has_hdr = any(list_environment_files(directory, hdr=True) for directory in self.hdr_dirs)
         if any(models_dir.glob("relight_*.trtpkg")) and has_hdr:
             try:
                 self._check(self.vfx.NvVFX_CreateEffect(b"Relighting", ctypes.byref(self.fx_rel)), "Create Relight")
@@ -296,7 +298,8 @@ class _NvVFXStudioSession:
     def _ensure_hdr_bound(self, hdr_slug: str) -> bool:
         if not self.relighting_ready:
             return False
-        resolved = resolve_relight_hdr_path(self.hdr_dir, hdr_slug, self.legacy_hdr_dir)
+        studio_hdr_dir, *legacy_dirs = self.hdr_dirs
+        resolved = resolve_relight_hdr_path(studio_hdr_dir, hdr_slug, *legacy_dirs)
         if resolved is None:
             return False
         slug, hdr_path = resolved
@@ -383,7 +386,9 @@ _PRELOADED_VFX_SESSION: _NvVFXStudioSession | None = None
 _VFX_PRELOAD_LOCK = threading.Lock()
 
 
-def preload_vfx_studio_session(arsdk_dir: Path, vfxsdk_dir: Path, gpu_id: int = 0) -> bool:
+def preload_vfx_studio_session(
+    arsdk_dir: Path, vfxsdk_dir: Path, gpu_id: int = 0, *, environments_dir: Path | None = None
+) -> bool:
     """Pre-load libVideoFXLocal (AIGS + GPU Blur + Relighting) before cv2/Qt6 imports."""
     global _PRELOADED_VFX_SESSION
     with _VFX_PRELOAD_LOCK:
@@ -393,7 +398,12 @@ def preload_vfx_studio_session(arsdk_dir: Path, vfxsdk_dir: Path, gpu_id: int = 
             log.info("NVIDIA VideoFX SDK directory %s not present; using MODNet blur fallback", vfxsdk_dir)
             return False
         try:
-            _PRELOADED_VFX_SESSION = _NvVFXStudioSession(arsdk_dir=arsdk_dir, vfxsdk_dir=vfxsdk_dir, gpu_id=gpu_id)
+            _PRELOADED_VFX_SESSION = _NvVFXStudioSession(
+                arsdk_dir=arsdk_dir,
+                vfxsdk_dir=vfxsdk_dir,
+                environments_dir=environments_dir or vfxsdk_dir.parents[1] / ENVIRONMENTS_SUBDIR,
+                gpu_id=gpu_id,
+            )
             log.info(
                 "Loaded native NVIDIA VideoFX SDK on GPU %d (aigs_blur=%s, relighting=%s)",
                 gpu_id,

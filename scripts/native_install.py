@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 src = ROOT / "src"
 sys.path.insert(0, str(src if src.is_dir() else ROOT.parent))
 from frame_forge import afx_packages
+from frame_forge.environments import ENVIRONMENTS_SUBDIR, migrate_legacy_hdris
 from frame_forge.logger import configure_logging
 from frame_forge.ngc_output import safe_ngc_output
 
@@ -521,41 +522,49 @@ def link_plugin(sdk, lib):
 
 
 def hdrs(dest, work):
+    environments = dest.parent / ENVIRONMENTS_SUBDIR
     for name, sha in HDRS.items():
-        path = dest / "hdr" / name
+        path = environments / name
         if ready(path) and digest(path) == sha:
             continue
-        if work is None or path.exists():
+        if work is None or os.path.lexists(path):
             raise ValueError(f"Missing or invalid HDRI: {path}")
-        tmp = work / name
-        for directory in (
-            dest / "vfxsdk/hdr",
-            ROOT / "local/nvidia/hdr",
-            ROOT / "local/nvidia/vfxsdk/hdr",
-        ):
-            candidate = directory / name
-            if ready(candidate) and digest(candidate) == sha:
-                shutil.copy2(candidate, tmp)
-                break
-        else:
-            subprocess.run(
-                [
-                    "curl",
-                    "-fsSL",
-                    "--retry",
-                    "2",
-                    "-A",
-                    "FrameForge/0.1",
-                    "-o",
-                    tmp,
-                    f"https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/{name}",
-                ],
-                check=True,
-            )
-        if digest(tmp) != sha:
-            raise ValueError(f"Invalid HDRI checksum: {name}")
-        path.parent.mkdir(exist_ok=True)
-        tmp.replace(path)
+        environments.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".hdr-", dir=environments) as staging:
+            tmp = Path(staging) / name
+            for directory in (
+                dest / "hdr",
+                dest / "vfxsdk/hdr",
+                ROOT / "local" / ENVIRONMENTS_SUBDIR,
+                ROOT / "local/nvidia/hdr",
+                ROOT / "local/nvidia/vfxsdk/hdr",
+            ):
+                candidate = directory / name
+                if ready(candidate) and digest(candidate) == sha:
+                    shutil.copy2(candidate, tmp)
+                    break
+            else:
+                subprocess.run(
+                    [
+                        "curl",
+                        "-fsSL",
+                        "--retry",
+                        "2",
+                        "-A",
+                        "FrameForge/0.1",
+                        "-o",
+                        tmp,
+                        f"https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/{name}",
+                    ],
+                    check=True,
+                )
+            if digest(tmp) != sha:
+                raise ValueError(f"Invalid HDRI checksum: {name}")
+            try:
+                path.hardlink_to(tmp)
+            except FileExistsError:
+                if not ready(path) or digest(path) != sha:
+                    raise ValueError(f"Invalid HDRI: {path}") from None
 
 
 def provision(args, settings, keys, dest, work):
@@ -721,13 +730,15 @@ def main():
             "NGC credentials differ. The alternate key will be tried on authentication failure."
         )
     try:
-        dest = (ROOT / settings.get("FRAME_FORGE_LOCAL_DIR", "local") / "nvidia").resolve()
+        local_dir = (ROOT / Path(settings.get("FRAME_FORGE_LOCAL_DIR", "local")).expanduser()).resolve()
+        dest = local_dir / "nvidia"
         if args.verify:
             provision(args, settings, keys, dest, None)
         else:
             dest.mkdir(parents=True, exist_ok=True)
             with (dest / ".install.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
+                migrate_legacy_hdris(dest, local_dir / ENVIRONMENTS_SUBDIR)
                 with tempfile.TemporaryDirectory(prefix=".setup-", dir=dest) as tmp:
                     provision(args, settings, keys, dest, Path(tmp))
         log.info("Verified native NVIDIA files in %s", dest)

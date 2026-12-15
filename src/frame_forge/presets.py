@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -15,6 +14,7 @@ from frame_forge.config import (
     DEFAULT_WIDTH,
     MAX_SAFE_FOCUS_ABSOLUTE,
 )
+from frame_forge.environments import list_environment_files, read_hdri_manifest
 from frame_forge.logger import get_logger
 from frame_forge.pipeline_spec import VSR_DEBLUR_QUALITIES, VSR_DENOISE_QUALITIES, VSR_QUALITIES
 
@@ -109,7 +109,6 @@ BLUR_MODE_CHOICES: tuple[tuple[str, str], ...] = (
 )
 
 DEFAULT_RELIGHT_HDR = "glasshouse"
-POLYHAVEN_HDR_MANIFEST = "polyhaven_installed.json"
 
 RELIGHT_HDR_CHOICES: dict[str, tuple[str, str]] = {
     # Commented out (BL-0076): visually unflattering default lighting environments.
@@ -157,24 +156,19 @@ def list_available_relight_hdrs(hdr_dir: Path | None = None) -> dict[str, tuple[
         for res in ("1k", "2k", "4k", "8k"):
             covered_files.add(f"{asset_id}_{res}.hdr")
 
-    manifest_path = hdr_dir / POLYHAVEN_HDR_MANIFEST
-    if manifest_path.is_file():
-        try:
-            raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            raw_manifest = {}
-        if isinstance(raw_manifest, dict):
-            for slug, meta in raw_manifest.items():
-                norm = str(slug or "").strip().lower()
-                if not _HDR_SLUG_RE.match(norm) or not isinstance(meta, dict):
-                    continue
-                filename = str(meta.get("filename") or "").strip()
-                label = str(meta.get("label") or norm.replace("_", " ").title()).strip()
-                if filename and (hdr_dir / filename).is_file():
-                    choices[norm] = (label, filename)
-                    covered_files.add(filename)
+    hdr_files = list_environment_files(hdr_dir, hdr=True)
+    hdr_names = {path.name for path in hdr_files}
+    for slug, meta in read_hdri_manifest(hdr_dir).items():
+        norm = str(slug or "").strip().lower()
+        if not _HDR_SLUG_RE.match(norm) or not isinstance(meta, dict):
+            continue
+        filename = str(meta.get("filename") or "").strip()
+        label = str(meta.get("label") or norm.replace("_", " ").title()).strip()
+        if filename in hdr_names:
+            choices[norm] = (label, filename)
+            covered_files.add(filename)
 
-    for hdr_file in sorted(hdr_dir.glob("*.hdr")):
+    for hdr_file in hdr_files:
         name = hdr_file.name
         if name in covered_files or name in _LEGACY_LEFTOVER_4K_FILES:
             continue
@@ -194,31 +188,38 @@ def list_available_relight_hdrs(hdr_dir: Path | None = None) -> dict[str, tuple[
     return choices
 
 
-def resolve_relight_hdr_path(
-    hdr_dir: Path, hdr_slug: str, legacy_dir: Path | None = None
-) -> tuple[str, Path] | None:
-    """Prefer the selected HDRI in the shared library, then try the old SDK library."""
-    dirs = [hdr_dir]
-    if legacy_dir is not None and legacy_dir.is_dir():
-        dirs.append(legacy_dir)
-    catalogs = [(directory, list_available_relight_hdrs(directory)) for directory in dirs]
-    slug = hdr_slug if any(hdr_slug in choices for _, choices in catalogs) else DEFAULT_RELIGHT_HDR
-    for directory, choices in catalogs:
-        if slug not in choices:
-            continue
-        primary = directory / choices[slug][1]
-        if primary.is_file():
-            return slug, primary
-        asset_id = _BUILTIN_HDR_ASSET_IDS.get(slug)
-        if asset_id:
-            legacy_4k = directory / f"{asset_id}_4k.hdr"
-            if legacy_4k.is_file():
-                return slug, legacy_4k
-            matches = sorted(directory.glob(f"{asset_id}_*.hdr"))
-            if matches:
-                return slug, matches[0]
+def list_installed_relight_hdrs(*directories: Path) -> dict[str, tuple[str, Path]]:
+    """Return selectable HDRIs, preferring earlier directories for duplicate slugs."""
+    installed: dict[str, tuple[str, Path]] = {}
+    for directory in directories:
+        for slug, (label, filename) in list_available_relight_hdrs(directory).items():
+            path = directory / filename
+            asset_id = _BUILTIN_HDR_ASSET_IDS.get(slug)
+            if not path.is_file() and asset_id:
+                legacy_4k = directory / f"{asset_id}_4k.hdr"
+                matches = sorted(directory.glob(f"{asset_id}_*.hdr"))
+                path = legacy_4k if legacy_4k.is_file() else next(
+                    (match for match in matches if match.is_file()), path
+                )
+            if path.is_file():
+                installed.setdefault(slug, (label, path))
+    return installed
 
-    candidates = [path for directory in dirs for path in sorted(directory.glob("*.hdr"))]
+
+def resolve_relight_hdr_path(
+    hdr_dir: Path, hdr_slug: str, *legacy_dirs: Path
+) -> tuple[str, Path] | None:
+    """Prefer the selected HDRI in the shared library, then try older libraries."""
+    directories = (hdr_dir, *legacy_dirs)
+    installed = list_installed_relight_hdrs(*directories)
+    for slug in (hdr_slug, DEFAULT_RELIGHT_HDR):
+        if slug in installed:
+            return slug, installed[slug][1]
+
+    slug = DEFAULT_RELIGHT_HDR
+    candidates = [
+        path for directory in directories for path in list_environment_files(directory, hdr=True)
+    ]
     for path in candidates:
         if path.name not in _LEGACY_LEFTOVER_4K_FILES:
             return slug, path

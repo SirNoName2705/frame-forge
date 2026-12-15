@@ -13,15 +13,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
-    QComboBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -33,13 +29,6 @@ from PySide6.QtWidgets import (
 from frame_forge.config import NGC_KEY_ENV_VARS, RuntimeConfig
 from frame_forge.effects.base import EffectCapabilities
 from frame_forge.effects.providers import Provider
-from frame_forge.integrations.polyhaven import (
-    SUPPORTED_HDRI_RESOLUTIONS,
-    PolyHavenError,
-    download_hdri,
-    fetch_hdri_offer,
-    is_offer_installed,
-)
 from frame_forge.logger import get_logger
 from frame_forge.models_catalog import (
     CPU_BACKGROUND_SPEC,
@@ -60,8 +49,8 @@ from frame_forge.ngc_credentials import (
 )
 from frame_forge.ngc_output import safe_ngc_output
 from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING
-from frame_forge.presets import list_available_relight_hdrs
 from frame_forge.ui.i18n import tr
+from frame_forge.ui.polyhaven_card import PolyHavenHdriCard
 from frame_forge.ui.restart_dialog import prompt_restart
 
 _AUTH_FAILURE_RE = re.compile(
@@ -449,116 +438,11 @@ class ModelsSetup(QWidget):
         self.portable = self.cpu_feature_card.action_button
         vbox.addWidget(self.cpu_feature_card)
 
-        self.hdri_card = QGroupBox(tr("Poly Haven CC0 Lighting Environments (HDRIs)"), tab)
-        hdri_form = QFormLayout(self.hdri_card)
-        self.hdri_status_label = _label()
-        hdri_form.addRow(tr("Installed:"), self.hdri_status_label)
-
-        ph_row = QWidget(self.hdri_card)
-        ph_layout = QHBoxLayout(ph_row)
-        ph_layout.setContentsMargins(0, 0, 0, 0)
-        ph_layout.setSpacing(6)
-        self.polyhaven_id_input = QLineEdit(ph_row)
-        self.polyhaven_id_input.setClearButtonEnabled(True)
-        self.polyhaven_id_input.setPlaceholderText(tr("Asset ID or polyhaven.com/a/… link"))
-        self.polyhaven_id_input.returnPressed.connect(self._on_fetch_polyhaven_hdri)
-        ph_layout.addWidget(self.polyhaven_id_input, 1)
-
-        self.polyhaven_res_combo = QComboBox(ph_row)
-        for res in SUPPORTED_HDRI_RESOLUTIONS:
-            self.polyhaven_res_combo.addItem(res.upper(), res)
-        ph_layout.addWidget(self.polyhaven_res_combo)
-
-        self.polyhaven_fetch_button = QPushButton(tr("Fetch HDRI…"), ph_row)
-        self.polyhaven_fetch_button.clicked.connect(self._on_fetch_polyhaven_hdri)
-        ph_layout.addWidget(self.polyhaven_fetch_button)
-        hdri_form.addRow(tr("Add HDRI:"), ph_row)
-
-        attribution = QLabel(tr('CC0 1.0 environments powered by <a href="https://polyhaven.com">Poly Haven</a>'))
-        attribution.setTextFormat(Qt.TextFormat.RichText)
-        attribution.setOpenExternalLinks(True)
-        hdri_form.addRow("", attribution)
+        self.hdri_card = PolyHavenHdriCard(self.config.paths, tab)
+        self.hdri_card.installed.connect(self.hdri_installed)
         vbox.addWidget(self.hdri_card)
         vbox.addStretch(1)
-        self.refresh_hdri_status()
         return tab
-
-    def refresh_hdri_status(self) -> None:
-        paths = self.config.paths
-        choices = list_available_relight_hdrs(paths.vfxsdk_dir / "hdr")
-        choices.update(list_available_relight_hdrs(paths.hdr_dir))
-        if choices:
-            self.hdri_status_label.setText(
-                tr("{count} HDRI environment(s) available locally").format(count=len(choices))
-            )
-        else:
-            self.hdri_status_label.setText(
-                tr("No local HDRIs installed yet (1K defaults install with Recommended VFX Pack).")
-            )
-
-    def _on_fetch_polyhaven_hdri(self) -> None:
-        raw = self.polyhaven_id_input.text().strip()
-        if not raw:
-            QMessageBox.information(
-                self,
-                tr("Poly Haven HDRI"),
-                tr("Enter a Poly Haven HDRI ID (for example studio_small_09) or link first."),
-            )
-            return
-
-        resolution = str(self.polyhaven_res_combo.currentData() or "1k")
-        hdr_dir = self.config.paths.hdr_dir
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            offer = fetch_hdri_offer(raw, resolution=resolution)
-            already_installed = is_offer_installed(offer, hdr_dir) or is_offer_installed(
-                offer, self.config.paths.vfxsdk_dir / "hdr"
-            )
-        except PolyHavenError as exc:
-            QMessageBox.warning(
-                self,
-                tr("Poly Haven HDRI"),
-                tr("Could not download Poly Haven HDRI:\n{error}").format(error=str(exc)),
-            )
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-
-        if not already_installed:
-            answer = QMessageBox.question(
-                self,
-                tr("Poly Haven HDRI"),
-                tr(
-                    'Download HDRI "{name}" ({resolution}) from Poly Haven (CC0)?\n\n'
-                    "Download size: {mib} MiB ({bytes} bytes)"
-                ).format(
-                    name=offer.name,
-                    resolution=offer.resolution.upper(),
-                    mib=f"{offer.size_mib:.2f}",
-                    bytes=f"{offer.size_bytes:,}",
-                ),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                download_hdri(offer, hdr_dir)
-            except PolyHavenError as exc:
-                QMessageBox.warning(
-                    self,
-                    tr("Poly Haven HDRI"),
-                    tr("Could not download Poly Haven HDRI:\n{error}").format(error=str(exc)),
-                )
-                return
-            finally:
-                QApplication.restoreOverrideCursor()
-
-        self.polyhaven_id_input.clear()
-        self.refresh_hdri_status()
-        self.hdri_installed.emit(offer.choice_slug)
 
     def _toggle_log(self, show: bool) -> None:
         self.log.setVisible(show)
@@ -630,7 +514,7 @@ class ModelsSetup(QWidget):
             custom_status=cpu_status,
             custom_button=cpu_btn,
         )
-        self.refresh_hdri_status()
+        self.hdri_card.refresh_hdri_status()
 
         # 2. Maxine SDK Sub-Tabs (VFX, AR, AFX)
         for family, sdk_tab in self.sdk_tabs.items():

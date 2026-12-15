@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from frame_forge.environments import ENVIRONMENTS_SUBDIR, migrate_legacy_hdris
 from frame_forge.logger import configure_logging, get_logger
 
 DEFAULT_CAMERA_DEVICE = "auto"
@@ -79,7 +80,7 @@ class AppPaths:
     nvidia_dir: Path
     nvidia_external_dir: Path
     shim_dir: Path
-    hdr_dir: Path
+    environments_dir: Path
     afxsdk_dir: Path
     arsdk_dir: Path
     vfxsdk_dir: Path
@@ -88,19 +89,20 @@ class AppPaths:
     logs_dir: Path
 
     def ensure_dirs(self) -> None:
-        """Create user-writable runtime directories if they do not exist yet."""
+        """Create user-writable runtime directories and move previously installed HDRIs."""
         for directory in (
             self.local_dir,
             self.config_dir,
             self.presets_dir,
             self.nvidia_dir,
             self.shim_dir,
-            self.hdr_dir,
+            self.environments_dir,
             self.models_dir,
             self.samples_dir,
             self.logs_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
+        migrate_legacy_hdris(self.nvidia_dir, self.environments_dir)
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +169,7 @@ def resolve_paths(local_dir_override: str | Path | None = None) -> AppPaths:
         nvidia_dir=nvidia_dir,
         nvidia_external_dir=nvidia_dir / "external",
         shim_dir=nvidia_dir / "shim",
-        hdr_dir=nvidia_dir / "hdr",
+        environments_dir=local_dir / ENVIRONMENTS_SUBDIR,
         afxsdk_dir=nvidia_dir / "afxsdk",
         arsdk_dir=nvidia_dir / "arsdk",
         vfxsdk_dir=nvidia_dir / "vfxsdk",

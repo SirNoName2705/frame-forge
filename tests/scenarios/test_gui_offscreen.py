@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import errno
+import hashlib
+import io
 import os
 import sys
 from dataclasses import replace
@@ -15,7 +17,7 @@ import yaml
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QLocale, QSettings, QSize, Qt, QTimer, QTranslator
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QDesktopServices, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -34,9 +36,19 @@ from frame_forge.app_settings import AppSettings, AppSettingsStore
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
-from frame_forge.presets import EffectsSettings, Preset, PresetStore, V4L2Settings
+from frame_forge.environments import write_hdri_manifest
+from frame_forge.integrations.polyhaven import PolyHavenHdriOffer
+from frame_forge.presets import (
+    EffectsSettings,
+    Preset,
+    PresetStore,
+    V4L2Settings,
+    resolve_relight_hdr_path,
+)
+from frame_forge.ui.cards import BackgroundStudioCard, RelightingCard
 from frame_forge.ui.i18n import _CATALOGS, SUPPORTED_LANGUAGES, tr
 from frame_forge.ui.main_window import MainWindow, run_gui
+from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.restart_dialog import prompt_restart
 from frame_forge.ui.theme import apply_theme
 from frame_forge.ui.widgets import ForgeSliderRow, ForgeToggle
@@ -389,6 +401,8 @@ def test_app_settings_location_for_system_install(tmp_path, monkeypatch) -> None
     monkeypatch.delenv("FRAME_FORGE_LOCAL_DIR", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     assert resolve_paths().config_dir == tmp_path / "xdg" / "frame-forge"
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    assert resolve_paths().environments_dir == tmp_path / "share/frame-forge/environments"
 
     monkeypatch.setenv("FRAME_FORGE_LOCAL_DIR", str(tmp_path / "mounted"))
     assert resolve_paths().config_dir == tmp_path / "mounted" / "config"
@@ -978,7 +992,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(local_dir_override=tmp_path / "local")
     paths.ensure_dirs()
-    (paths.hdr_dir / "glasshouse_interior_1k.hdr").touch()
+    (paths.environments_dir / "glasshouse_interior_1k.hdr").touch()
     store = PresetStore(paths.presets_dir)
     store.ensure_defaults()
     preset = store.load("Fancy Eyes")
@@ -1286,6 +1300,85 @@ def test_split_before_after_drag_and_hold_before_comparison(
 
 
 
+
+
+def test_environment_library_migrates_and_feeds_setup_and_pickers(tmp_path, monkeypatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(tmp_path / "local")
+    legacy = paths.nvidia_dir / "hdr"
+    legacy.mkdir(parents=True)
+    paths.environments_dir.mkdir()
+    (legacy / "studio_4k.hdr").write_bytes(b"old HDRI")
+    (legacy / "collision.hdr").write_bytes(b"original")
+    (paths.environments_dir / "collision.hdr").write_bytes(b"current")
+    background_image = paths.environments_dir / "Room.JPG"
+    background_image.touch()
+    (paths.environments_dir / "notes.txt").touch()
+    write_hdri_manifest(legacy, {"studio_4k": {"filename": "studio_4k.hdr", "label": "Studio (4K)"}})
+
+    paths.ensure_dirs()
+    paths.ensure_dirs()
+    migrated = paths.environments_dir / "studio_4k.hdr"
+    assert migrated.read_bytes() == b"old HDRI"
+    assert not (legacy / migrated.name).exists()
+    assert (legacy / "collision.hdr").read_bytes() == b"original"
+    assert (paths.environments_dir / "collision.hdr").read_bytes() == b"current"
+    assert resolve_relight_hdr_path(paths.environments_dir, "studio_4k") == ("studio_4k", migrated)
+
+    setup = ModelsSetup(RuntimeConfig(paths=paths))
+    relight = RelightingCard(paths)
+    background = BackgroundStudioCard(paths)
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", opened.append)
+    try:
+        relight.asset.set_value("studio_4k")
+        background.mode.set_value("hdri", emit=True)
+        background.hdri.set_value("studio_4k")
+        assert relight.asset.get_value() == background.hdri.get_value() == "studio_4k"
+        background.mode.set_value("custom", emit=True)
+        media_combo = background.media.findChild(QComboBox)
+        assert media_combo.count() == 1
+        assert media_combo.currentData() == background_image
+
+        for picker in (relight.asset, background.hdri, background.media):
+            picker.open_folder_requested.emit()
+        card = setup.hdri_card
+        _find_button(card, tr("Open Environments Folder")).click()
+        _find_button(card, tr("Open Poly Haven")).click()
+        assert [url.toLocalFile() for url in opened[:4]] == [str(paths.environments_dir)] * 4
+        assert opened[4].host() == "polyhaven.com"
+
+        data = b"new HDRI"
+        offer = PolyHavenHdriOffer(
+            asset_id="cloudy_park",
+            choice_slug="cloudy_park_2k",
+            name="Cloudy Park",
+            resolution="2k",
+            filename="cloudy_park_2k.hdr",
+            url="https://dl.polyhaven.org/test.hdr",
+            size_bytes=len(data),
+            md5=hashlib.md5(data).hexdigest(),
+        )
+        fetch = Mock(return_value=offer)
+        monkeypatch.setattr("frame_forge.ui.polyhaven_card.fetch_hdri_offer", fetch)
+        monkeypatch.setattr("frame_forge.integrations.polyhaven.urlopen", lambda *_a, **_kw: io.BytesIO(data))
+        monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.Yes)
+        installed = []
+        setup.hdri_installed.connect(installed.append)
+        assert [card.polyhaven_res_combo.itemText(i) for i in range(3)] == ["1K", "2K", "4K"]
+        card.polyhaven_res_combo.setCurrentIndex(1)
+        url = "https://polyhaven.com/a/cloudy_park"
+        card.polyhaven_id_input.setText(url)
+        card.polyhaven_fetch_button.click()
+        fetch.assert_called_once_with(url, resolution="2k")
+        assert installed == [offer.choice_slug]
+        assert (paths.environments_dir / offer.filename).read_bytes() == data
+        assert not (legacy / offer.filename).exists()
+    finally:
+        setup.close()
+        relight.close()
+        background.close()
+        app.processEvents()
 
 
 @pytest.mark.parametrize(("language", "missing", "restart_text"), [

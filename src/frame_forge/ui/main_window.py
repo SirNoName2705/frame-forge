@@ -1080,6 +1080,7 @@ class MainWindow(QMainWindow):
 
     def _on_models_hdri_installed(self, choice_slug: str) -> None:
         self.relight_card.refresh_assets()
+        self.background_card.refresh_hdri_assets()
         self._on_effect_card_edit({"relight_hdr": choice_slug})
 
     def _set_crop_lock(self, locked: bool) -> None:

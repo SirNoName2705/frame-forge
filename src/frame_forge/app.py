@@ -130,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     preload_vfx_studio_session(
         arsdk_dir=cfg.paths.arsdk_dir,
         vfxsdk_dir=cfg.paths.vfxsdk_dir,
+        environments_dir=cfg.paths.environments_dir,
         gpu_id=cfg.gpu_id,
     )
     log = get_logger("app")

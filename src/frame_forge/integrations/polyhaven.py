@@ -18,8 +18,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from frame_forge.environments import read_hdri_manifest, write_hdri_manifest
 from frame_forge.logger import get_logger
-from frame_forge.presets import POLYHAVEN_HDR_MANIFEST, RELIGHT_HDR_CHOICES
+from frame_forge.presets import RELIGHT_HDR_CHOICES
 
 log = get_logger("integrations.polyhaven")
 
@@ -203,16 +204,7 @@ def fetch_hdri_offer(
 def _record_manifest_entry(offer: PolyHavenHdriOffer, hdr_dir: Path) -> None:
     if offer.choice_slug in RELIGHT_HDR_CHOICES:
         return
-    manifest_path = hdr_dir / POLYHAVEN_HDR_MANIFEST
-    manifest: dict[str, dict] = {}
-    if manifest_path.is_file():
-        try:
-            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                manifest = loaded
-        except (OSError, ValueError, TypeError):
-            manifest = {}
-
+    manifest = read_hdri_manifest(hdr_dir)
     manifest[offer.choice_slug] = {
         "label": offer.display_label,
         "filename": offer.filename,
@@ -223,11 +215,7 @@ def _record_manifest_entry(offer: PolyHavenHdriOffer, hdr_dir: Path) -> None:
         "license": "CC0-1.0",
         "source": f"https://polyhaven.com/a/{offer.asset_id}",
     }
-    hdr_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=hdr_dir) as staging:
-        staged = Path(staging) / POLYHAVEN_HDR_MANIFEST
-        staged.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        staged.replace(manifest_path)
+    write_hdri_manifest(hdr_dir, manifest)
 
 
 def is_offer_installed(offer: PolyHavenHdriOffer, hdr_dir: Path) -> bool:

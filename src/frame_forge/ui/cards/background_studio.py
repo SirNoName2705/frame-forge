@@ -4,9 +4,10 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QColorDialog, QPushButton
 
 from frame_forge.config import AppPaths
+from frame_forge.environments import list_environment_files
 from frame_forge.presets import BLUR_MODE_CHOICES, EffectsSettings
-from frame_forge.ui.cards.assets import installed_hdr_choices, open_folder
 from frame_forge.ui.cards.base import EffectCard, EffectOption
+from frame_forge.ui.environment_assets import installed_hdr_choices, open_folder
 from frame_forge.ui.i18n import UiText, tr
 from frame_forge.ui.widgets import (
     AssetPickerRow,
@@ -55,12 +56,12 @@ class BackgroundStudioCard(EffectCard):
         self.media = AssetPickerRow(tr("Image / Video"), backend_wired=False)
         self.media.refresh_requested.connect(self._refresh_media)
         self.media.open_folder_requested.connect(
-            lambda: open_folder(paths.local_dir / "environments")
+            lambda: open_folder(paths.environments_dir)
         )
         self.add_widget(self.media)
         self.hdri = AssetPickerRow(tr("Environment HDRI"), backend_wired=False)
-        self.hdri.refresh_requested.connect(self._refresh_hdri)
-        self.hdri.open_folder_requested.connect(lambda: open_folder(paths.hdr_dir))
+        self.hdri.refresh_requested.connect(self.refresh_hdri_assets)
+        self.hdri.open_folder_requested.connect(lambda: open_folder(paths.environments_dir))
         self.same_hdri = ForgeToggle(
             tr("Use same HDRI as Relighting"), active=True, backend_wired=False
         )
@@ -130,15 +131,12 @@ class BackgroundStudioCard(EffectCard):
             self._color_button.setText(color.name().upper())
 
     def _refresh_media(self) -> None:
-        media_dir = self._paths.local_dir / "environments"
-        extensions = {".png", ".jpg", ".jpeg", ".webp", ".mp4", ".webm"}
         self.media.set_choices(
             (UiText(path.name), path)
-            for path in sorted(media_dir.glob("*"))
-            if path.is_file() and path.suffix.lower() in extensions
+            for path in list_environment_files(self._paths.environments_dir, hdr=False)
         )
 
-    def _refresh_hdri(self) -> None:
+    def refresh_hdri_assets(self) -> None:
         self.hdri.set_choices(installed_hdr_choices(self._paths))
 
     def _mode_changed(self, mode: str) -> None:
@@ -147,7 +145,7 @@ class BackgroundStudioCard(EffectCard):
             if mode == "custom":
                 self._refresh_media()
             elif mode == "hdri":
-                self._refresh_hdri()
+                self.refresh_hdri_assets()
         elif mode is not None:
             self._preview_mode = None
             if mode != self._settings.blur_mode:

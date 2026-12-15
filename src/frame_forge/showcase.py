@@ -15,14 +15,16 @@ import yaml
 
 from frame_forge.config import resolve_paths
 from frame_forge.effects.base import EffectChain
+from frame_forge.environments import hdr_library_dirs
 from frame_forge.logger import get_logger
 from frame_forge.pipeline.controller import apply_pre_crop
 from frame_forge.presets import (
+    RELIGHT_HDR_CHOICES,
     CropRect,
     EffectsSettings,
     Preset,
     PresetStore,
-    list_available_relight_hdrs,
+    list_installed_relight_hdrs,
     slugify_preset_name,
 )
 from frame_forge.showcase_media import SweepPreview, video_writer
@@ -59,7 +61,7 @@ SHOWCASE = {
 def parse_overrides(assignments):
     defaults = EffectsSettings()
     field_defaults = asdict(defaults)
-    available_hdrs: dict[str, tuple[str, str]] | None = None
+    available_hdrs: set[str] | None = None
     overrides = {}
     for assignment in assignments:
         key, sep, raw = assignment.partition("=")
@@ -80,8 +82,10 @@ def parse_overrides(assignments):
                 if available_hdrs is None:
                     paths = resolve_paths()
                     available_hdrs = {
-                        **list_available_relight_hdrs(paths.vfxsdk_dir / "hdr"),
-                        **list_available_relight_hdrs(paths.hdr_dir),
+                        *RELIGHT_HDR_CHOICES,
+                        *list_installed_relight_hdrs(
+                            *hdr_library_dirs(paths.environments_dir, paths.nvidia_dir)
+                        ),
                     }
                 if value not in available_hdrs:
                     raise ValueError

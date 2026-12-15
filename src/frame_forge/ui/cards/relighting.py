@@ -4,8 +4,8 @@ from PySide6.QtWidgets import QPushButton
 
 from frame_forge.config import AppPaths
 from frame_forge.presets import EffectsSettings
-from frame_forge.ui.cards.assets import installed_hdr_choices, open_folder
 from frame_forge.ui.cards.base import EffectCard
+from frame_forge.ui.environment_assets import installed_hdr_choices, open_folder
 from frame_forge.ui.i18n import tr
 from frame_forge.ui.widgets import AssetPickerRow
 
@@ -16,7 +16,7 @@ class RelightingCard(EffectCard):
         self._paths = paths
         self.asset = AssetPickerRow(tr("Environment HDRI"))
         self.asset.refresh_requested.connect(self.refresh_assets)
-        self.asset.open_folder_requested.connect(lambda: open_folder(paths.hdr_dir))
+        self.asset.open_folder_requested.connect(lambda: open_folder(paths.environments_dir))
         self.asset.value_changed.connect(lambda slug: self.changed.emit({"relight_hdr": slug}))
         self.add_widget(self.asset)
         self.slider("relight_alpha", tr("Relight mix"), 0, 100, factor=100, suffix="%")
