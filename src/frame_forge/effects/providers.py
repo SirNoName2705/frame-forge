@@ -11,6 +11,7 @@ import numpy as np
 
 from frame_forge.effects.blur import BackgroundBlurEffect
 from frame_forge.effects.portable import PortableBackground
+from frame_forge.presets import DEFAULT_CHROMA_COLOR
 
 
 class Provider(StrEnum):
@@ -25,7 +26,7 @@ class BackgroundProvider(Protocol):
     def is_available(self) -> bool: ...
 
     def apply(self, bgr_frame: np.ndarray, *, enabled: bool, strength: float, mode: str,
-              studio_dim_darkness: float) -> np.ndarray: ...
+              studio_dim_darkness: float, chroma_color: str = DEFAULT_CHROMA_COLOR) -> np.ndarray: ...
 
     def close(self) -> None: ...
 

@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QColorDialog, QPushButton
 
 from frame_forge.config import AppPaths
 from frame_forge.environments import list_environment_files
-from frame_forge.presets import BLUR_MODE_CHOICES, EffectsSettings
+from frame_forge.presets import BLUR_MODE_CHOICES, DEFAULT_CHROMA_COLOR, EffectsSettings
 from frame_forge.ui.cards.base import EffectCard, EffectOption
 from frame_forge.ui.environment_assets import installed_hdr_choices, open_folder
 from frame_forge.ui.i18n import UiText, tr
@@ -17,7 +17,8 @@ from frame_forge.ui.widgets import (
     ForgeToggle,
 )
 
-_FUTURE_MODES = ("chroma", "custom", "hdri")
+_FUTURE_MODES = ("custom", "hdri")
+_CHROMA_BLUE = "#0000FF"
 
 
 class BackgroundStudioCard(EffectCard):
@@ -27,6 +28,7 @@ class BackgroundStudioCard(EffectCard):
         self._preview_mode: str | None = None
         self._preview_active = False
         self._available = False
+        self._vfx_available = False
         self._debug = False
         self.mode = ForgeChoiceRow(tr("Background mode"))
         self.mode.value_changed.connect(self._mode_changed)
@@ -40,16 +42,13 @@ class BackgroundStudioCard(EffectCard):
 
         self.color = ForgeChoiceRow(
             tr("Chroma color"),
-            [(tr("Green"), "#00FF00"), (tr("Blue"), "#0000FF"), (tr("Custom…"), "custom")],
-            backend_wired=False,
+            [(tr("Green"), DEFAULT_CHROMA_COLOR), (tr("Blue"), _CHROMA_BLUE), (tr("Custom…"), "custom")],
         )
-        self._custom_color = QColor("#00FF00")
-        self._color_button = QPushButton(self._custom_color.name().upper())
+        self._custom_color = DEFAULT_CHROMA_COLOR
+        self._color_button = QPushButton(self._custom_color)
         self._color_button.clicked.connect(self._choose_color)
         self.color.add_button(self._color_button)
-        self.color.value_changed.connect(
-            lambda value: self._color_button.setVisible(value == "custom")
-        )
+        self.color.value_changed.connect(self._color_changed)
         self._color_button.hide()
         self.add_widget(self.color)
 
@@ -109,26 +108,35 @@ class BackgroundStudioCard(EffectCard):
         ):
             self.add_widget(widget)
 
-        mask = ForgeCard(
-            "background_mask", tr("Mask Settings"), toggleable=False, backend_wired=False
+        self.mask = ForgeCard("background_mask", tr("Mask Settings"), toggleable=False)
+        self.mask.set_expanded(False)
+        self.hide_office_chair = ForgeToggle(tr("Hide office chair"), active=True)
+        self.mask_precision = ForgeChoiceRow(
+            tr("Mask precision"),
+            [(tr("Quality"), "quality"), (tr("Performance"), "performance")],
         )
-        mask.set_expanded(False)
-        mask.add_widget(ForgeToggle(tr("Hide office chair"), active=True, backend_wired=False))
-        mask.add_widget(
-            ForgeChoiceRow(
-                tr("Mask precision"),
-                [(tr("Quality"), "quality"), (tr("Performance"), "performance")],
-                backend_wired=False,
-            )
+        self.hide_office_chair.active_changed.connect(
+            lambda active: self.changed.emit({"hide_office_chair": active})
         )
-        self.add_widget(mask)
+        self.mask_precision.value_changed.connect(
+            lambda value: self.changed.emit({"mask_precision": value})
+        )
+        self.mask.add_widget(self.hide_office_chair)
+        self.mask.add_widget(self.mask_precision)
+        self.add_widget(self.mask)
         self._refresh_options()
 
+    def _color_changed(self, value: str) -> None:
+        custom = value == "custom"
+        self._color_button.setVisible(custom)
+        self.changed.emit({"chroma_color": self._custom_color if custom else value})
+
     def _choose_color(self) -> None:
-        color = QColorDialog.getColor(self._custom_color, self, tr("Chroma color"))
+        color = QColorDialog.getColor(QColor(self._custom_color), self, tr("Chroma color"))
         if color.isValid():
-            self._custom_color = color
-            self._color_button.setText(color.name().upper())
+            self._custom_color = color.name().upper()
+            self._color_button.setText(self._custom_color)
+            self.changed.emit({"chroma_color": self._custom_color})
 
     def _refresh_media(self) -> None:
         self.media.set_choices(
@@ -162,14 +170,26 @@ class BackgroundStudioCard(EffectCard):
     def sync(self, settings: EffectsSettings) -> None:
         self._settings = settings
         self._sync_controls(settings)
+        self.hide_office_chair.set_active(settings.hide_office_chair)
+        self.mask_precision.set_value(settings.mask_precision)
+        value = settings.chroma_color
+        if value not in (DEFAULT_CHROMA_COLOR, _CHROMA_BLUE) or (
+            self.color.get_value() == "custom" and value == self._custom_color
+        ):
+            self._custom_color = value
+            self._color_button.setText(value)
+            value = "custom"
+        self.color.set_value(value)
+        self._color_button.setVisible(value == "custom")
         self._refresh_options()
 
     def reset_preview_mode(self) -> None:
         self._preview_mode = None
         self._preview_active = False
+        self.color.set_value(DEFAULT_CHROMA_COLOR)
 
-    def set_runtime(self, available: bool, debug: bool) -> None:
-        self._available, self._debug = available, debug
+    def set_runtime(self, available: bool, debug: bool, *, vfx_available: bool = False) -> None:
+        self._available, self._debug, self._vfx_available = available, debug, vfx_available
         self._refresh_options()
 
     def _refresh_options(self) -> None:
@@ -181,7 +201,6 @@ class BackgroundStudioCard(EffectCard):
                     EffectOption(tr(label), slug, available=self._available)
                     for slug, label in BLUR_MODE_CHOICES
                 ),
-                EffectOption(tr("Chroma Key (Green Screen)"), "chroma", wired=False),
                 EffectOption(tr("Custom Image / Video"), "custom", wired=False),
                 EffectOption(tr("3D Projected HDRI"), "hdri", wired=False),
             ],
@@ -193,7 +212,11 @@ class BackgroundStudioCard(EffectCard):
         self.set_toggle_available(previewing or self._available, debug=self._debug)
         self.set_active(self._preview_active if previewing else self._settings.blur_enabled)
         for widget, visible, enabled in (
-            (self.blur, not previewing and (self._available or self._debug), self._available),
+            (
+                self.blur,
+                mode in ("bokeh", "studio_dim") and (self._available or self._debug),
+                self._available,
+            ),
             (
                 self.darkness,
                 mode == "studio_dim" and (self._available or self._debug),
@@ -202,7 +225,9 @@ class BackgroundStudioCard(EffectCard):
         ):
             widget.setVisible(visible)
             widget.setEnabled(enabled)
-        self.color.setVisible(mode == "chroma")
+        self.color.setVisible(mode == "chroma" and (self._available or self._debug))
+        self.color.setEnabled(self._available)
+        self.mask.setVisible(self._vfx_available)
         self.media.setVisible(mode == "custom")
         for widget in (self.same_hdri, self.hdri, self.bg_gain, self.fov):
             widget.setVisible(mode == "hdri")

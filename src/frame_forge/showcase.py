@@ -140,6 +140,7 @@ def active_providers(settings, caps):
         and caps.blur_available
         and (
             settings.blur_strength > 0.01
+            or settings.blur_mode == "chroma"
             or (settings.blur_mode == "studio_dim" and settings.studio_dim_darkness > 0.01)
         )
     ):

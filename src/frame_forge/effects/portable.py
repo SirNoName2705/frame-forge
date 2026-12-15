@@ -11,6 +11,7 @@ import numpy as np
 from frame_forge.effects.blur import composite_background
 from frame_forge.logger import get_logger
 from frame_forge.portable_model import model_path, valid_model
+from frame_forge.presets import DEFAULT_CHROMA_COLOR
 
 log = get_logger("effects.portable")
 
@@ -39,8 +40,8 @@ class PortableBackground:
         return self._net is not None
 
     def apply(self, bgr_frame: np.ndarray, *, enabled: bool, strength: float, mode: str,
-              studio_dim_darkness: float) -> np.ndarray:
-        if not enabled or (strength <= 0.01 and mode != "studio_dim"):
+              studio_dim_darkness: float, chroma_color: str = DEFAULT_CHROMA_COLOR) -> np.ndarray:
+        if not enabled or (strength <= 0.01 and mode == "bokeh"):
             return bgr_frame
         with self._lock:
             if self._net is None:
@@ -64,7 +65,9 @@ class PortableBackground:
                     self._mask_time = now
                     self._reuse_next = self._alternate
                 alpha = guided_upsample(matte, small, bgr_frame)
-                return composite_background(bgr_frame, alpha, strength, mode, studio_dim_darkness)
+                return composite_background(
+                    bgr_frame, alpha, strength, mode, studio_dim_darkness, chroma_color
+                )
             except cv2.error as exc:
                 log.warning("CPU background disabled after inference error: %s", exc)
                 self._net = None

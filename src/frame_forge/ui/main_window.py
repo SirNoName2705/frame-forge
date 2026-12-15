@@ -1446,7 +1446,9 @@ class MainWindow(QMainWindow):
         webcam = is_feature_installed(self.config.paths, _WEBCAM_DENOISE, compute)
         self.denoise_card.set_runtime(webcam, vsr, debug)
         self.eye_contact_card.set_runtime(caps.eye_contact_available is True, debug)
-        self.background_card.set_runtime(caps.blur_available is True, debug)
+        self.background_card.set_runtime(
+            caps.blur_available is True, debug, vfx_available=caps.vfx_blur_available is True
+        )
         self.super_resolution_card.set_runtime(vsr, bool(vsr and compute >= (8, 0)), debug)
         for card, available, requirement in (
             (self.deblur_card, vsr, tr("NVIDIA Video Super Resolution")),

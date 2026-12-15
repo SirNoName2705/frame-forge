@@ -106,7 +106,10 @@ class CropRect:
 BLUR_MODE_CHOICES: tuple[tuple[str, str], ...] = (
     ("bokeh", "Bokeh Blur"),
     ("studio_dim", "Studio Dim (Dark + Blur)"),
+    ("chroma", "Chroma Key (Green Screen)"),
 )
+
+DEFAULT_CHROMA_COLOR = "#00FF00"
 
 DEFAULT_RELIGHT_HDR = "glasshouse"
 
@@ -244,6 +247,9 @@ class EffectsSettings:
     blur_mode: str = "bokeh"
     blur_strength: float = 0.65
     studio_dim_darkness: float = 0.45
+    chroma_color: str = DEFAULT_CHROMA_COLOR
+    hide_office_chair: bool = True
+    mask_precision: str = "quality"
     relight_enabled: bool = False
     relight_alpha: float = 0.65
     relight_hdr: str = DEFAULT_RELIGHT_HDR
@@ -276,6 +282,7 @@ class EffectsSettings:
         vsr_quality = int(self.vsr_quality)
         denoise_quality = int(self.denoise_quality)
         deblur_quality = int(self.deblur_quality)
+        chroma_color = str(self.chroma_color).strip().upper()
         return EffectsSettings(
             eye_contact_enabled=bool(self.eye_contact_enabled),
             eye_contact_alpha=clamp_float(self.eye_contact_alpha, 0.0, 1.0),
@@ -291,6 +298,13 @@ class EffectsSettings:
             blur_mode=self.blur_mode if self.blur_mode in valid_blur_modes else "bokeh",
             blur_strength=clamp_float(self.blur_strength, 0.0, 1.0),
             studio_dim_darkness=clamp_float(self.studio_dim_darkness, 0.0, 0.85),
+            chroma_color=(
+                chroma_color if re.fullmatch(r"#[0-9A-F]{6}", chroma_color) else DEFAULT_CHROMA_COLOR
+            ),
+            hide_office_chair=bool(self.hide_office_chair),
+            mask_precision=(
+                self.mask_precision if self.mask_precision in ("quality", "performance") else "quality"
+            ),
             relight_enabled=bool(self.relight_enabled),
             relight_alpha=clamp_float(self.relight_alpha, 0.0, 1.0),
             relight_hdr=normalize_relight_hdr_slug(self.relight_hdr),

@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from frame_forge.logger import get_logger
+from frame_forge.presets import DEFAULT_CHROMA_COLOR
 
 log = get_logger("effects.blur")
 
@@ -19,10 +20,22 @@ CUDA_MEMCPY_H2D = 1
 CUDA_MEMCPY_D2H = 2
 
 
-def composite_background(bgr_frame, matte_small, strength, mode, studio_dim_darkness):
+def chroma_bgr(color: str) -> tuple[int, int, int]:
+    rgb = int(color[1:], 16)
+    return rgb & 0xFF, (rgb >> 8) & 0xFF, rgb >> 16
+
+
+def composite_background(
+    bgr_frame, matte_small, strength, mode, studio_dim_darkness, chroma_color=DEFAULT_CHROMA_COLOR
+):
     h, w = bgr_frame.shape[:2]
     fg_weight = cv2.resize(matte_small, (w, h), interpolation=cv2.INTER_LINEAR)
     bg_weight = 1.0 - fg_weight
+
+    if mode == "chroma":
+        background = np.empty_like(bgr_frame)
+        background[:] = chroma_bgr(chroma_color)
+        return cv2.blendLinear(bgr_frame, background, fg_weight, bg_weight)
 
     down_w = max(32, w // 4)
     down_h = max(32, h // 4)
@@ -211,9 +224,10 @@ class BackgroundBlurEffect:
         strength: float = 0.65,
         mode: str = "bokeh",
         studio_dim_darkness: float = 0.45,
+        chroma_color: str = DEFAULT_CHROMA_COLOR,
     ) -> np.ndarray:
-        """Segment foreground person on GPU 0 and composite over bokeh or Studio Dim background."""
-        if not enabled or (strength <= 0.01 and mode != "studio_dim") or not self._ready:
+        """Segment the person with MODNet and composite the selected background."""
+        if not enabled or (strength <= 0.01 and mode == "bokeh") or not self._ready:
             return bgr_frame
 
         with self._lock:
@@ -252,7 +266,9 @@ class BackgroundBlurEffect:
                     matte_small = 0.82 * matte_small + 0.18 * self._prev_matte_small
                 self._prev_matte_small = matte_small
 
-                return composite_background(bgr_frame, matte_small, strength, mode, studio_dim_darkness)
+                return composite_background(
+                    bgr_frame, matte_small, strength, mode, studio_dim_darkness, chroma_color
+                )
             except Exception as exc:  # noqa: BLE001
                 log.warning("Background Blur frame failure (%s); returning original frame", exc)
                 return bgr_frame

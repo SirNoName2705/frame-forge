@@ -12,7 +12,7 @@ from frame_forge.effects.cuda_memory import VFX_MIN_FREE_VRAM, require_free_vram
 from frame_forge.effects.eye_contact import NvCVImage
 from frame_forge.environments import ENVIRONMENTS_SUBDIR, hdr_library_dirs, list_environment_files
 from frame_forge.logger import get_logger
-from frame_forge.presets import DEFAULT_RELIGHT_HDR, resolve_relight_hdr_path
+from frame_forge.presets import DEFAULT_CHROMA_COLOR, DEFAULT_RELIGHT_HDR, resolve_relight_hdr_path
 from frame_forge.runtime_env import sdk_cudart_path
 
 if TYPE_CHECKING:
@@ -40,6 +40,7 @@ class _NvVFXStudioSession:
         self.arsdk_dir = arsdk_dir
         self.vfxsdk_dir = vfxsdk_dir
         self.gpu_id = gpu_id
+        self.lock = threading.Lock()
         self.width = 0
         self.height = 0
         self._bound_dimensions: tuple[int, int] | None = None
@@ -53,6 +54,9 @@ class _NvVFXStudioSession:
         self.fx_rel = ctypes.c_void_p()
         self._aigs_state = ctypes.c_void_p()
         self._aigs_state_arr = (ctypes.c_void_p * 1)()
+        self._mask_mode: int | None = None
+        self._mask_mode_failure: tuple[int, str] | None = None
+        self._chroma_color: str | None = None
         self._rel_state = ctypes.c_void_p()
         self._rel_state_arr = (ctypes.c_void_p * 1)()
 
@@ -100,11 +104,11 @@ class _NvVFXStudioSession:
         self.vfx = ctypes.CDLL(str(vfx_path), mode=ctypes.RTLD_LOCAL)
         self._bind_signatures()
 
-        models_bytes = str(models_dir.resolve()).encode("utf-8")
+        self._models_bytes = str(models_dir.resolve()).encode("utf-8")
         try:
             self._check(self.vfx.NvVFX_CudaStreamCreate(ctypes.byref(self.stream)), "NvVFX_CudaStreamCreate")
             self._alloc_frame_buffers(1920, 1080)
-            self._load_background(models_bytes)
+            self._load_background()
         except BaseException:
             if self._aigs_state.value:
                 self.vfx.NvVFX_DeallocateState(self.fx_aigs, self._aigs_state)
@@ -125,7 +129,9 @@ class _NvVFXStudioSession:
         if any(models_dir.glob("relight_*.trtpkg")) and has_hdr:
             try:
                 self._check(self.vfx.NvVFX_CreateEffect(b"Relighting", ctypes.byref(self.fx_rel)), "Create Relight")
-                self._check(self.vfx.NvVFX_SetString(self.fx_rel, b"ModelDir", models_bytes), "Relight ModelDir")
+                self._check(
+                    self.vfx.NvVFX_SetString(self.fx_rel, b"ModelDir", self._models_bytes), "Relight ModelDir"
+                )
                 self._check(self.vfx.NvVFX_SetCudaStream(self.fx_rel, b"CudaStream", self.stream), "Relight Stream")
                 self.vfx.NvVFX_SetU32(self.fx_rel, b"Mode", 1)
                 self._check(
@@ -168,22 +174,8 @@ class _NvVFXStudioSession:
         if status != 0:
             raise RuntimeError(f"cudaSetDevice({self.gpu_id}) failed with CUDA error {status}")
 
-    def _load_background(self, models_bytes: bytes) -> None:
-        # AI Green Screen (Mode 2: chairs = background, temporal state smoothing)
-        self._check(self.vfx.NvVFX_CreateEffect(b"GreenScreen", ctypes.byref(self.fx_aigs)), "Create GreenScreen")
-        self._check(self.vfx.NvVFX_SetString(self.fx_aigs, b"ModelDir", models_bytes), "AIGS ModelDir")
-        self._check(self.vfx.NvVFX_SetU32(self.fx_aigs, b"Mode", 2), "AIGS Mode=2")
-        self._check(self.vfx.NvVFX_SetU32(self.fx_aigs, b"CudaGraph", 1), "AIGS CudaGraph")
-        self._check(self.vfx.NvVFX_SetCudaStream(self.fx_aigs, b"CudaStream", self.stream), "AIGS CudaStream")
-        self._check(self.vfx.NvVFX_SetImage(self.fx_aigs, b"SrcImage0", ctypes.byref(self.gpu_in)), "AIGS Src0")
-        self._check(self.vfx.NvVFX_SetImage(self.fx_aigs, b"DstImage0", ctypes.byref(self.gpu_matte)), "AIGS Dst0")
-        self._load_effect(self.fx_aigs, "GreenScreen")
-        self._check(self.vfx.NvVFX_AllocateState(self.fx_aigs, ctypes.byref(self._aigs_state)), "AIGS AllocState")
-        self._aigs_state_arr[0] = self._aigs_state.value
-        self._check(
-            self.vfx.NvVFX_SetStateObjectHandleArray(self.fx_aigs, b"State", self._aigs_state_arr),
-            "AIGS SetState",
-        )
+    def _load_background(self) -> None:
+        self._replace_mask_effect(2)
 
         # GPU BackgroundBlur (NPP CUDA kernels consuming AIGS matte)
         self._check(self.vfx.NvVFX_CreateEffect(b"BackgroundBlur", ctypes.byref(self.fx_blur)), "Create Blur")
@@ -197,6 +189,53 @@ class _NvVFXStudioSession:
             "Blur Dst0",
         )
         self._load_effect(self.fx_blur, "BackgroundBlur")
+
+    def _replace_mask_effect(self, mode: int) -> None:
+        effect = ctypes.c_void_p()
+        state = ctypes.c_void_p()
+        state_array = (ctypes.c_void_p * 1)()
+        try:
+            self._check(self.vfx.NvVFX_CreateEffect(b"GreenScreen", ctypes.byref(effect)), "Create GreenScreen")
+            self._check(self.vfx.NvVFX_SetString(effect, b"ModelDir", self._models_bytes), "AIGS ModelDir")
+            self._check(self.vfx.NvVFX_SetU32(effect, b"Mode", mode), f"AIGS Mode={mode}")
+            self._check(self.vfx.NvVFX_SetU32(effect, b"CudaGraph", 1), "AIGS CudaGraph")
+            self._check(self.vfx.NvVFX_SetCudaStream(effect, b"CudaStream", self.stream), "AIGS CudaStream")
+            self._check(self.vfx.NvVFX_SetImage(effect, b"SrcImage0", ctypes.byref(self.gpu_in)), "AIGS Src0")
+            self._check(self.vfx.NvVFX_SetImage(effect, b"DstImage0", ctypes.byref(self.gpu_matte)), "AIGS Dst0")
+            self._load_effect(effect, f"GreenScreen mode {mode}")
+            self._check(self.vfx.NvVFX_AllocateState(effect, ctypes.byref(state)), "AIGS AllocState")
+            state_array[0] = state.value
+            self._check(self.vfx.NvVFX_SetStateObjectHandleArray(effect, b"State", state_array), "AIGS SetState")
+        except BaseException:
+            if state.value:
+                self.vfx.NvVFX_DeallocateState(effect, state)
+            if effect.value:
+                self.vfx.NvVFX_DestroyEffect(effect)
+            raise
+
+        if self._aigs_state.value:
+            self.vfx.NvVFX_DeallocateState(self.fx_aigs, self._aigs_state)
+        if self.fx_aigs.value:
+            self.vfx.NvVFX_DestroyEffect(self.fx_aigs)
+        self.fx_aigs, self._aigs_state, self._aigs_state_arr = effect, state, state_array
+        self._mask_mode = mode
+
+    def ensure_mask_mode(self, mode: int, *, strict: bool) -> None:
+        # A missing model or failed VRAM check should not trigger a load attempt on every frame.
+        if self._mask_mode_failure and self._mask_mode_failure[0] == mode:
+            if strict:
+                raise RuntimeError(self._mask_mode_failure[1])
+            return
+        self._mask_mode_failure = None
+        if mode == self._mask_mode:
+            return
+        try:
+            self._replace_mask_effect(mode)
+        except RuntimeError as exc:
+            if strict:
+                raise
+            self._mask_mode_failure = (mode, str(exc))
+            log.warning("Could not switch AIGS to mode %d (%s); keeping mode %d", mode, exc, self._mask_mode)
 
     def _load_effect(self, effect: ctypes.c_void_p, label: str) -> None:
         require_free_vram(self.cudart, self.gpu_id, VFX_MIN_FREE_VRAM, f"NvVFX_Load {label}")
@@ -290,6 +329,7 @@ class _NvVFXStudioSession:
     def _alloc_frame_buffers(self, width: int, height: int) -> None:
         if (width, height) == (self.width, self.height):
             return
+        self._chroma_color = None
         all_imgs = self._frame_buffers()
         if self.width > 0:
             for im, _ in all_imgs:
@@ -335,6 +375,21 @@ class _NvVFXStudioSession:
                 "Relight Dst0",
             )
         self._bound_dimensions = (width, height)
+
+    def upload_chroma_background(self, color: str, buffer: np.ndarray) -> None:
+        from frame_forge.effects.blur import chroma_bgr
+
+        if color == self._chroma_color:
+            return
+        buffer[:] = chroma_bgr(color)
+        cpu_bg = self._wrap_cpu_image(buffer)
+        self._check(
+            self.nvcv.NvCVImage_Transfer(
+                ctypes.byref(cpu_bg), ctypes.byref(self.gpu_bg_work), 1.0, self.stream, ctypes.byref(self.tmp_img)
+            ),
+            "Chroma BG H2D",
+        )
+        self._chroma_color = color
 
     def _ensure_hdr_bound(self, hdr_slug: str) -> bool:
         if not self.relighting_ready:
@@ -405,17 +460,19 @@ class _NvVFXStudioSession:
         return True
 
     @staticmethod
-    def _wrap_cpu_bgr(arr: np.ndarray) -> NvCVImage:
+    def _wrap_cpu_image(arr: np.ndarray) -> NvCVImage:
         h, w = arr.shape[:2]
+        is_matte = arr.ndim == 2
+        channels = 1 if is_matte else 3
         return NvCVImage(
             width=w,
             height=h,
             pitch=int(arr.strides[0]),
-            pixelFormat=NVCV_BGR,
+            pixelFormat=NVCV_A if is_matte else NVCV_BGR,
             componentType=NVCV_U8,
-            pixelBytes=3,
+            pixelBytes=channels,
             componentBytes=1,
-            numComponents=3,
+            numComponents=channels,
             planar=NVCV_CHUNKY,
             gpuMem=NVCV_CPU,
             pixels=ctypes.c_void_p(arr.ctypes.data),
@@ -458,12 +515,11 @@ def preload_vfx_studio_session(
 
 
 class VFXStudioEngine:
-    """Unified GPU stage sharing one AIGS Mode-2 matte across Relighting, Bokeh Blur & Studio Dim."""
+    """Unified GPU stage sharing one AIGS matte across Relighting and Background Studio."""
 
     def __init__(self, nvidia_dir: Path, gpu_id: int = 0) -> None:
         self.nvidia_dir = nvidia_dir
         self.gpu_id = gpu_id
-        self._lock = threading.Lock()
         self._session: _NvVFXStudioSession | None = None
         self._out_buf: np.ndarray | None = None
         self._orig_comp_buf: np.ndarray | None = None
@@ -501,6 +557,9 @@ class VFXStudioEngine:
         blur_mode: str = "bokeh",
         blur_strength: float = 0.65,
         studio_dim_darkness: float = 0.45,
+        chroma_color: str = DEFAULT_CHROMA_COLOR,
+        hide_office_chair: bool = True,
+        mask_precision: str = "quality",
         relight_enabled: bool = False,
         relight_alpha: float = 0.65,
         relight_hdr: str = DEFAULT_RELIGHT_HDR,
@@ -508,27 +567,30 @@ class VFXStudioEngine:
         relight_brightness: float = 1.0,
         strict: bool = False,
     ) -> np.ndarray:
-        """Run shared AIGS matte + optional Relighting + optional GPU Blur / Studio Dim in one pass."""
+        """Composite the selected background and optional Relighting with a shared AIGS matte."""
         sess = self._session
         if sess is None or not sess.aigs_blur_ready:
             if strict and (blur_enabled or relight_enabled):
                 raise RuntimeError("NVIDIA Background Blur and Relighting are unavailable")
             return bgr_frame
 
-        want_blur = bool(
+        want_background = bool(
             blur_enabled
-            and (blur_strength > 0.01 or (blur_mode == "studio_dim" and studio_dim_darkness > 0.01))
+            and (
+                blur_mode == "chroma" or blur_strength > 0.01
+                or (blur_mode == "studio_dim" and studio_dim_darkness > 0.01)
+            )
         )
         want_relight = bool(relight_enabled and relight_alpha > 0.01 and sess.relighting_ready)
         if strict and relight_enabled and relight_alpha > 0.01 and not want_relight:
             raise RuntimeError("NVIDIA Relighting is unavailable")
-        if not want_blur and not want_relight:
+        if not want_background and not want_relight:
             return bgr_frame
 
         import cv2
         import numpy as np
 
-        with self._lock:
+        with sess.lock:
             src = np.ascontiguousarray(bgr_frame)
             h, w = src.shape[:2]
             if self._out_buf is None or self._out_buf.shape != src.shape:
@@ -539,12 +601,15 @@ class VFXStudioEngine:
 
             assert self._orig_comp_buf is not None
             assert self._bg_buf is not None
+            assert self._matte_buf is not None
 
             try:
                 sess._select_device()
+                mask_mode = (2 if hide_office_chair else 0) + (1 if mask_precision == "performance" else 0)
+                sess.ensure_mask_mode(mask_mode, strict=strict)
                 sess.ensure_dimensions(w, h)
 
-                cpu_in = sess._wrap_cpu_bgr(src)
+                cpu_in = sess._wrap_cpu_image(src)
                 sess._check(
                     sess.nvcv.NvCVImage_Transfer(
                         ctypes.byref(cpu_in), ctypes.byref(sess.gpu_in), 1.0, sess.stream, ctypes.byref(sess.tmp_img)
@@ -572,9 +637,12 @@ class VFXStudioEngine:
                     sess._check(sess.vfx.NvVFX_Run(sess.fx_rel, 1), "Run Relighting")
                     ran_relight = True
 
-                # 3. Optional GPU Background Blur / Studio Dim
+                # 3. Prepare the replacement background.
                 bg_gpu_ptr = ctypes.byref(sess.gpu_in)
-                if want_blur:
+                if want_background and blur_mode == "chroma":
+                    sess.upload_chroma_background(chroma_color, self._bg_buf)
+                    bg_gpu_ptr = ctypes.byref(sess.gpu_bg_work)
+                elif want_background:
                     if blur_strength > 0.01:
                         s_val = float(blur_strength)
                         if abs(s_val - sess._last_blur_strength) > 1e-4:
@@ -584,7 +652,7 @@ class VFXStudioEngine:
                         bg_gpu_ptr = ctypes.byref(sess.gpu_blurred_bg)
 
                     if blur_mode == "studio_dim" and studio_dim_darkness > 0.01:
-                        cpu_bg = sess._wrap_cpu_bgr(self._bg_buf)
+                        cpu_bg = sess._wrap_cpu_image(self._bg_buf)
                         sess._check(
                             sess.nvcv.NvCVImage_Transfer(
                                 bg_gpu_ptr, ctypes.byref(cpu_bg), 1.0, sess.stream, ctypes.byref(sess.tmp_img)
@@ -596,7 +664,8 @@ class VFXStudioEngine:
                         gray = cv2.cvtColor(self._bg_buf, cv2.COLOR_BGR2GRAY)
                         desat = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
                         dimmed = cv2.addWeighted(self._bg_buf, 0.65 * gain, desat, 0.35 * gain, 0.0)
-                        cpu_dim = sess._wrap_cpu_bgr(np.ascontiguousarray(dimmed))
+                        cpu_dim = sess._wrap_cpu_image(np.ascontiguousarray(dimmed))
+                        sess._chroma_color = None
                         sess._check(
                             sess.nvcv.NvCVImage_Transfer(
                                 ctypes.byref(cpu_dim),
@@ -611,7 +680,7 @@ class VFXStudioEngine:
 
                 # 4. GPU Matte Composite + optional smooth Relighting Alpha mix
                 fg_gpu_ptr = ctypes.byref(sess.gpu_relit_fg) if ran_relight else ctypes.byref(sess.gpu_in)
-                cpu_out = sess._wrap_cpu_bgr(self._out_buf)
+                cpu_out = sess._wrap_cpu_image(self._out_buf)
 
                 if sess._has_gpu_composite:
                     sess._check(
@@ -635,8 +704,8 @@ class VFXStudioEngine:
                         "VFX Final D2H",
                     )
                     if ran_relight and relight_alpha < 0.999:
-                        if want_blur:
-                            cpu_orig_comp = sess._wrap_cpu_bgr(self._orig_comp_buf)
+                        if want_background:
+                            cpu_orig_comp = sess._wrap_cpu_image(self._orig_comp_buf)
                             sess._check(
                                 sess.nvcv.NvCVImage_Composite(
                                     ctypes.byref(sess.gpu_in),
@@ -673,15 +742,25 @@ class VFXStudioEngine:
                     sess.cudart.cudaStreamSynchronize(sess.stream)
                     return self._out_buf.copy()
 
-                # Fallback CPU composite if NvCVImage_Composite were ever absent
-                sess._check(
-                    sess.nvcv.NvCVImage_Transfer(
-                        fg_gpu_ptr, ctypes.byref(cpu_out), 1.0, sess.stream, ctypes.byref(sess.tmp_img)
-                    ),
-                    "Fallback FG D2H",
-                )
+                # Older NvCVImage builds may lack GPU compositing.
+                for gpu_ptr, buffer in (
+                    (fg_gpu_ptr, self._out_buf),
+                    (bg_gpu_ptr, self._bg_buf),
+                    (ctypes.byref(sess.gpu_matte), self._matte_buf),
+                ):
+                    cpu_image = sess._wrap_cpu_image(buffer)
+                    sess._check(
+                        sess.nvcv.NvCVImage_Transfer(
+                            gpu_ptr, ctypes.byref(cpu_image), 1.0, sess.stream, ctypes.byref(sess.tmp_img)
+                        ),
+                        "Background composite D2H",
+                    )
                 sess.cudart.cudaStreamSynchronize(sess.stream)
-                return self._out_buf.copy()
+                alpha = self._matte_buf.astype(np.float32) / 255.0
+                fg = self._out_buf
+                if ran_relight and relight_alpha < 0.999:
+                    fg = cv2.addWeighted(fg, relight_alpha, src, 1.0 - relight_alpha, 0.0)
+                return cv2.blendLinear(fg, self._bg_buf, alpha, 1.0 - alpha)
             except Exception as exc:
                 if strict:
                     raise

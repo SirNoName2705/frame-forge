@@ -53,6 +53,9 @@ def apply_vfx_studio_settings(
         blur_mode=cfg.blur_mode,
         blur_strength=cfg.blur_strength,
         studio_dim_darkness=cfg.studio_dim_darkness,
+        chroma_color=cfg.chroma_color,
+        hide_office_chair=cfg.hide_office_chair,
+        mask_precision=cfg.mask_precision,
         relight_enabled=cfg.relight_enabled,
         relight_alpha=cfg.relight_alpha,
         relight_hdr=cfg.relight_hdr,
@@ -285,6 +288,7 @@ class EffectChain:
                         strength=cfg.blur_strength,
                         mode=cfg.blur_mode,
                         studio_dim_darkness=cfg.studio_dim_darkness,
+                        chroma_color=cfg.chroma_color,
                     )
                     if self.background_provider == Provider.TENSORRT_MODNET:
                         self.gpu_stage_ms += (time.perf_counter() - start) * 1000
