@@ -317,7 +317,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setObjectName("forgeNavigation")
         self.tabs.setIconSize(QSize(16, 16))
-        self.tabs.setFixedWidth(430)
+        self.tabs.setFixedWidth(540)
         self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self.tabs.tabBar().setExpanding(True)
         body.addWidget(self.tabs)

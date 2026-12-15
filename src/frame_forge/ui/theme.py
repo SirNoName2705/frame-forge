@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 THEME_MODES = ("forge", "auto", "light", "dark")
 DEFAULT_THEME = "forge"
+_CHECKMARK_PATH = Path(__file__).resolve().parents[1] / "assets" / "checkbox-check.svg"
 
 _WIDGET_STYLE = """
 *[forgeUnwired="true"] { border: 1px solid #D946EF; border-radius: 4px; }
@@ -55,6 +56,19 @@ QPushButton[forgeToggle="true"]:checked { border-color: #EA580C; color: #FFAD85;
 QPushButton[forgeToggle="true"][forgeUnwired="true"] { border-color: #D946EF; }
 QPushButton[forgeToggle="true"]:focus { background: #30343B; }
 QPushButton[forgeToggle="true"]:disabled { color: #7D8592; }
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #7D8592;
+    border-radius: 3px;
+    background: #141518;
+}
+QCheckBox::indicator:checked { background: #EA580C; border-color: #EA580C; }
+QCheckBox::indicator:focus { border-color: #FFAD85; }
+QCheckBox::indicator:disabled { border-color: #545864; }
+QCheckBox::indicator:checked:disabled { background: #7D8592; }
+""" f"""
+QCheckBox::indicator:checked {{ image: url("{_CHECKMARK_PATH.as_posix()}"); }}
 """
 
 
