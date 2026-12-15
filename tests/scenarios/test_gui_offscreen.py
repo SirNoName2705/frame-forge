@@ -1001,6 +1001,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
     paths = resolve_paths(local_dir_override=tmp_path / "local")
     paths.ensure_dirs()
     (paths.environments_dir / "glasshouse_interior_1k.hdr").touch()
+    (paths.environments_dir / "glasshouse_interior_4k.hdr").touch()
     store = PresetStore(paths.presets_dir)
     store.ensure_defaults()
     preset = store.load("Fancy Eyes")
@@ -1054,7 +1055,9 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         background.mode.set_value("studio_dim", emit=True)
         background.darkness.set_value(55, emit=True)
         relight.set_active(True, emit=True)
-        relight.asset.set_value("glasshouse", emit=True)
+        assert window.preset.effects.relight_hdr == "glasshouse"
+        assert relight.asset.get_value() == "glasshouse_interior_1k.hdr"
+        relight.asset.set_value("glasshouse_interior_4k.hdr", emit=True)
         image_tune.set_active(True, emit=True)
 
         def slider(card, label):
@@ -1098,7 +1101,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         assert fx.blur_mode == "studio_dim"
         assert fx.studio_dim_darkness == pytest.approx(0.55)
         assert fx.relight_enabled is True
-        assert fx.relight_hdr == "glasshouse"
+        assert fx.relight_hdr == "glasshouse_interior_4k.hdr"
         assert fx.relight_alpha == pytest.approx(0.48)
         assert fx.relight_pan_deg == -60
         assert fx.relight_brightness == pytest.approx(1.20)
@@ -1122,9 +1125,13 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
             color_temp=0.0,
             sharpen_amount=0.0,
         )
-        assert relight.asset.get_value() == "glasshouse"
+        assert relight.asset.get_value() == "glasshouse_interior_1k.hdr"
         assert relight_alpha.get_value() == 65
         assert shadow_lift.get_value() == 0
+
+        window._load_preset("Fancy Eyes")
+        assert window.preset.effects.relight_hdr == "glasshouse_interior_4k.hdr"
+        assert relight.asset.get_value() == "glasshouse_interior_4k.hdr"
     finally:
         window.close()
         app.processEvents()
