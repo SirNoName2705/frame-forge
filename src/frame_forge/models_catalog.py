@@ -161,7 +161,7 @@ FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
         auto_dependencies=(),
         model_globs=(),
         recommended=False,
-        pipeline_integrated=False,
+        pipeline_integrated=True,
     ),
     FeaturePackageSpec(
         id="vfx_true_hdr",

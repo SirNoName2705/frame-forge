@@ -157,9 +157,17 @@ def test_main_window_offscreen_construct_apply_close(
         assert card.isAncestorOf(_find_button(card, tr("Restore Defaults")))
 
     assert window.relight_card.isHidden()
+    assert window.frame_generation_card.isHidden()
+    drop_late = window._settings_tab.findChild(QCheckBox, "drop_late_generated_frames")
+    assert drop_late.isChecked()
+    drop_late.click()
+    assert not window.settings_store.load().drop_late_generated_frames
     window.show_unavailable_features.click()
     assert window.settings_store.load().show_unavailable_features
     assert not window.relight_card.isHidden() and not window.relight_card.isEnabled()
+    assert not window.frame_generation_card.isHidden() and not window.frame_generation_card.isEnabled()
+    assert not window.frame_generation_card.property("forgeUnwired")
+    assert window.super_resolution_card.profile.findChild(QComboBox).findData("fast_spatial") == -1
     hide_image_tune = window._settings_tab.findChild(QCheckBox, "hide_image_tune")
     hide_kaputt = window._settings_tab.findChild(QCheckBox, "hide_kaputt")
     hide_image_tune.click()

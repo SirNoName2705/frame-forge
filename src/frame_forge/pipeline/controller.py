@@ -1,4 +1,4 @@
-"""Core decoupled video pipeline: Source -> Pre-Crop -> EffectChain -> LastGoodFrame -> VirtualCam."""
+"""Live capture, effects and a shared paced output for preview and virtual camera."""
 
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ from frame_forge.devices.audio_hooks import apply_audio_hooks
 from frame_forge.devices.camera_controls import CameraControl
 from frame_forge.devices.mic_monitor import MicMonitor, SpeakingGate
 from frame_forge.devices.v4l2 import V4L2Controller, VirtualCameraSink, fit_bgr_frame
-from frame_forge.effects.base import EffectCapabilities, EffectChain
+from frame_forge.effects.base import EffectCapabilities, EffectChain, fault_active
+from frame_forge.effects.frame_generation import VideoFrameGeneration
 from frame_forge.logger import get_logger
+from frame_forge.pipeline.output_pacer import OutputFrame, OutputPacer
 from frame_forge.pipeline.sources import (
     FrameSource,
     LiveCameraSource,
@@ -53,6 +55,14 @@ def compose_comparison(before: np.ndarray, after: np.ndarray, mode: str, ratio: 
     combined[:, :split] = before[:, :split]
     combined[:, split] = 255
     return combined
+
+
+def _frame_generation_settings(effects: EffectsSettings) -> tuple[bool, int, int]:
+    return (
+        effects.frame_generation_enabled and not fault_active(effects),
+        effects.frame_generation_multiplier,
+        effects.frame_generation_mode,
+    )
 
 
 def _describe_sample_path(sample_path: Path | tuple[Path, ...]) -> str:
@@ -161,6 +171,8 @@ class PipelineController:
             height=config.height,
         )
         self._output_size = (self.vcam_sink.width, self.vcam_sink.height)
+        self._frame_generation = VideoFrameGeneration(config.paths.nvidia_dir, config.gpu_id)
+        self._output_pacer = OutputPacer()
         self.effect_chain = EffectChain(
             nvidia_dir=config.paths.nvidia_dir,
             gpu_id=config.gpu_id,
@@ -205,10 +217,17 @@ class PipelineController:
 
     @property
     def capabilities(self) -> EffectCapabilities:
-        return self.effect_chain.capabilities
+        return self._with_frame_generation(self.effect_chain.capabilities)
+
+    def _with_frame_generation(self, caps: EffectCapabilities) -> EffectCapabilities:
+        return replace(
+            caps,
+            frame_generation_available=self._frame_generation.available,
+            frame_generation_bypassed=self._frame_generation.bypassed,
+        )
 
     def reload_background_fallback(self) -> EffectCapabilities:
-        return self.effect_chain.reload_background_fallback()
+        return self._with_frame_generation(self.effect_chain.reload_background_fallback())
 
     def register_preview_callback(self, callback: PreviewCallback, raw: bool = False) -> None:
         """Register a callback invoked on every processed frame (or raw pre-crop frame for crop overlay)."""
@@ -239,12 +258,14 @@ class PipelineController:
                         self._source_detail_unlocked(),
                     )
                     self._pending_source_reload.set()
+                    self._output_pacer.reset()
                 return
 
             self._capture_stop.clear()
             self._pending_source_reload.clear()
             thread = threading.Thread(target=self._capture_loop, name="ff-capture-pipeline", daemon=True)
             self._capture_thread = thread
+            self._start_output_unlocked()
             thread.start()
             log.info(
                 "Started capture pipeline (source=%s, target=%s, preset='%s', usb_watchdog=%s)",
@@ -261,37 +282,47 @@ class PipelineController:
             if self.is_active:
                 return
             self.vcam_sink.open()
-            self._vcam_stop.clear()
-            writer = threading.Thread(target=self._vcam_writer_loop, name="ff-vcam-writer", daemon=True)
-            self._vcam_thread = writer
-            writer.start()
+            self._start_output_unlocked()
             log.info("Activated virtual camera output on %s", self.config.vcam_device)
+
+    def _start_output_unlocked(self) -> None:
+        if self._vcam_thread is None or not self._vcam_thread.is_alive():
+            self._vcam_stop.clear()
+            self._vcam_thread = threading.Thread(target=self._vcam_writer_loop, name="ff-paced-output", daemon=True)
+            self._vcam_thread.start()
+
+    def _stop_output_if_idle(self) -> None:
+        with self._state_lock:
+            if self.is_running or self.vcam_sink.is_open:
+                return
+            self._vcam_stop.set()
+            writer = self._vcam_thread
+        if writer is not None:
+            writer.join()
+        with self._state_lock:
+            if writer is self._vcam_thread:
+                self._vcam_thread = None
 
     def deactivate(self, stop_preview: bool = False) -> None:
         """Deactivate /dev/video10 output cleanly while optionally keeping GUI preview running."""
-        writer: threading.Thread | None = None
-        with self._state_lock:
-            self._vcam_stop.set()
-            writer = self._vcam_thread
-            self._vcam_thread = None
-
-        if writer is not None and writer.is_alive():
-            writer.join(timeout=2.0)
         self.vcam_sink.close()
-
         if stop_preview:
             self.stop_preview()
+        else:
+            self._stop_output_if_idle()
 
     def stop_preview(self) -> None:
         """Stop capture + effects thread and release active input source."""
-        thread: threading.Thread | None = None
         with self._state_lock:
             self._capture_stop.set()
+            self._output_pacer.reset()
             thread = self._capture_thread
-            self._capture_thread = None
 
         if thread is not None and thread.is_alive():
-            thread.join(timeout=3.0)
+            thread.join()
+        with self._state_lock:
+            self._capture_thread = None
+        self._stop_output_if_idle()
 
     def shutdown(self) -> None:
         """Full clean shutdown of virtual camera, capture source, and GPU effect contexts."""
@@ -311,6 +342,7 @@ class PipelineController:
                 self._sample_path = sample_path
             target_detail = self._source_detail_unlocked()
             self._pending_source_reload.set()
+            self._output_pacer.reset()
         log.info("Source changed: '%s' -> '%s' (target=%s)", prev_mode, source_mode, target_detail)
 
     def set_camera_device(self, camera_device: str) -> None:
@@ -324,6 +356,7 @@ class PipelineController:
             self.v4l2_controller.reset()
             if self._source_mode == "camera":
                 self._pending_source_reload.set()
+                self._output_pacer.reset()
         log.info("Camera device changed to '%s'", cleaned)
 
     def set_usb_watchdog(self, enabled: bool, *, reason: str = "update") -> None:
@@ -343,12 +376,21 @@ class PipelineController:
 
     def update_crop(self, crop: CropRect) -> None:
         """Atomically update Stage-1 Pre-Crop rectangle (0 ms interruption)."""
-        self._crop = crop
+        if self._crop != crop:
+            self._crop = crop
+            self._output_pacer.reset()
 
     def update_effects(self, effects: EffectsSettings) -> None:
         """Atomically update GPU & fault-sim effect settings (0 ms interruption)."""
+        previous = self.effect_chain.get_settings()
         self.effect_chain.update_settings(effects)
+        clean = self.effect_chain.get_settings()
+        if _frame_generation_settings(clean) != _frame_generation_settings(previous):
+            self._output_pacer.reset()
         self._mic_monitor.set_target_source(effects.eye_contact_mic_source)
+
+    def set_drop_late_generated_frames(self, enabled: bool) -> None:
+        self._output_pacer.set_drop_late(enabled)
 
     def _selected_live_source(self) -> LiveCameraSource | None:
         source = self._active_source
@@ -519,11 +561,14 @@ class PipelineController:
         reset_temporal = True
         previous_crop: CropRect | None = None
         previous_shape: tuple[int, ...] | None = None
+        previous_output: OutputFrame | None = None
+        previous_generation = -1
 
         try:
             while not self._capture_stop.is_set():
                 self.effect_chain.prepare_frame()
                 if source is None or self._pending_source_reload.is_set():
+                    self._output_pacer.reset()
                     reset_temporal = True
                     self._pending_source_reload.clear()
                     if source is not None:
@@ -548,8 +593,13 @@ class PipelineController:
 
                 raw_frame = source.read()
                 if raw_frame is None:
+                    if not reset_temporal:
+                        self._output_pacer.reset()
                     reset_temporal = True
                     self._capture_stop.wait(0.005)
+                    continue
+
+                if self._pending_source_reload.is_set() or self._capture_stop.is_set():
                     continue
 
                 # Optional tap for live raw-frame sample recording (pre-crop, pre-effects)
@@ -557,7 +607,8 @@ class PipelineController:
                 if recorder is not None and isinstance(source, LiveCameraSource):
                     recorder.push(raw_frame)
 
-                t0 = time.perf_counter()
+                t0 = time.monotonic()
+                generation = self._output_pacer.generation
                 crop = self._crop
                 cropped = apply_pre_crop(raw_frame, crop)
                 before = cropped.copy()
@@ -570,28 +621,67 @@ class PipelineController:
                         )
                         self._effective_eye_alpha = alpha
                     effects = replace(effects, eye_contact_alpha=alpha)
-                processed = self.effect_chain.process_with_settings(
-                    cropped,
-                    effects,
-                    reset_temporal=(
-                        reset_temporal
-                        or crop != previous_crop
-                        or raw_frame.shape != previous_shape
-                        or (isinstance(source, SampleLoopSource) and source.starts_new_clip)
-                    ),
+                discontinuity = (
+                    reset_temporal
+                    or crop != previous_crop
+                    or raw_frame.shape != previous_shape
+                    or (isinstance(source, SampleLoopSource) and source.starts_new_clip)
                 )
+                processed = self.effect_chain.process_with_settings(cropped, effects, reset_temporal=discontinuity)
                 reset_temporal = False
                 previous_crop = crop
                 previous_shape = raw_frame.shape
-                self._last_gpu_stage_ms = self.effect_chain.gpu_stage_ms
-                self._last_process_ms = (time.perf_counter() - t0) * 1000.0
 
-                if effects.vsr_enabled and effects.vsr_quality not in VSR_SAME_SIZE_QUALITIES:
+                vfg_enabled, multiplier, mode = _frame_generation_settings(effects)
+                vfg_enabled = vfg_enabled and self._frame_generation.available
+                if (
+                    effects.vsr_enabled and effects.vsr_quality not in VSR_SAME_SIZE_QUALITIES
+                    and not fault_active(effects)
+                ):
                     before = fit_bgr_frame(before, self._output_size, interpolation=cv2.INTER_CUBIC)
                     processed = fit_bgr_frame(processed, self._output_size)
                 elif before.shape[:2] != processed.shape[:2]:
                     before = cv2.resize(before, (processed.shape[1], processed.shape[0]))
-                self.frame_buffer.update(raw_frame=raw_frame, processed_frame=processed, before_frame=before)
+                output = OutputFrame(raw_frame, before, processed)
+
+                geometry_changed = previous_output is not None and previous_output.processed.shape != processed.shape
+                if not vfg_enabled:
+                    self._frame_generation.reset()
+                    previous_output = None
+                elif discontinuity or geometry_changed or previous_generation != generation:
+                    previous_output = None
+                    if self._frame_generation.bypassed and discontinuity:
+                        self._frame_generation.reset()
+                    if (discontinuity or geometry_changed) and previous_generation == generation:
+                        self._output_pacer.reset(keep_rate=True)
+                        generation = self._output_pacer.generation
+
+                if previous_output is not None:
+                    interpolation_start = time.monotonic()
+                    intermediate = self._frame_generation.interpolate(
+                        previous_output.processed, processed, mode=mode, multiplier=multiplier
+                    )
+                    completed = time.monotonic()
+                    self._last_gpu_stage_ms = self.effect_chain.gpu_stage_ms
+                    if intermediate:
+                        self._last_gpu_stage_ms += (completed - interpolation_start) * 1000
+                        self._output_pacer.queue_pair(
+                            previous_output, intermediate,
+                            input_fps=getattr(source, "output_fps", self.config.fps),
+                            captured_at=t0, ready_at=completed, generation=generation,
+                        )
+                    elif generation == self._output_pacer.generation:
+                        if self._output_pacer.fps:
+                            self._output_pacer.reset()
+                            generation = self._output_pacer.generation
+                        self._publish_processed(output)
+                else:
+                    self._last_gpu_stage_ms = self.effect_chain.gpu_stage_ms
+                    if not vfg_enabled and generation == self._output_pacer.generation:
+                        self._publish_processed(output)
+                previous_output = output if vfg_enabled else None
+                previous_generation = generation
+                self._last_process_ms = (time.monotonic() - t0) * 1000
                 self._frames_captured += 1
                 fps_window_count += 1
 
@@ -607,17 +697,13 @@ class PipelineController:
                         cb(raw_frame)
                     except Exception as exc:  # noqa: BLE001
                         log.debug("Raw preview callback error: %s", exc)
-
-                for cb in list(self._preview_callbacks):
-                    try:
-                        cb(processed)
-                    except Exception as exc:  # noqa: BLE001
-                        log.debug("Preview callback error: %s", exc)
         finally:
             try:
                 if source is not None:
                     source.close()
             finally:
+                self._output_pacer.reset()
+                self._frame_generation.reset()
                 self.effect_chain.release_vsr()
                 self.effect_chain.release_background()
                 with self._state_lock:
@@ -627,22 +713,37 @@ class PipelineController:
         with self._comparison_lock:
             self._vcam_comparison = (mode, split_ratio)
 
-    def _vcam_writer_loop(self) -> None:
-        interval = 1.0 / max(1, self.config.fps)
-        next_tick = time.monotonic()
+    def _publish_processed(self, frame: OutputFrame) -> None:
+        self.frame_buffer.update(raw_frame=frame.raw, processed_frame=frame.processed, before_frame=frame.before)
+        for callback in list(self._preview_callbacks):
+            try:
+                callback(frame.processed)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Preview callback error: %s", exc)
 
+    def _vcam_writer_loop(self) -> None:
+        next_tick = time.monotonic()
+        previous_fps = 0.0
         while not self._vcam_stop.is_set():
+            fps = self._output_pacer.fps or max(1, self.config.fps)
+            interval = 1.0 / fps
             now = time.monotonic()
-            sleep_s = next_tick - now
-            if sleep_s > 0.0005:
-                self._vcam_stop.wait(sleep_s)
-                if self._vcam_stop.is_set():
-                    break
-            now_after = time.monotonic()
-            if (now_after - next_tick) > 0.25:
-                next_tick = now_after + interval
-            else:
-                next_tick += interval
+            if fps != previous_fps:
+                next_tick = now
+                previous_fps = fps
+            if next_tick > now:
+                self._vcam_stop.wait(next_tick - now)
+                continue
+            # Keep cadence without trying to write a burst after a stalled tick.
+            if now - next_tick >= interval:
+                next_tick = now
+            next_tick += interval
+
+            self.vcam_sink.set_frame_rate(fps)
+            if (item := self._output_pacer.take(now)) is not None:
+                frame, generation = item
+                if generation == self._output_pacer.generation:
+                    self._publish_processed(frame)
 
             with self._comparison_lock:
                 mode, ratio = self._vcam_comparison

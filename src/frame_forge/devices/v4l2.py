@@ -8,6 +8,7 @@ import os
 import struct
 import threading
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 import cv2
@@ -27,6 +28,7 @@ log = get_logger("devices.v4l2")
 
 # Linux x86_64 V4L2 constants (videodev2.h)
 VIDIOC_S_FMT = 0xC0D05605
+VIDIOC_S_PARM = 0xC0CC5616
 VIDIOC_REQBUFS = 0xC0145608
 V4L2_BUF_TYPE_VIDEO_CAPTURE = 1
 V4L2_BUF_TYPE_VIDEO_OUTPUT = 2
@@ -312,6 +314,7 @@ class VirtualCameraSink:
         self.height = height - (height % 2)
         self._fd: int | None = None
         self._lock = threading.Lock()
+        self._last_fps: float | None = None
         self._yuyv_buf = np.empty((self.height, self.width // 2, 4), dtype=np.uint8)
 
     @property
@@ -354,6 +357,26 @@ class VirtualCameraSink:
             self._fd = fd
             log.info("Opened virtual camera sink %s (%dx%d YUYV422)", self.device, self.width, self.height)
 
+    def set_frame_rate(self, fps: float) -> None:
+        """Advertise the live output rate on the existing descriptor."""
+        with self._lock:
+            if self._fd is None or fps == self._last_fps:
+                return
+            self._last_fps = fps
+            period = (1 / Fraction(fps)).limit_denominator(100_000)
+            parm = bytearray(204)
+            struct.pack_into(
+                "<IIIII", parm, 0, V4L2_BUF_TYPE_VIDEO_OUTPUT, 0, 0, period.numerator, period.denominator
+            )
+            try:
+                fcntl.ioctl(self._fd, VIDIOC_S_PARM, parm)
+            except OSError as exc:
+                log.warning("Could not advertise %.2f FPS on %s: %s", fps, self.device, exc)
+                return
+            numerator, denominator = struct.unpack_from("<II", parm, 12)
+            if numerator and denominator and abs(denominator / numerator - fps) > 0.05:
+                log.warning("%s reports %.2f FPS after requesting %.2f FPS", self.device, denominator / numerator, fps)
+
     def write_frame(self, bgr_frame: np.ndarray) -> bool:
         """Write a BGR uint8 frame to /dev/video10, scaling to output dimensions if cropped."""
         with self._lock:
@@ -378,4 +401,5 @@ class VirtualCameraSink:
                 except OSError as exc:
                     log.debug("Closing %s raised %s", self.device, exc)
                 self._fd = None
+                self._last_fps = None
                 log.info("Closed virtual camera sink %s", self.device)

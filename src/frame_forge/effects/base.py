@@ -26,7 +26,7 @@ _VSR_STAGE_SETTINGS = {
 }
 
 
-def _fault_active(cfg: EffectsSettings) -> bool:
+def fault_active(cfg: EffectsSettings) -> bool:
     return cfg.fault_sim_enabled and cfg.fault_sim_intensity > 0.01
 
 
@@ -97,6 +97,8 @@ class EffectCapabilities:
     denoise_bypassed: bool = False
     deblur_fallback: str | None = None
     background_fallback: str | None = None
+    frame_generation_available: bool = False
+    frame_generation_bypassed: bool = False
 
     @property
     def eye_contact_provider(self) -> Provider | None:
@@ -165,7 +167,7 @@ class EffectChain:
     def _capabilities(self) -> EffectCapabilities:
         fallback_available = self.blur is not None and self.blur.is_available
         settings = self._settings
-        fault_active = _fault_active(settings)
+        fault_enabled = fault_active(settings)
         denoise_bypassed = (
             self._webcam_denoise.bypassed if settings.denoise_method == "webcam" else self._denoise.fallback
         )
@@ -176,14 +178,14 @@ class EffectChain:
             vfx_blur_available=self.vfx_studio.blur_available,
             background_provider=self.background_provider,
             vsr_available=vsr_runtime_installed(self._nvidia_dir),
-            vsr_fallback=self._vsr.fallback if settings.vsr_enabled and not fault_active else None,
-            denoise_bypassed=bool(settings.denoise_enabled and denoise_bypassed and not fault_active),
+            vsr_fallback=self._vsr.fallback if settings.vsr_enabled and not fault_enabled else None,
+            denoise_bypassed=bool(settings.denoise_enabled and denoise_bypassed and not fault_enabled),
             deblur_fallback=(
-                self._deblur.fallback if settings.deblur_enabled and not fault_active else None
+                self._deblur.fallback if settings.deblur_enabled and not fault_enabled else None
             ),
             background_fallback=(
                 self._background_fallback
-                if settings.blur_enabled and settings.blur_mode in MEDIA_BACKGROUND_MODES and not fault_active
+                if settings.blur_enabled and settings.blur_mode in MEDIA_BACKGROUND_MODES and not fault_enabled
                 else None
             ),
         )
@@ -208,7 +210,7 @@ class EffectChain:
         clean = settings.sanitized()
         with self._settings_lock:
             previous = self._settings
-            if _fault_active(clean) and not _fault_active(previous):
+            if fault_active(clean) and not fault_active(previous):
                 self._pending_vsr_resets.update(_VSR_STAGE_SETTINGS)
             for stage, fields in _VSR_STAGE_SETTINGS.items():
                 if any(getattr(clean, field) != getattr(previous, field) for field in fields):
@@ -242,7 +244,7 @@ class EffectChain:
         """Process one frame using an immutable per-frame settings snapshot."""
         self.gpu_stage_ms = 0.0
         # When Fault Sim ('Kaputt') is active, skip GPU AI models to save power and maximize alibi look
-        if _fault_active(cfg):
+        if fault_active(cfg):
             self.release_vsr()
             self.release_background()
             self._webcam_denoise.apply(frame, enabled=False, strength=cfg.webcam_denoise_strength)

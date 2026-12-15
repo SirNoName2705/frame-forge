@@ -282,6 +282,9 @@ class EffectsSettings:
     fault_sim_mode: str = "artifact_storm"
     fault_sim_intensity: float = 0.85
     fault_sim_fps_cap: float = 5.0
+    frame_generation_enabled: bool = False
+    frame_generation_multiplier: int = 2
+    frame_generation_mode: int = 1
     vsr_enabled: bool = False
     vsr_position: str = "late"
     vsr_quality: int = 3
@@ -345,6 +348,9 @@ class EffectsSettings:
             else "artifact_storm",
             fault_sim_intensity=clamp_float(self.fault_sim_intensity, 0.0, 1.0),
             fault_sim_fps_cap=clamp_float(self.fault_sim_fps_cap, 1.0, 30.0),
+            frame_generation_enabled=bool(self.frame_generation_enabled),
+            frame_generation_multiplier=max(2, min(4, int(self.frame_generation_multiplier))),
+            frame_generation_mode=max(0, min(2, int(self.frame_generation_mode))),
             vsr_enabled=bool(self.vsr_enabled),
             vsr_position=self.vsr_position if self.vsr_position in ("early", "late") else "late",
             vsr_quality=vsr_quality if vsr_quality in VSR_QUALITIES else 3,

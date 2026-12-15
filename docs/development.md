@@ -68,6 +68,12 @@ QT_QPA_PLATFORM=offscreen uv run pytest -v
 
 GitHub Actions runs lint and offscreen tests on pushes and pull requests. The suite covers the GUI, pipeline, sample library, logs, configuration and presets. The hardware end-to-end test skips when the local sample or loopback device is unavailable.
 
+The optional NVIDIA Frame Generation scenario requires an idle virtual camera, the local Maxine VFX plugins, at least one sample clip, and an HDRI. It runs the local clips as one loop and reports the measured preview and virtual-camera rates during each effect combination.
+
+```bash
+FRAME_FORGE_TEST_NATIVE_VFG=1 uv run pytest -q -s tests/scenarios/test_live_frame_generation.py
+```
+
 For a guided desktop check, run `./scripts/live_test.sh`. It walks through the sample loop, Kaputt, crop, Eye Contact and virtual camera in one session and prints the log path. Use `--print-guide` to read the checklist alone or `--vcam-viewer` to open an ffplay viewer. Frame Forge keeps the five most recent session logs. `latest.log` points to the current one. Renamed logs are kept.
 
 ## Docker status

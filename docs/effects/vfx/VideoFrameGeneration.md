@@ -28,15 +28,15 @@ Die Zeitwahlmodi schließen sich gegenseitig aus. Jeder Lauf erzeugt ein einzeln
 - Vor `NvVFX_Load()` CUDA-Stream, Modellmodus, `InputWidth` und `InputHeight` setzen. Batchgröße 1. Der Aufrufer hält das benachbarte Bildpaar bereit und verarbeitet oder kopiert jedes Zwischenbild vor dem nächsten Lauf. Ein zusätzliches anwendungsverwaltetes Zustandsobjekt ist nicht dokumentiert. [SDK-Header, Z. 314–328](../../../local/nvidia/vfxsdk/include/nvVideoEffects.h) · `nvidia-vfx-sdk-user-guide.pdf` 1.3.0, §§ 9.1–9.4, S. 29–31
 - Linux x86-64 unterstützt Ada, Blackwell und Hopper. Der allgemeine Linux-Treiberstand im Guide ist 570.26 oder neuer. Lokal liegt `libnvVFXVideoFrameGeneration.so` vor. Ein getrenntes Modellverzeichnis ist im lokalen Feature-Paket nicht vorhanden. [Lokales Feature](../../../local/nvidia/vfxsdk/features/nvvfxvideoframegeneration) · `nvidia-vfx-sdk-user-guide.pdf` 1.3.0, § 2.2, S. 9 und § 9.5, S. 31
 
-## UI-Vorschlag
+## Live-Bedienung in Frame Forge
 
 | Parameter | Bedienelement | Verhalten |
 |---|---|---|
-| `Mode` | `QComboBox` „Modellkomplexität“ | Niedrig (0), Mittel (1, SDK-Vorgabe), Hoch (2). Änderung gesammelt übernehmen und Modell neu laden. |
-| `FrameMultiplier`, `FrameIndex`, `Timestep` | `QComboBox` „Bildratenfaktor“ | 2× bis 8× anbieten. „Zeitpositionen aus der Pipeline“ (0, SDK-Vorgabe) nur anbieten, wenn die Pipeline sie liefert. Bei Faktor M intern Indizes 1 bis M−1 setzen, bei 0 intern Zeitpositionen 0 < t < 1 setzen. Ein Faktorwechsel setzt beide Laufparameter zurück. |
-| `ShotChange`, `AutomaticShotChangeDetectionEnabled` | Intern | Automatische Schnitterkennung gemäß SDK-Vorgabe aktiv lassen (1). Falls die Pipeline einen Schnitt meldet, `ShotChange` für die Kopie des aktuellen Bilds setzen und anschließend auf 0 zurücksetzen. |
-| Bildpaar und Zwischenbilder | `QLabel` „Ausgabebildrate“ | Bei konstantem Multiplikator aus Quellbildrate und Faktor ableiten. Bildpaar, Ausgabepuffer, Maße und CUDA-Stream intern verwalten. |
+| `Mode` | `QComboBox` „Modellkomplexität“ | Niedrig (0), Mittel (1, SDK-Vorgabe), Hoch (2). Bei einer Änderung das Modell neu laden. |
+| `FrameMultiplier`, `FrameIndex`, `Timestep` | `QComboBox` „Bildratenfaktor“ | 2×, 3× oder 4×. Bei Faktor M iteriert die App über die Indizes 1 bis M−1. Ein Faktorwechsel setzt beide Laufparameter zurück. |
+| `ShotChange`, `AutomaticShotChangeDetectionEnabled` | Intern | Die automatische Schnitterkennung bleibt aktiv (1). Die App verwirft das Bildpaar bei Quellen-, Clip- oder Größenwechsel. |
+| Bildpaar und Zwischenbilder | Intern | Die App taktet echte und interpolierte Bilder für Vorschau und virtuelle Kamera anhand der Quellbildrate und des gewählten Faktors. |
 
-Für die Live-Vorschau Bildratenbudget und Latenz mit gepuffertem Bildpaar prüfen. Je Zwischenbild ist ein eigener SDK-Aufruf nötig.
+Frame Generation arbeitet am Ende der SDR-Kette mit einem Eingangsbild Pufferversatz. Kaputt überspringt Frame Generation und die übrigen Effekte nach dem Zuschnitt. Unter **Settings → UI & Debug** steuert **Drop late generated frames**, ob bei Überlastung verspätete Zwischenbilder verworfen werden. In beiden Modi bleibt die Pufferung begrenzt.
 
 [Bedienkonzept](../bedienkonzept.md)

@@ -63,6 +63,7 @@ class LiveCameraSource:
         self.width = width
         self.height = height
         self.fps = fps
+        self.output_fps = float(fps)
         self.v4l2_controller = V4L2Controller(device=device)
         self._v4l2_settings = (v4l2_settings or V4L2Settings()).sanitized()
         self.usb_watchdog_enabled = usb_watchdog_enabled
@@ -138,6 +139,8 @@ class LiveCameraSource:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self.width))
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.height))
         cap.set(cv2.CAP_PROP_FPS, float(self.fps))
+        negotiated_fps = cap.get(cv2.CAP_PROP_FPS)
+        self.output_fps = negotiated_fps if 0 < negotiated_fps < float("inf") else float(self.fps)
 
         self.v4l2_controller.apply_settings(self._v4l2_settings, force=True)
         self._cap = cap
@@ -322,6 +325,10 @@ class SampleLoopSource:
             self._close_unlocked()
             self.index = 0
             self._open_clip(initial=True)
+
+    @property
+    def output_fps(self) -> float:
+        return 1.0 / self._frame_interval
 
     def _open_clip(self, initial: bool = False) -> None:
         self.sample_path = self.paths[self.index]

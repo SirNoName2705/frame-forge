@@ -153,6 +153,7 @@ class MainWindow(QMainWindow):
         self.store = preset_store
         self.preset = initial_preset.sanitized()
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
+        self.controller.set_drop_late_generated_frames(self._settings.drop_late_generated_frames)
         self._sample_paths: tuple[Path, ...] = ()
         self._editing_crop = False
         self._holding_before = False
@@ -566,6 +567,11 @@ class MainWindow(QMainWindow):
         self.show_unavailable_features.setChecked(self._show_unavailable)
         self.show_unavailable_features.toggled.connect(self.set_show_unavailable_features)
         debug.add_widget(self.show_unavailable_features)
+        drop_late = QCheckBox(tr("Drop late generated frames"))
+        drop_late.setObjectName("drop_late_generated_frames")
+        drop_late.setChecked(self._settings.drop_late_generated_frames)
+        drop_late.toggled.connect(self._set_drop_late_generated_frames)
+        debug.add_widget(drop_late)
         for field, label in (
             ("hide_image_tune", tr("Hide Image Tune card")),
             ("hide_kaputt", tr("Hide Kaputt card")),
@@ -731,6 +737,7 @@ class MainWindow(QMainWindow):
         self.eye_contact_card.mic_refresh_requested.connect(self._refresh_audio_choices)
         self.background_card = BackgroundStudioCard(self.config.paths)
         self.relight_card = RelightingCard(self.config.paths)
+        self.frame_generation_card = FrameGenerationCard()
         self.super_resolution_card = SuperResolutionCard(self.config.width, self.config.height)
         self.effect_cards = {
             card.card_id: card for card in (
@@ -742,7 +749,7 @@ class MainWindow(QMainWindow):
                 self.relight_card,
                 self.super_resolution_card,
                 ImageTuneCard(),
-                FrameGenerationCard(),
+                self.frame_generation_card,
                 KaputtCard(),
             )
         }
@@ -1018,7 +1025,6 @@ class MainWindow(QMainWindow):
             self._fill_combo(combo, existing, current, allow_empty=True)
 
     def _sync_ui(self, refresh_audio: bool = False) -> None:
-        self.super_resolution_card.reset_preview_mode()
         self._sync_effect_cards()
         with QSignalBlocker(self.watchdog):
             self.watchdog.setChecked(self.preset.usb_auto_reconnect)
@@ -1410,6 +1416,11 @@ class MainWindow(QMainWindow):
     def _reload_background_fallback(self) -> None:
         self._update_capabilities(self.controller.reload_background_fallback())
 
+    def _set_drop_late_generated_frames(self, enabled: bool) -> None:
+        self._settings = replace(self._settings, drop_late_generated_frames=enabled)
+        self.settings_store.update(drop_late_generated_frames=enabled)
+        self.controller.set_drop_late_generated_frames(enabled)
+
     def set_show_unavailable_features(self, show: bool) -> None:
         if show != self._show_unavailable:
             self._show_unavailable = show
@@ -1455,6 +1466,11 @@ class MainWindow(QMainWindow):
         self.super_resolution_card.set_runtime(vsr, bool(vsr and compute >= (8, 0)), debug)
         for card, available, requirement in (
             (self.deblur_card, vsr, tr("NVIDIA Video Super Resolution")),
+            (
+                self.frame_generation_card,
+                caps.frame_generation_available is True,
+                tr("NVIDIA Video Frame Generation on Ada, Hopper or Blackwell"),
+            ),
             (self.relight_card, caps.relighting_available is True, tr("VideoFX relighting")),
         ):
             apply_feature_availability(card, available=available, show_unavailable_debug=debug)
@@ -1463,6 +1479,10 @@ class MainWindow(QMainWindow):
                 if self._in_docker else tr("Requires {requirement}. Open Models & Setup.")
             ).format(requirement=requirement)
             card.setToolTip("" if available else reason)
+        self.frame_generation_card.show_runtime_note(
+            tr("Frame generation is bypassed. See the session log for details.")
+            if caps.frame_generation_bypassed else ""
+        )
         self.denoise_card.show_runtime_note(
             tr("Denoise after crop is bypassed.") if caps.denoise_bypassed is True else ""
         )

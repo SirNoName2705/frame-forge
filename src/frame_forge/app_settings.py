@@ -28,6 +28,7 @@ class AppSettings:
     show_unavailable_features: bool = False
     hide_image_tune: bool = False
     hide_kaputt: bool = False
+    drop_late_generated_frames: bool = True
 
     @classmethod
     def from_mapping(cls, raw: object) -> "AppSettings":
@@ -42,6 +43,7 @@ class AppSettings:
             show_unavailable_features=raw.get("show_unavailable_features") is True,
             hide_image_tune=raw.get("hide_image_tune") is True,
             hide_kaputt=raw.get("hide_kaputt") is True,
+            drop_late_generated_frames=raw.get("drop_late_generated_frames") is not False,
             language=language if isinstance(language, str) and language in SUPPORTED_LANGUAGES else "en",
             theme=theme if theme in THEME_MODES else DEFAULT_THEME,
             window_width=width if type(width) is int and width >= MIN_WINDOW_SIZE[0] else DEFAULT_WINDOW_SIZE[0],
