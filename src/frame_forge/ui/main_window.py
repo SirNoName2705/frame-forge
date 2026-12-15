@@ -112,6 +112,13 @@ _WEBCAM_DENOISE = next(feature for feature in FEATURE_PACKAGES if feature.id == 
 INSTALL_COMMAND = "curl -fsSL https://raw.githubusercontent.com/SirNoName2705/frame-forge/main/install.sh | bash"
 
 
+class _SidebarTabs(QTabWidget):
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        hint.setWidth(540)
+        return hint
+
+
 class MainWindow(QMainWindow):
     frame_ready = Signal()
     record_progress = Signal(int)
@@ -314,10 +321,10 @@ class MainWindow(QMainWindow):
         layout.addLayout(body, 1)
         body.addLayout(self._build_preview_pane(), 1)
 
-        self.tabs = QTabWidget()
+        self.tabs = _SidebarTabs()
         self.tabs.setObjectName("forgeNavigation")
         self.tabs.setIconSize(QSize(16, 16))
-        self.tabs.setFixedWidth(540)
+        self.tabs.setMinimumWidth(430)
         self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self.tabs.tabBar().setExpanding(True)
         body.addWidget(self.tabs)
