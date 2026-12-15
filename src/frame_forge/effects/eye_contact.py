@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from frame_forge.effects.cuda_memory import AR_MIN_FREE_VRAM, require_free_vram
 from frame_forge.logger import get_logger
 from frame_forge.runtime_env import sdk_cudart_path
 
@@ -180,8 +181,13 @@ class _NvARGazeSession:
         ):
             self._check(self.nvar.NvAR_SetF32(self.handle, high_param, 35.0), high_param.decode())
 
-        self._check(self.nvar.NvAR_Load(self.handle), "NvAR_Load")
-        self._bind_static_outputs()
+        try:
+            require_free_vram(self.cudart, self.gpu_id, AR_MIN_FREE_VRAM, "NvAR_Load GazeRedirection")
+            self._check(self.nvar.NvAR_Load(self.handle), "NvAR_Load")
+            self._bind_static_outputs()
+        except BaseException:
+            self.close()
+            raise
 
     def _bind_signatures(self) -> None:
         self.nvcv.NvCV_GetErrorStringFromCode.argtypes = [ctypes.c_int]

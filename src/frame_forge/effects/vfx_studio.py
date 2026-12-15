@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from frame_forge.effects.cuda_memory import VFX_MIN_FREE_VRAM, require_free_vram
 from frame_forge.effects.eye_contact import NvCVImage
 from frame_forge.environments import ENVIRONMENTS_SUBDIR, hdr_library_dirs, list_environment_files
 from frame_forge.logger import get_logger
@@ -41,6 +42,7 @@ class _NvVFXStudioSession:
         self.gpu_id = gpu_id
         self.width = 0
         self.height = 0
+        self._bound_dimensions: tuple[int, int] | None = None
         self.aigs_blur_ready = False
         self.relighting_ready = False
         self._has_gpu_composite = False
@@ -91,48 +93,30 @@ class _NvVFXStudioSession:
         self.cudart.cudaSetDevice.restype = ctypes.c_int
         self.cudart.cudaStreamSynchronize.argtypes = [ctypes.c_void_p]
         self.cudart.cudaStreamSynchronize.restype = ctypes.c_int
-        rc = self.cudart.cudaSetDevice(gpu_id)
-        if rc != 0:
-            raise RuntimeError(f"cudaSetDevice({gpu_id}) failed with error {rc}")
+        self._select_device()
 
         self.nvcv = ctypes.CDLL(str(nvcv_path), mode=ctypes.RTLD_GLOBAL)
         # RTLD_LOCAL isolates VideoFX internal C++ symbols from Qt6 / OpenCV destructors at process exit.
         self.vfx = ctypes.CDLL(str(vfx_path), mode=ctypes.RTLD_LOCAL)
         self._bind_signatures()
 
-        self._check(self.vfx.NvVFX_CudaStreamCreate(ctypes.byref(self.stream)), "NvVFX_CudaStreamCreate")
-        self._alloc_frame_buffers(1920, 1080)
-
         models_bytes = str(models_dir.resolve()).encode("utf-8")
-
-        # 1. AI Green Screen (Mode 2: chairs = background, temporal state smoothing)
-        self._check(self.vfx.NvVFX_CreateEffect(b"GreenScreen", ctypes.byref(self.fx_aigs)), "Create GreenScreen")
-        self._check(self.vfx.NvVFX_SetString(self.fx_aigs, b"ModelDir", models_bytes), "AIGS ModelDir")
-        self._check(self.vfx.NvVFX_SetU32(self.fx_aigs, b"Mode", 2), "AIGS Mode=2")
-        self._check(self.vfx.NvVFX_SetU32(self.fx_aigs, b"CudaGraph", 1), "AIGS CudaGraph")
-        self._check(self.vfx.NvVFX_SetCudaStream(self.fx_aigs, b"CudaStream", self.stream), "AIGS CudaStream")
-        self._check(self.vfx.NvVFX_SetImage(self.fx_aigs, b"SrcImage0", ctypes.byref(self.gpu_in)), "AIGS Src0")
-        self._check(self.vfx.NvVFX_SetImage(self.fx_aigs, b"DstImage0", ctypes.byref(self.gpu_matte)), "AIGS Dst0")
-        self._check(self.vfx.NvVFX_Load(self.fx_aigs), "Load GreenScreen")
-        self._check(self.vfx.NvVFX_AllocateState(self.fx_aigs, ctypes.byref(self._aigs_state)), "AIGS AllocState")
-        self._aigs_state_arr[0] = self._aigs_state.value
-        self._check(
-            self.vfx.NvVFX_SetStateObjectHandleArray(self.fx_aigs, b"State", self._aigs_state_arr),
-            "AIGS SetState",
-        )
-
-        # 2. GPU BackgroundBlur (NPP CUDA kernels consuming AIGS matte)
-        self._check(self.vfx.NvVFX_CreateEffect(b"BackgroundBlur", ctypes.byref(self.fx_blur)), "Create Blur")
-        self._check(self.vfx.NvVFX_SetCudaStream(self.fx_blur, b"CudaStream", self.stream), "Blur CudaStream")
-        self._check(self.vfx.NvVFX_SetF32(self.fx_blur, b"Strength", 0.65), "Blur Strength")
-        self._last_blur_strength = 0.65
-        self._check(self.vfx.NvVFX_SetImage(self.fx_blur, b"SrcImage0", ctypes.byref(self.gpu_in)), "Blur Src0")
-        self._check(self.vfx.NvVFX_SetImage(self.fx_blur, b"SrcImage1", ctypes.byref(self.gpu_matte)), "Blur Src1")
-        self._check(
-            self.vfx.NvVFX_SetImage(self.fx_blur, b"DstImage0", ctypes.byref(self.gpu_blurred_bg)),
-            "Blur Dst0",
-        )
-        self._check(self.vfx.NvVFX_Load(self.fx_blur), "Load BackgroundBlur")
+        try:
+            self._check(self.vfx.NvVFX_CudaStreamCreate(ctypes.byref(self.stream)), "NvVFX_CudaStreamCreate")
+            self._alloc_frame_buffers(1920, 1080)
+            self._load_background(models_bytes)
+        except BaseException:
+            if self._aigs_state.value:
+                self.vfx.NvVFX_DeallocateState(self.fx_aigs, self._aigs_state)
+            for effect in (self.fx_blur, self.fx_aigs):
+                if effect.value:
+                    self.vfx.NvVFX_DestroyEffect(effect)
+            for image, _ in self._frame_buffers():
+                self.nvcv.NvCVImage_Dealloc(ctypes.byref(image))
+            if self.stream.value:
+                self.vfx.NvVFX_CudaStreamDestroy(self.stream)
+            raise
+        self._bound_dimensions = (self.width, self.height)
         self.aigs_blur_ready = True
 
         # 3. AI Video Relighting (optional if relight_*.trtpkg + hdr/*.hdr exist)
@@ -156,7 +140,7 @@ class _NvVFXStudioSession:
                     self.vfx.NvVFX_SetImage(self.fx_rel, b"DstImage0", ctypes.byref(self.gpu_relit_fg)),
                     "Relight Dst0",
                 )
-                self._check(self.vfx.NvVFX_Load(self.fx_rel), "Load Relighting")
+                self._load_effect(self.fx_rel, "Relighting")
                 # State MUST be bound BEFORE SrcImage2 (HDRI) — otherwise NvVFX_Run returns -6!
                 self._check(
                     self.vfx.NvVFX_AllocateState(self.fx_rel, ctypes.byref(self._rel_state)),
@@ -169,8 +153,54 @@ class _NvVFXStudioSession:
                 )
                 self.relighting_ready = True
             except Exception as exc:  # noqa: BLE001
+                if self._rel_state.value:
+                    self.vfx.NvVFX_DeallocateState(self.fx_rel, self._rel_state)
+                    self._rel_state = ctypes.c_void_p()
+                    self._rel_state_arr[0] = None
+                if self.fx_rel.value:
+                    self.vfx.NvVFX_DestroyEffect(self.fx_rel)
+                    self.fx_rel = ctypes.c_void_p()
                 log.warning("VFX Relighting plugin unavailable (%s); AIGS + Blur remain active", exc)
                 self.relighting_ready = False
+
+    def _select_device(self) -> None:
+        status = self.cudart.cudaSetDevice(self.gpu_id)
+        if status != 0:
+            raise RuntimeError(f"cudaSetDevice({self.gpu_id}) failed with CUDA error {status}")
+
+    def _load_background(self, models_bytes: bytes) -> None:
+        # AI Green Screen (Mode 2: chairs = background, temporal state smoothing)
+        self._check(self.vfx.NvVFX_CreateEffect(b"GreenScreen", ctypes.byref(self.fx_aigs)), "Create GreenScreen")
+        self._check(self.vfx.NvVFX_SetString(self.fx_aigs, b"ModelDir", models_bytes), "AIGS ModelDir")
+        self._check(self.vfx.NvVFX_SetU32(self.fx_aigs, b"Mode", 2), "AIGS Mode=2")
+        self._check(self.vfx.NvVFX_SetU32(self.fx_aigs, b"CudaGraph", 1), "AIGS CudaGraph")
+        self._check(self.vfx.NvVFX_SetCudaStream(self.fx_aigs, b"CudaStream", self.stream), "AIGS CudaStream")
+        self._check(self.vfx.NvVFX_SetImage(self.fx_aigs, b"SrcImage0", ctypes.byref(self.gpu_in)), "AIGS Src0")
+        self._check(self.vfx.NvVFX_SetImage(self.fx_aigs, b"DstImage0", ctypes.byref(self.gpu_matte)), "AIGS Dst0")
+        self._load_effect(self.fx_aigs, "GreenScreen")
+        self._check(self.vfx.NvVFX_AllocateState(self.fx_aigs, ctypes.byref(self._aigs_state)), "AIGS AllocState")
+        self._aigs_state_arr[0] = self._aigs_state.value
+        self._check(
+            self.vfx.NvVFX_SetStateObjectHandleArray(self.fx_aigs, b"State", self._aigs_state_arr),
+            "AIGS SetState",
+        )
+
+        # GPU BackgroundBlur (NPP CUDA kernels consuming AIGS matte)
+        self._check(self.vfx.NvVFX_CreateEffect(b"BackgroundBlur", ctypes.byref(self.fx_blur)), "Create Blur")
+        self._check(self.vfx.NvVFX_SetCudaStream(self.fx_blur, b"CudaStream", self.stream), "Blur CudaStream")
+        self._check(self.vfx.NvVFX_SetF32(self.fx_blur, b"Strength", 0.65), "Blur Strength")
+        self._last_blur_strength = 0.65
+        self._check(self.vfx.NvVFX_SetImage(self.fx_blur, b"SrcImage0", ctypes.byref(self.gpu_in)), "Blur Src0")
+        self._check(self.vfx.NvVFX_SetImage(self.fx_blur, b"SrcImage1", ctypes.byref(self.gpu_matte)), "Blur Src1")
+        self._check(
+            self.vfx.NvVFX_SetImage(self.fx_blur, b"DstImage0", ctypes.byref(self.gpu_blurred_bg)),
+            "Blur Dst0",
+        )
+        self._load_effect(self.fx_blur, "BackgroundBlur")
+
+    def _load_effect(self, effect: ctypes.c_void_p, label: str) -> None:
+        require_free_vram(self.cudart, self.gpu_id, VFX_MIN_FREE_VRAM, f"NvVFX_Load {label}")
+        self._check(self.vfx.NvVFX_Load(effect), f"Load {label}")
 
     def _bind_signatures(self) -> None:
         self.nvcv.NvCV_GetErrorStringFromCode.argtypes = [ctypes.c_int]
@@ -209,8 +239,12 @@ class _NvVFXStudioSession:
 
         self.vfx.NvVFX_CudaStreamCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
         self.vfx.NvVFX_CudaStreamCreate.restype = ctypes.c_int
+        self.vfx.NvVFX_CudaStreamDestroy.argtypes = [ctypes.c_void_p]
+        self.vfx.NvVFX_CudaStreamDestroy.restype = ctypes.c_int
         self.vfx.NvVFX_CreateEffect.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
         self.vfx.NvVFX_CreateEffect.restype = ctypes.c_int
+        self.vfx.NvVFX_DestroyEffect.argtypes = [ctypes.c_void_p]
+        self.vfx.NvVFX_DestroyEffect.restype = None
         self.vfx.NvVFX_Load.argtypes = [ctypes.c_void_p]
         self.vfx.NvVFX_Load.restype = ctypes.c_int
         self.vfx.NvVFX_Run.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -227,6 +261,8 @@ class _NvVFXStudioSession:
         self.vfx.NvVFX_SetCudaStream.restype = ctypes.c_int
         self.vfx.NvVFX_AllocateState.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
         self.vfx.NvVFX_AllocateState.restype = ctypes.c_int
+        self.vfx.NvVFX_DeallocateState.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        self.vfx.NvVFX_DeallocateState.restype = ctypes.c_int
         self.vfx.NvVFX_SetStateObjectHandleArray.argtypes = [
             ctypes.c_void_p,
             ctypes.c_char_p,
@@ -240,10 +276,8 @@ class _NvVFXStudioSession:
             msg = raw.decode("utf-8", errors="replace") if raw else "unknown error"
             raise RuntimeError(f"{label} failed ({status}): {msg}")
 
-    def _alloc_frame_buffers(self, width: int, height: int) -> None:
-        if (width, height) == (self.width, self.height):
-            return
-        all_imgs = (
+    def _frame_buffers(self) -> tuple[tuple[NvCVImage, int], ...]:
+        return (
             (self.gpu_in, NVCV_BGR),
             (self.gpu_blurred_bg, NVCV_BGR),
             (self.gpu_bg_work, NVCV_BGR),
@@ -252,6 +286,11 @@ class _NvVFXStudioSession:
             (self.gpu_final_orig, NVCV_BGR),
             (self.gpu_matte, NVCV_A),
         )
+
+    def _alloc_frame_buffers(self, width: int, height: int) -> None:
+        if (width, height) == (self.width, self.height):
+            return
+        all_imgs = self._frame_buffers()
         if self.width > 0:
             for im, _ in all_imgs:
                 self.nvcv.NvCVImage_Dealloc(ctypes.byref(im))
@@ -266,8 +305,9 @@ class _NvVFXStudioSession:
         self.height = height
 
     def ensure_dimensions(self, width: int, height: int) -> None:
-        if (width, height) == (self.width, self.height):
+        if (width, height) == self._bound_dimensions:
             return
+        self._bound_dimensions = None
         self._alloc_frame_buffers(width, height)
         self._check(self.vfx.NvVFX_SetImage(self.fx_aigs, b"SrcImage0", ctypes.byref(self.gpu_in)), "AIGS Src0")
         self._check(self.vfx.NvVFX_SetImage(self.fx_aigs, b"DstImage0", ctypes.byref(self.gpu_matte)), "AIGS Dst0")
@@ -279,7 +319,7 @@ class _NvVFXStudioSession:
             "Blur Dst0",
         )
         # BackgroundBlur requires fast (<0.1ms) NvVFX_Load to reallocate NPP scratch for cropped dimensions
-        self._check(self.vfx.NvVFX_Load(self.fx_blur), "Reload BackgroundBlur for new crop size")
+        self._load_effect(self.fx_blur, "BackgroundBlur resize")
 
         if self.relighting_ready:
             self._check(
@@ -294,6 +334,7 @@ class _NvVFXStudioSession:
                 self.vfx.NvVFX_SetImage(self.fx_rel, b"DstImage0", ctypes.byref(self.gpu_relit_fg)),
                 "Relight Dst0",
             )
+        self._bound_dimensions = (width, height)
 
     def _ensure_hdr_bound(self, hdr_slug: str) -> bool:
         if not self.relighting_ready:
@@ -500,7 +541,7 @@ class VFXStudioEngine:
             assert self._bg_buf is not None
 
             try:
-                sess.cudart.cudaSetDevice(self.gpu_id)
+                sess._select_device()
                 sess.ensure_dimensions(w, h)
 
                 cpu_in = sess._wrap_cpu_bgr(src)

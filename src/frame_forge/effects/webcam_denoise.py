@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from frame_forge.effects.cuda_memory import VFX_MIN_FREE_VRAM, require_free_vram
 from frame_forge.effects.eye_contact import (
     NVCV_BGR,
     NVCV_CHUNKY,
@@ -142,6 +143,7 @@ class _DenoisingSession:
                 f"Allocate {selector.decode()}",
             )
             self._check(vfx.NvVFX_SetImage(effect, selector, ctypes.byref(image)), f"Bind {selector.decode()}")
+        require_free_vram(self._cuda, self._gpu_id, VFX_MIN_FREE_VRAM, "NvVFX_Load Webcam Denoising")
         self._check(vfx.NvVFX_Load(effect), "Load Webcam Denoising")
         self._check(vfx.NvVFX_GetU32(effect, b"StateSize", ctypes.byref(self._state_size)), "Query state size")
         self._check_cuda(self._cuda.cudaMalloc(self._state, self._state_size.value), "Allocate temporal state")

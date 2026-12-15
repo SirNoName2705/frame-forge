@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from frame_forge.config import DEFAULT_GPU_ID, resolve_paths
+from frame_forge.effects.cuda_memory import VFX_MIN_FREE_VRAM, require_free_vram
 from frame_forge.effects.eye_contact import (
     NVCV_BGR,
     NVCV_CHUNKY,
@@ -174,6 +175,7 @@ class VideoSuperResolution:
                 vfx.NvVFX_SetImage(effect, selector, ctypes.byref(image)),
                 f"Bind {selector.decode()}",
             )
+        require_free_vram(self._cudart, self._gpu_id, VFX_MIN_FREE_VRAM, "NvVFX_Load VideoSuperRes")
         self._check(vfx.NvVFX_Load(effect), "Load effect")
 
     def _release_effect(self) -> None:
