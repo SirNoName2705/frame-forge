@@ -1,23 +1,26 @@
-"""Background Studio with live modes and interactive previews of future modes."""
+"""Preset-bound controls for the five Background Studio modes."""
 
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QColorDialog, QPushButton
 
 from frame_forge.config import AppPaths
 from frame_forge.environments import list_environment_files
-from frame_forge.presets import BLUR_MODE_CHOICES, DEFAULT_CHROMA_COLOR, EffectsSettings
+from frame_forge.presets import (
+    BLUR_MODE_CHOICES,
+    DEFAULT_CHROMA_COLOR,
+    MEDIA_BACKGROUND_MODES,
+    EffectsSettings,
+)
 from frame_forge.ui.cards.base import EffectCard, EffectOption
-from frame_forge.ui.environment_assets import installed_hdr_choices, open_folder
+from frame_forge.ui.environment_assets import open_folder
 from frame_forge.ui.i18n import UiText, tr
 from frame_forge.ui.widgets import (
     AssetPickerRow,
     ForgeCard,
     ForgeChoiceRow,
-    ForgeSliderRow,
     ForgeToggle,
 )
 
-_FUTURE_MODES = ("custom", "hdri")
 _CHROMA_BLUE = "#0000FF"
 
 
@@ -25,10 +28,9 @@ class BackgroundStudioCard(EffectCard):
     def __init__(self, paths: AppPaths) -> None:
         super().__init__("background_studio", tr("Background Studio"), "blur_enabled")
         self._paths = paths
-        self._preview_mode: str | None = None
-        self._preview_active = False
         self._available = False
         self._vfx_available = False
+        self._projection_available = False
         self._debug = False
         self.mode = ForgeChoiceRow(tr("Background mode"))
         self.mode.value_changed.connect(self._mode_changed)
@@ -54,59 +56,26 @@ class BackgroundStudioCard(EffectCard):
 
         self.media = AssetPickerRow(tr("Image / Video"), backend_wired=False)
         self.media.refresh_requested.connect(self._refresh_media)
-        self.media.open_folder_requested.connect(
-            lambda: open_folder(paths.environments_dir)
-        )
+        self.media.open_folder_requested.connect(lambda: open_folder(paths.environments_dir))
+        self.media.value_changed.connect(lambda value: self.changed.emit({"background_asset": value or ""}))
+        self.media.set_backend_wired(True)
         self.add_widget(self.media)
+
+        self.same_hdri = ForgeToggle(tr("Use same HDRI as Relighting"), active=True, backend_wired=False)
+        self.same_hdri.active_changed.connect(self._same_hdri_changed)
+        self.same_hdri.set_backend_wired(True)
+        self.add_widget(self.same_hdri)
         self.hdri = AssetPickerRow(tr("Environment HDRI"), backend_wired=False)
         self.hdri.refresh_requested.connect(self.refresh_hdri_assets)
         self.hdri.open_folder_requested.connect(lambda: open_folder(paths.environments_dir))
-        self.same_hdri = ForgeToggle(
-            tr("Use same HDRI as Relighting"), active=True, backend_wired=False
+        self.hdri.value_changed.connect(lambda value: self.changed.emit({"background_hdri": value or ""}))
+        self.hdri.set_backend_wired(True)
+        self.add_widget(self.hdri)
+        self.pan = self.slider("background_pan_deg", tr("Background angle (pan)"), -180, 180, suffix="°")
+        self.bg_gain = self.slider(
+            "background_gain", tr("Background brightness (BgGain)"), 50, 200, factor=100, suffix="%"
         )
-        self.same_hdri.active_changed.connect(lambda same: self.hdri.setEnabled(not same))
-        self.hdri.setEnabled(False)
-        self.bg_gain = ForgeSliderRow(
-            tr("Background brightness (BgGain)"),
-            50,
-            200,
-            100,
-            formatter=lambda value: f"{value}%",
-            backend_wired=False,
-        )
-        self.fov = ForgeSliderRow(
-            tr("Camera FOV"),
-            35,
-            90,
-            60,
-            formatter=lambda value: f"{value}°",
-            backend_wired=False,
-        )
-        self.preview_blur = ForgeSliderRow(
-            tr("Blur strength"),
-            0,
-            100,
-            65,
-            formatter=lambda value: f"{value}%",
-            backend_wired=False,
-        )
-        self.preview_dim = ForgeSliderRow(
-            tr("Dim darkness"),
-            0,
-            85,
-            45,
-            formatter=lambda value: f"{value}%",
-            backend_wired=False,
-        )
-        for widget in (
-            self.same_hdri,
-            self.hdri,
-            self.bg_gain,
-            self.fov,
-            self.preview_blur,
-            self.preview_dim,
-        ):
-            self.add_widget(widget)
+        self.fov = self.slider("background_fov_deg", tr("Camera FOV"), 35, 90, suffix="°")
 
         self.mask = ForgeCard("background_mask", tr("Mask Settings"), toggleable=False)
         self.mask.set_expanded(False)
@@ -124,6 +93,8 @@ class BackgroundStudioCard(EffectCard):
         self.mask.add_widget(self.hide_office_chair)
         self.mask.add_widget(self.mask_precision)
         self.add_widget(self.mask)
+        self._refresh_media()
+        self.refresh_hdri_assets()
         self._refresh_options()
 
     def _color_changed(self, value: str) -> None:
@@ -139,37 +110,46 @@ class BackgroundStudioCard(EffectCard):
             self.changed.emit({"chroma_color": self._custom_color})
 
     def _refresh_media(self) -> None:
-        self.media.set_choices(
-            (UiText(path.name), path)
-            for path in list_environment_files(self._paths.environments_dir, hdr=False)
-        )
+        self._refresh_assets(self.media, self._settings.background_asset, hdr=False)
 
     def refresh_hdri_assets(self) -> None:
-        self.hdri.set_choices(installed_hdr_choices(self._paths))
+        self._refresh_assets(self.hdri, self._settings.background_hdri, hdr=True)
 
-    def _mode_changed(self, mode: str) -> None:
-        if mode in _FUTURE_MODES:
-            self._preview_mode = mode
-            if mode == "custom":
-                self._refresh_media()
-            elif mode == "hdri":
-                self.refresh_hdri_assets()
-        elif mode is not None:
-            self._preview_mode = None
-            if mode != self._settings.blur_mode:
-                self.changed.emit({"blur_mode": mode})
-        self._refresh_options()
+    def _refresh_assets(self, picker: AssetPickerRow, selected: str, *, hdr: bool) -> None:
+        files = list_environment_files(self._paths.environments_dir, hdr=hdr)
+        choices = [(UiText(path.name), path.name) for path in files]
+        if selected and all(value != selected for _, value in choices):
+            choices.insert(0, (tr("Missing: {filename}").format(filename=selected), selected))
+        if not selected:
+            choices.insert(0, (tr("Select a file"), ""))
+        picker.set_choices(choices)
+        picker.set_value(selected)
+
+    def _mode_changed(self, mode: str | None) -> None:
+        if mode is not None and mode != self._settings.blur_mode:
+            self.changed.emit({"blur_mode": mode})
         self.set_expanded(True)
 
-    def _change_active(self, active: bool) -> None:
-        if self._preview_mode is None:
-            super()._change_active(active)
-        else:
-            self._preview_active = active
+    def _same_hdri_changed(self, same: bool) -> None:
+        self._set_independent_controls(same)
+        self.changed.emit({"background_same_hdri": same})
+
+    def _set_independent_controls(self, same: bool) -> None:
+        self.hdri.setEnabled(not same and self._projection_available)
+        self.pan.setEnabled(not same and self._projection_available)
 
     def sync(self, settings: EffectsSettings) -> None:
-        self._settings = settings
-        self._sync_controls(settings)
+        previous = self._settings
+        super().sync(settings)
+        self.same_hdri.set_active(settings.background_same_hdri)
+        if settings.blur_mode == "custom" and (
+            settings.blur_mode != previous.blur_mode or settings.background_asset != previous.background_asset
+        ):
+            self._refresh_media()
+        if settings.blur_mode == "hdri" and (
+            settings.blur_mode != previous.blur_mode or settings.background_hdri != previous.background_hdri
+        ):
+            self.refresh_hdri_assets()
         self.hide_office_chair.set_active(settings.hide_office_chair)
         self.mask_precision.set_value(settings.mask_precision)
         value = settings.chroma_color
@@ -183,53 +163,43 @@ class BackgroundStudioCard(EffectCard):
         self._color_button.setVisible(value == "custom")
         self._refresh_options()
 
-    def reset_preview_mode(self) -> None:
-        self._preview_mode = None
-        self._preview_active = False
-        self.color.set_value(DEFAULT_CHROMA_COLOR)
-
-    def set_runtime(self, available: bool, debug: bool, *, vfx_available: bool = False) -> None:
+    def set_runtime(
+        self, available: bool, debug: bool, *, vfx_available: bool = False,
+        projection_available: bool = False, fallback: str | None = None,
+    ) -> None:
         self._available, self._debug, self._vfx_available = available, debug, vfx_available
+        self._projection_available = projection_available
+        notes = {
+            "media_unavailable": tr("Background media is unavailable. Using Bokeh Blur."),
+            "projection_unavailable": tr("HDRI projection is unavailable. Using Bokeh Blur."),
+            "full_frame_blur": tr("Background replacement is unavailable. Blurring the whole frame."),
+        }
+        self.show_runtime_note(notes.get(fallback, ""))
         self._refresh_options()
 
     def _refresh_options(self) -> None:
-        mode = self._preview_mode or self._settings.blur_mode
+        mode = self._settings.blur_mode
         self.show_options(
             self.mode,
             [
-                *(
-                    EffectOption(tr(label), slug, available=self._available)
-                    for slug, label in BLUR_MODE_CHOICES
-                ),
-                EffectOption(tr("Custom Image / Video"), "custom", wired=False),
-                EffectOption(tr("3D Projected HDRI"), "hdri", wired=False),
+                EffectOption(tr(label), slug, available=self._projection_available if slug == "hdri" else self._available)
+                for slug, label in BLUR_MODE_CHOICES
             ],
             mode,
             self._debug,
         )
-        previewing = self._preview_mode is not None
-        self.set_toggle_backend_wired(not previewing)
-        self.set_toggle_available(previewing or self._available, debug=self._debug)
-        self.set_active(self._preview_active if previewing else self._settings.blur_enabled)
-        for widget, visible, enabled in (
-            (
-                self.blur,
-                mode in ("bokeh", "studio_dim") and (self._available or self._debug),
-                self._available,
-            ),
-            (
-                self.darkness,
-                mode == "studio_dim" and (self._available or self._debug),
-                self._available,
-            ),
-        ):
-            widget.setVisible(visible)
-            widget.setEnabled(enabled)
-        self.color.setVisible(mode == "chroma" and (self._available or self._debug))
-        self.color.setEnabled(self._available)
+        can_disable_fallback = self._settings.blur_enabled and mode in MEDIA_BACKGROUND_MODES
+        self.set_toggle_available(self._available or can_disable_fallback, debug=self._debug)
+        self.set_active(self._settings.blur_enabled)
+        visible = self._available or self._debug
+        self.blur.setVisible(mode != "chroma" and visible)
+        self.darkness.setVisible((mode == "studio_dim" or mode in MEDIA_BACKGROUND_MODES) and visible)
+        self.color.setVisible(mode == "chroma" and visible)
+        for widget in (self.blur, self.darkness, self.color, self.media):
+            widget.setEnabled(self._available)
         self.mask.setVisible(self._vfx_available)
-        self.media.setVisible(mode == "custom")
-        for widget in (self.same_hdri, self.hdri, self.bg_gain, self.fov):
-            widget.setVisible(mode == "hdri")
-        self.preview_blur.setVisible(mode in ("custom", "hdri"))
-        self.preview_dim.setVisible(mode in ("custom", "hdri"))
+        self.media.setVisible(mode == "custom" and visible)
+        for widget in (self.same_hdri, self.hdri, self.pan, self.bg_gain, self.fov):
+            widget.setVisible(mode == "hdri" and visible)
+            widget.setEnabled(self._projection_available)
+        self._set_independent_controls(self._settings.background_same_hdri)

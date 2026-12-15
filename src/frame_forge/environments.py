@@ -15,6 +15,15 @@ _BACKGROUND_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".mp4", ".webm"}
 log = logging.getLogger("frame_forge.environments")
 
 
+def environment_asset_path(directory: Path, filename: str, *, hdr: bool) -> Path | None:
+    """Resolve a preset filename in the shared media library."""
+    suffixes = {".hdr"} if hdr else _BACKGROUND_SUFFIXES
+    path = Path(filename)
+    if path.name != filename or path.suffix.lower() not in suffixes:
+        return None
+    return directory / path
+
+
 def list_environment_files(directory: Path, *, hdr: bool) -> list[Path]:
     """List either HDRIs or 2D background media in the given directory."""
     suffixes = {".hdr"} if hdr else _BACKGROUND_SUFFIXES

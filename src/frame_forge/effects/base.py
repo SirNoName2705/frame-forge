@@ -17,7 +17,7 @@ from frame_forge.effects.vfx_studio import VFXStudioEngine
 from frame_forge.effects.vsr import LiveVideoSuperResolution, vsr_runtime_installed
 from frame_forge.effects.webcam_denoise import WebcamDenoiseEffect
 from frame_forge.pipeline_spec import EARLY_PIPELINE_ORDER, PIPELINE_ORDER
-from frame_forge.presets import EffectsSettings
+from frame_forge.presets import DEFAULT_BLUR_STRENGTH, MEDIA_BACKGROUND_MODES, EffectsSettings
 
 _VSR_STAGE_SETTINGS = {
     "_denoise": ("denoise_enabled", "denoise_method", "denoise_quality"),
@@ -56,6 +56,12 @@ def apply_vfx_studio_settings(
         chroma_color=cfg.chroma_color,
         hide_office_chair=cfg.hide_office_chair,
         mask_precision=cfg.mask_precision,
+        background_asset=cfg.background_asset,
+        background_hdri=cfg.background_hdri,
+        background_same_hdri=cfg.background_same_hdri,
+        background_pan_deg=cfg.background_pan_deg,
+        background_fov_deg=cfg.background_fov_deg,
+        background_gain=cfg.background_gain,
         relight_enabled=cfg.relight_enabled,
         relight_alpha=cfg.relight_alpha,
         relight_hdr=cfg.relight_hdr,
@@ -90,6 +96,7 @@ class EffectCapabilities:
     vsr_fallback: str | None = None
     denoise_bypassed: bool = False
     deblur_fallback: str | None = None
+    background_fallback: str | None = None
 
     @property
     def eye_contact_provider(self) -> Provider | None:
@@ -110,6 +117,7 @@ class EffectChain:
         initial_settings: EffectsSettings | None = None,
         *,
         output_size: tuple[int, int] | None = None,
+        environments_dir: Path | None = None,
     ) -> None:
         self._settings = (initial_settings or EffectsSettings()).sanitized()
         self._settings_lock = threading.Lock()
@@ -119,6 +127,7 @@ class EffectChain:
         self._gpu_id = gpu_id
         self._output_size = output_size
         self._closed = False
+        self._background_fallback: str | None = None
         self.gpu_stage_ms = 0.0
 
         self._denoise = LiveVideoSuperResolution(nvidia_dir, gpu_id, isolate_same_size=True)
@@ -126,7 +135,7 @@ class EffectChain:
         self._deblur = LiveVideoSuperResolution(nvidia_dir, gpu_id, isolate_same_size=True)
         self._vsr = LiveVideoSuperResolution(nvidia_dir, gpu_id)
         self.eye_contact = EyeContactEffect(arsdk_dir=nvidia_dir / "arsdk", gpu_id=gpu_id)
-        self.vfx_studio = VFXStudioEngine(nvidia_dir=nvidia_dir, gpu_id=gpu_id)
+        self.vfx_studio = VFXStudioEngine(nvidia_dir=nvidia_dir, gpu_id=gpu_id, environments_dir=environments_dir)
         if self.vfx_studio.blur_available:
             self.background_provider, self.blur = Provider.NVIDIA_VFX, None
         else:
@@ -171,6 +180,11 @@ class EffectChain:
             denoise_bypassed=bool(settings.denoise_enabled and denoise_bypassed and not fault_active),
             deblur_fallback=(
                 self._deblur.fallback if settings.deblur_enabled and not fault_active else None
+            ),
+            background_fallback=(
+                self._background_fallback
+                if settings.blur_enabled and settings.blur_mode in MEDIA_BACKGROUND_MODES and not fault_active
+                else None
             ),
         )
 
@@ -230,6 +244,7 @@ class EffectChain:
         # When Fault Sim ('Kaputt') is active, skip GPU AI models to save power and maximize alibi look
         if _fault_active(cfg):
             self.release_vsr()
+            self.release_background()
             self._webcam_denoise.apply(frame, enabled=False, strength=cfg.webcam_denoise_strength)
             return self.fault_sim.apply(
                 frame,
@@ -272,29 +287,60 @@ class EffectChain:
         return frame
 
     def _apply_background(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
+        self._background_fallback = None
         if self.vfx_studio.blur_available:
             start = time.perf_counter()
             result = apply_vfx_studio_settings(self.vfx_studio, frame, cfg)
+            self._background_fallback = self.vfx_studio.background_fallback
             if cfg.blur_enabled or cfg.relight_enabled:
                 self.gpu_stage_ms += (time.perf_counter() - start) * 1000
             return result
-        if cfg.blur_enabled:
-            with self._background_lock:
-                if self.blur is not None:
-                    start = time.perf_counter()
-                    result = self.blur.apply(
-                        frame,
-                        enabled=True,
-                        strength=cfg.blur_strength,
-                        mode=cfg.blur_mode,
-                        studio_dim_darkness=cfg.studio_dim_darkness,
-                        chroma_color=cfg.chroma_color,
-                    )
-                    if self.background_provider == Provider.TENSORRT_MODNET:
-                        self.gpu_stage_ms += (time.perf_counter() - start) * 1000
+        if not cfg.blur_enabled or cfg.blur_mode != "custom":
+            self.vfx_studio.release_background()
+        if not cfg.blur_enabled:
+            return frame
+
+        from frame_forge.effects.background_media import style_background
+
+        mode, strength = cfg.blur_mode, cfg.blur_strength
+        replacement = None
+        if mode == "custom":
+            replacement = self.vfx_studio.custom_background(
+                cfg.background_asset, frame, strength, cfg.studio_dim_darkness
+            )
+            if replacement is None:
+                self._background_fallback = "media_unavailable"
+        elif mode == "hdri":
+            self._background_fallback = "projection_unavailable"
+        if self._background_fallback:
+            mode, strength = "bokeh", max(strength, DEFAULT_BLUR_STRENGTH)
+
+        with self._background_lock:
+            if self.blur is not None:
+                start = time.perf_counter()
+                result = self.blur.apply(
+                    frame,
+                    enabled=True,
+                    strength=strength,
+                    mode=mode,
+                    studio_dim_darkness=cfg.studio_dim_darkness,
+                    chroma_color=cfg.chroma_color,
+                    replacement=replacement,
+                )
+                if self.background_provider == Provider.TENSORRT_MODNET:
+                    self.gpu_stage_ms += (time.perf_counter() - start) * 1000
+                if result is not frame or cfg.blur_mode not in MEDIA_BACKGROUND_MODES:
                     return result
 
+        if cfg.blur_mode in MEDIA_BACKGROUND_MODES:
+            self._background_fallback = "full_frame_blur"
+            return style_background(frame, max(strength, DEFAULT_BLUR_STRENGTH))
+
         return frame
+
+    def release_background(self) -> None:
+        self.vfx_studio.release_background()
+        self._background_fallback = None
 
     def _apply_image_tune(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
         if cfg.image_tune_enabled:

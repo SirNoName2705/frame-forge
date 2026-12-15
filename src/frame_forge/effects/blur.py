@@ -26,11 +26,15 @@ def chroma_bgr(color: str) -> tuple[int, int, int]:
 
 
 def composite_background(
-    bgr_frame, matte_small, strength, mode, studio_dim_darkness, chroma_color=DEFAULT_CHROMA_COLOR
+    bgr_frame, matte_small, strength, mode, studio_dim_darkness, chroma_color=DEFAULT_CHROMA_COLOR,
+    replacement=None,
 ):
     h, w = bgr_frame.shape[:2]
     fg_weight = cv2.resize(matte_small, (w, h), interpolation=cv2.INTER_LINEAR)
     bg_weight = 1.0 - fg_weight
+
+    if replacement is not None:
+        return cv2.blendLinear(bgr_frame, replacement, fg_weight, bg_weight)
 
     if mode == "chroma":
         background = np.empty_like(bgr_frame)
@@ -225,6 +229,7 @@ class BackgroundBlurEffect:
         mode: str = "bokeh",
         studio_dim_darkness: float = 0.45,
         chroma_color: str = DEFAULT_CHROMA_COLOR,
+        replacement: np.ndarray | None = None,
     ) -> np.ndarray:
         """Segment the person with MODNet and composite the selected background."""
         if not enabled or (strength <= 0.01 and mode == "bokeh") or not self._ready:
@@ -267,7 +272,7 @@ class BackgroundBlurEffect:
                 self._prev_matte_small = matte_small
 
                 return composite_background(
-                    bgr_frame, matte_small, strength, mode, studio_dim_darkness, chroma_color
+                    bgr_frame, matte_small, strength, mode, studio_dim_darkness, chroma_color, replacement
                 )
             except Exception as exc:  # noqa: BLE001
                 log.warning("Background Blur frame failure (%s); returning original frame", exc)

@@ -10,13 +10,21 @@ from typing import TYPE_CHECKING
 
 from frame_forge.effects.cuda_memory import VFX_MIN_FREE_VRAM, require_free_vram
 from frame_forge.effects.eye_contact import NvCVImage
-from frame_forge.environments import ENVIRONMENTS_SUBDIR, hdr_library_dirs, list_environment_files
+from frame_forge.environments import ENVIRONMENTS_SUBDIR, environment_asset_path, hdr_library_dirs
 from frame_forge.logger import get_logger
-from frame_forge.presets import DEFAULT_CHROMA_COLOR, DEFAULT_RELIGHT_HDR, resolve_relight_hdr_path
+from frame_forge.presets import (
+    DEFAULT_BLUR_STRENGTH,
+    DEFAULT_CHROMA_COLOR,
+    DEFAULT_RELIGHT_HDR,
+    MEDIA_BACKGROUND_MODES,
+    resolve_relight_hdr_path,
+)
 from frame_forge.runtime_env import sdk_cudart_path
 
 if TYPE_CHECKING:
     import numpy as np
+
+    from frame_forge.effects.background_media import BackgroundMedia
 
 log = get_logger("effects.vfx_studio")
 
@@ -29,6 +37,144 @@ NVCV_CPU = 0
 NVCV_GPU = 1
 HDR_GPU_WIDTH = 1024
 HDR_GPU_HEIGHT = 512
+
+
+class _RelightPass:
+    """Own one native handle, its temporal state and the currently bound HDRI."""
+
+    def __init__(self, sess: _NvVFXStudioSession, *, projection: bool = False) -> None:
+        self._sess = sess
+        self.effect = ctypes.c_void_p()
+        self._state = ctypes.c_void_p()
+        self._state_arr = (ctypes.c_void_p * 1)()
+        self._hdr = NvCVImage()
+        self._hdr_key: tuple[Path, int, int] | None = None
+        self._failed_hdr: tuple[Path, int, int] | None = None
+        self._parameters: dict[bytes, float] = {}
+        self.foreground = sess.gpu_final_orig if projection else sess.gpu_relit_fg
+        self.projected = NvCVImage() if projection else None
+        self._size = (0, 0)
+        self._frame_generation = -1
+        try:
+            sess._check(sess.vfx.NvVFX_CreateEffect(b"Relighting", ctypes.byref(self.effect)), "Create Relight")
+            sess._check(
+                sess.vfx.NvVFX_SetString(self.effect, b"ModelDir", sess._models_bytes), "Relight ModelDir"
+            )
+            sess._check(sess.vfx.NvVFX_SetCudaStream(self.effect, b"CudaStream", sess.stream), "Relight Stream")
+            sess._check(sess.vfx.NvVFX_SetU32(self.effect, b"Mode", 1), "Relight Mode")
+            self.bind_frames()
+            sess._load_effect(self.effect, "Relighting projection" if projection else "Relighting")
+            # The SDK requires State to be bound before SrcImage2.
+            sess._check(sess.vfx.NvVFX_AllocateState(self.effect, ctypes.byref(self._state)), "Relight AllocState")
+            self._state_arr[0] = self._state.value
+            sess._check(
+                sess.vfx.NvVFX_SetStateObjectHandleArray(self.effect, b"State", self._state_arr),
+                "Relight SetState",
+            )
+        except BaseException:
+            self.close()
+            raise
+
+    def bind_frames(self) -> None:
+        sess = self._sess
+        if self._frame_generation == sess.frame_generation:
+            return
+        self._bind_image(b"SrcImage0", sess.gpu_in)
+        self._bind_image(b"SrcImage1", sess.gpu_matte)
+        self._bind_image(b"DstImage0", self.foreground)
+        if self.projected is not None:
+            size = (sess.width, sess.height)
+            if self._size != size:
+                sess.nvcv.NvCVImage_Dealloc(ctypes.byref(self.projected))
+                sess._check(
+                    sess.nvcv.NvCVImage_Alloc(
+                        ctypes.byref(self.projected), *size, NVCV_BGR, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1
+                    ),
+                    "Alloc projected HDRI",
+                )
+                self._size = size
+            self._bind_image(b"DstImage1", self.projected)
+        self._frame_generation = sess.frame_generation
+
+    def _bind_image(self, name: bytes, image: NvCVImage) -> None:
+        sess = self._sess
+        sess._check(sess.vfx.NvVFX_SetImage(self.effect, name, ctypes.byref(image)), f"Relight {name.decode()}")
+
+    def bind_hdr(self, path: Path) -> bool:
+        import cv2
+        import numpy as np
+
+        try:
+            info = path.stat()
+        except OSError:
+            return False
+        key = path, info.st_mtime_ns, info.st_size
+        if key == self._hdr_key:
+            return True
+        if key == self._failed_hdr:
+            return False
+        raw = cv2.imread(str(path), cv2.IMREAD_ANYDEPTH | cv2.IMREAD_COLOR)
+        if raw is None:
+            self._failed_hdr = key
+            log.warning("Failed to decode HDRI environment %s", path)
+            return False
+        data = np.ascontiguousarray(
+            cv2.resize(raw, (HDR_GPU_WIDTH, HDR_GPU_HEIGHT), interpolation=cv2.INTER_AREA),
+            dtype=np.float32,
+        )
+        sess = self._sess
+        gpu = NvCVImage()
+        cpu = NvCVImage(
+            width=HDR_GPU_WIDTH,
+            height=HDR_GPU_HEIGHT,
+            pitch=int(data.strides[0]),
+            pixelFormat=NVCV_BGR,
+            componentType=NVCV_F32,
+            pixelBytes=12,
+            componentBytes=4,
+            numComponents=3,
+            planar=NVCV_CHUNKY,
+            gpuMem=NVCV_CPU,
+            pixels=ctypes.c_void_p(data.ctypes.data),
+            bufferBytes=data.nbytes,
+        )
+        try:
+            sess._check(
+                sess.nvcv.NvCVImage_Alloc(
+                    ctypes.byref(gpu), HDR_GPU_WIDTH, HDR_GPU_HEIGHT, NVCV_BGR, NVCV_F32, NVCV_CHUNKY, NVCV_GPU, 1
+                ),
+                "Alloc GPU HDRI",
+            )
+            sess.transfer_image(ctypes.byref(cpu), ctypes.byref(gpu), "Upload HDRI H2D")
+            sess.cudart.cudaStreamSynchronize(sess.stream)
+            self._bind_image(b"SrcImage2", gpu)
+        except BaseException:
+            sess.nvcv.NvCVImage_Dealloc(ctypes.byref(gpu))
+            raise
+        sess.nvcv.NvCVImage_Dealloc(ctypes.byref(self._hdr))
+        self._hdr, self._hdr_key = gpu, key
+        return True
+
+    def run(self, pan_deg: int, fg_gain: float, *, fov_deg: int = 60, bg_gain: float = 1.0) -> None:
+        sess = self._sess
+        parameters = {b"AnglePan": math.radians(pan_deg), b"FgGain": fg_gain}
+        if self.projected is not None:
+            parameters.update({b"AngleVFOV": math.radians(fov_deg), b"BgGain": bg_gain})
+        for name, value in parameters.items():
+            if self._parameters.get(name) != value:
+                sess._check(sess.vfx.NvVFX_SetF32(self.effect, name, value), f"Set {name.decode()}")
+                self._parameters[name] = value
+        sess._check(sess.vfx.NvVFX_Run(self.effect, 1), "Run Relighting")
+
+    def close(self) -> None:
+        sess = self._sess
+        if self._state.value:
+            sess.vfx.NvVFX_DeallocateState(self.effect, self._state)
+        if self.effect.value:
+            sess.vfx.NvVFX_DestroyEffect(self.effect)
+        sess.nvcv.NvCVImage_Dealloc(ctypes.byref(self._hdr))
+        if self.projected is not None:
+            sess.nvcv.NvCVImage_Dealloc(ctypes.byref(self.projected))
 
 
 class _NvVFXStudioSession:
@@ -44,21 +190,19 @@ class _NvVFXStudioSession:
         self.width = 0
         self.height = 0
         self._bound_dimensions: tuple[int, int] | None = None
+        self.frame_generation = 0
         self.aigs_blur_ready = False
-        self.relighting_ready = False
+        self.relight: _RelightPass | None = None
         self._has_gpu_composite = False
 
         self.stream = ctypes.c_void_p()
         self.fx_aigs = ctypes.c_void_p()
         self.fx_blur = ctypes.c_void_p()
-        self.fx_rel = ctypes.c_void_p()
         self._aigs_state = ctypes.c_void_p()
         self._aigs_state_arr = (ctypes.c_void_p * 1)()
         self._mask_mode: int | None = None
         self._mask_mode_failure: tuple[int, str] | None = None
         self._chroma_color: str | None = None
-        self._rel_state = ctypes.c_void_p()
-        self._rel_state_arr = (ctypes.c_void_p * 1)()
 
         self.gpu_in = NvCVImage()
         self.gpu_matte = NvCVImage()
@@ -69,11 +213,7 @@ class _NvVFXStudioSession:
         self.gpu_final_orig = NvCVImage()
         self.tmp_img = NvCVImage()
 
-        self._gpu_hdrs: dict[str, NvCVImage] = {}
-        self._active_hdr_slug: str = ""
         self._last_blur_strength: float = -1.0
-        self._last_pan_rad: float = 999.0
-        self._last_fg_gain: float = -1.0
 
         cudart_path = sdk_cudart_path(vfxsdk_dir)
         lib_dir = vfxsdk_dir / "lib"
@@ -123,51 +263,17 @@ class _NvVFXStudioSession:
         self._bound_dimensions = (self.width, self.height)
         self.aigs_blur_ready = True
 
-        # 3. AI Video Relighting (optional if relight_*.trtpkg + hdr/*.hdr exist)
+        # Load the optional runtime even when no HDRI has been installed yet.
         self.hdr_dirs = hdr_library_dirs(environments_dir, vfxsdk_dir.parent)
-        has_hdr = any(list_environment_files(directory, hdr=True) for directory in self.hdr_dirs)
-        if any(models_dir.glob("relight_*.trtpkg")) and has_hdr:
+        if any(models_dir.glob("relight_*.trtpkg")):
             try:
-                self._check(self.vfx.NvVFX_CreateEffect(b"Relighting", ctypes.byref(self.fx_rel)), "Create Relight")
-                self._check(
-                    self.vfx.NvVFX_SetString(self.fx_rel, b"ModelDir", self._models_bytes), "Relight ModelDir"
-                )
-                self._check(self.vfx.NvVFX_SetCudaStream(self.fx_rel, b"CudaStream", self.stream), "Relight Stream")
-                self.vfx.NvVFX_SetU32(self.fx_rel, b"Mode", 1)
-                self._check(
-                    self.vfx.NvVFX_SetImage(self.fx_rel, b"SrcImage0", ctypes.byref(self.gpu_in)),
-                    "Relight Src0",
-                )
-                self._check(
-                    self.vfx.NvVFX_SetImage(self.fx_rel, b"SrcImage1", ctypes.byref(self.gpu_matte)),
-                    "Relight Src1",
-                )
-                self._check(
-                    self.vfx.NvVFX_SetImage(self.fx_rel, b"DstImage0", ctypes.byref(self.gpu_relit_fg)),
-                    "Relight Dst0",
-                )
-                self._load_effect(self.fx_rel, "Relighting")
-                # State MUST be bound BEFORE SrcImage2 (HDRI) — otherwise NvVFX_Run returns -6!
-                self._check(
-                    self.vfx.NvVFX_AllocateState(self.fx_rel, ctypes.byref(self._rel_state)),
-                    "Relight AllocState",
-                )
-                self._rel_state_arr[0] = self._rel_state.value
-                self._check(
-                    self.vfx.NvVFX_SetStateObjectHandleArray(self.fx_rel, b"State", self._rel_state_arr),
-                    "Relight SetState",
-                )
-                self.relighting_ready = True
-            except Exception as exc:  # noqa: BLE001
-                if self._rel_state.value:
-                    self.vfx.NvVFX_DeallocateState(self.fx_rel, self._rel_state)
-                    self._rel_state = ctypes.c_void_p()
-                    self._rel_state_arr[0] = None
-                if self.fx_rel.value:
-                    self.vfx.NvVFX_DestroyEffect(self.fx_rel)
-                    self.fx_rel = ctypes.c_void_p()
+                self.relight = _RelightPass(self)
+            except RuntimeError as exc:
                 log.warning("VFX Relighting plugin unavailable (%s); AIGS + Blur remain active", exc)
-                self.relighting_ready = False
+
+    @property
+    def relighting_ready(self) -> bool:
+        return self.relight is not None
 
     def _select_device(self) -> None:
         status = self.cudart.cudaSetDevice(self.gpu_id)
@@ -343,6 +449,7 @@ class _NvVFXStudioSession:
             )
         self.width = width
         self.height = height
+        self.frame_generation += 1
 
     def ensure_dimensions(self, width: int, height: int) -> None:
         if (width, height) == self._bound_dimensions:
@@ -361,103 +468,27 @@ class _NvVFXStudioSession:
         # BackgroundBlur requires fast (<0.1ms) NvVFX_Load to reallocate NPP scratch for cropped dimensions
         self._load_effect(self.fx_blur, "BackgroundBlur resize")
 
-        if self.relighting_ready:
-            self._check(
-                self.vfx.NvVFX_SetImage(self.fx_rel, b"SrcImage0", ctypes.byref(self.gpu_in)),
-                "Relight Src0",
-            )
-            self._check(
-                self.vfx.NvVFX_SetImage(self.fx_rel, b"SrcImage1", ctypes.byref(self.gpu_matte)),
-                "Relight Src1",
-            )
-            self._check(
-                self.vfx.NvVFX_SetImage(self.fx_rel, b"DstImage0", ctypes.byref(self.gpu_relit_fg)),
-                "Relight Dst0",
-            )
+        if self.relight is not None:
+            self.relight.bind_frames()
         self._bound_dimensions = (width, height)
+
+    def transfer_image(self, src, dst, label: str) -> None:
+        self._check(
+            self.nvcv.NvCVImage_Transfer(src, dst, 1.0, self.stream, ctypes.byref(self.tmp_img)), label
+        )
+
+    def upload_background(self, frame: np.ndarray) -> None:
+        self._chroma_color = None
+        image = self._wrap_cpu_image(frame)
+        self.transfer_image(ctypes.byref(image), ctypes.byref(self.gpu_bg_work), "Background H2D")
 
     def upload_chroma_background(self, color: str, buffer: np.ndarray) -> None:
         from frame_forge.effects.blur import chroma_bgr
 
-        if color == self._chroma_color:
-            return
-        buffer[:] = chroma_bgr(color)
-        cpu_bg = self._wrap_cpu_image(buffer)
-        self._check(
-            self.nvcv.NvCVImage_Transfer(
-                ctypes.byref(cpu_bg), ctypes.byref(self.gpu_bg_work), 1.0, self.stream, ctypes.byref(self.tmp_img)
-            ),
-            "Chroma BG H2D",
-        )
-        self._chroma_color = color
-
-    def _ensure_hdr_bound(self, hdr_slug: str) -> bool:
-        if not self.relighting_ready:
-            return False
-        studio_hdr_dir, *legacy_dirs = self.hdr_dirs
-        resolved = resolve_relight_hdr_path(studio_hdr_dir, hdr_slug, *legacy_dirs)
-        if resolved is None:
-            return False
-        slug, hdr_path = resolved
-        if slug == self._active_hdr_slug and slug in self._gpu_hdrs:
-            return True
-
-        import cv2
-        import numpy as np
-
-        if slug not in self._gpu_hdrs:
-            raw_hdr = cv2.imread(str(hdr_path), cv2.IMREAD_ANYDEPTH | cv2.IMREAD_COLOR)
-            if raw_hdr is None:
-                log.warning("Failed to decode HDRI environment %s", hdr_path)
-                return False
-            hdr_f32 = np.ascontiguousarray(
-                cv2.resize(raw_hdr, (HDR_GPU_WIDTH, HDR_GPU_HEIGHT), interpolation=cv2.INTER_AREA),
-                dtype=np.float32,
-            )
-            gpu_hdr = NvCVImage()
-            self._check(
-                self.nvcv.NvCVImage_Alloc(
-                    ctypes.byref(gpu_hdr),
-                    HDR_GPU_WIDTH,
-                    HDR_GPU_HEIGHT,
-                    NVCV_BGR,
-                    NVCV_F32,
-                    NVCV_CHUNKY,
-                    NVCV_GPU,
-                    1,
-                ),
-                "Alloc GPU HDRI",
-            )
-            cpu_hdr = NvCVImage(
-                width=HDR_GPU_WIDTH,
-                height=HDR_GPU_HEIGHT,
-                pitch=int(hdr_f32.strides[0]),
-                pixelFormat=NVCV_BGR,
-                componentType=NVCV_F32,
-                pixelBytes=12,
-                componentBytes=4,
-                numComponents=3,
-                planar=NVCV_CHUNKY,
-                gpuMem=NVCV_CPU,
-                pixels=hdr_f32.ctypes.data_as(ctypes.c_void_p),
-                bufferBytes=hdr_f32.nbytes,
-            )
-            self._check(
-                self.nvcv.NvCVImage_Transfer(
-                    ctypes.byref(cpu_hdr), ctypes.byref(gpu_hdr), 1.0, self.stream, ctypes.byref(self.tmp_img)
-                ),
-                "Upload HDRI H2D",
-            )
-            self.cudart.cudaStreamSynchronize(self.stream)
-            self._gpu_hdrs[slug] = gpu_hdr
-            log.info("Cached GPU HDRI environment '%s' (%s)", slug, hdr_path.name)
-
-        self._check(
-            self.vfx.NvVFX_SetImage(self.fx_rel, b"SrcImage2", ctypes.byref(self._gpu_hdrs[slug])),
-            "Set Relight SrcImage2",
-        )
-        self._active_hdr_slug = slug
-        return True
+        if color != self._chroma_color:
+            buffer[:] = chroma_bgr(color)
+            self.upload_background(buffer)
+            self._chroma_color = color
 
     @staticmethod
     def _wrap_cpu_image(arr: np.ndarray) -> NvCVImage:
@@ -517,10 +548,15 @@ def preload_vfx_studio_session(
 class VFXStudioEngine:
     """Unified GPU stage sharing one AIGS matte across Relighting and Background Studio."""
 
-    def __init__(self, nvidia_dir: Path, gpu_id: int = 0) -> None:
+    def __init__(self, nvidia_dir: Path, gpu_id: int = 0, *, environments_dir: Path | None = None) -> None:
         self.nvidia_dir = nvidia_dir
         self.gpu_id = gpu_id
+        self.environments_dir = environments_dir or nvidia_dir.parent / ENVIRONMENTS_SUBDIR
         self._session: _NvVFXStudioSession | None = None
+        self._projection: _RelightPass | None = None
+        self._projection_failure: tuple | None = None
+        self._media: BackgroundMedia | None = None
+        self.background_fallback: str | None = None
         self._out_buf: np.ndarray | None = None
         self._orig_comp_buf: np.ndarray | None = None
         self._bg_buf: np.ndarray | None = None
@@ -536,7 +572,8 @@ class VFXStudioEngine:
         if not (vfxsdk_dir / "lib" / "libVideoFXLocal.so.1").is_file():
             return
         if preload_vfx_studio_session(
-            arsdk_dir=self.nvidia_dir / "arsdk", vfxsdk_dir=vfxsdk_dir, gpu_id=self.gpu_id
+            arsdk_dir=self.nvidia_dir / "arsdk", vfxsdk_dir=vfxsdk_dir, gpu_id=self.gpu_id,
+            environments_dir=self.environments_dir,
         ):
             with _VFX_PRELOAD_LOCK:
                 self._session = _PRELOADED_VFX_SESSION
@@ -549,6 +586,66 @@ class VFXStudioEngine:
     def relighting_available(self) -> bool:
         return self._session is not None and self._session.relighting_ready
 
+    def custom_background(
+        self, filename: str, frame: np.ndarray, strength: float, darkness: float
+    ) -> np.ndarray | None:
+        from frame_forge.effects.background_media import BackgroundMedia
+
+        if self._media is None:
+            self._media = BackgroundMedia(self.environments_dir)
+        height, width = frame.shape[:2]
+        return self._media.frame(filename, width, height, strength, darkness)
+
+    def release_background(self) -> None:
+        self._release_media()
+        if self._session is not None and self._projection is not None:
+            with self._session.lock:
+                self._session._select_device()
+                self._release_projection()
+        self._projection_failure = None
+
+    def _release_media(self) -> None:
+        if self._media is not None:
+            self._media.close()
+            self._media = None
+
+    def _release_projection(self) -> None:
+        if self._projection is not None:
+            self._projection.close()
+            self._projection = None
+        self._projection_failure = None
+
+    def _project_background(
+        self, sess: _NvVFXStudioSession, path: Path | None, pan: int, fov: int, gain: float, fg_gain: float
+    ) -> _RelightPass | None:
+        if not sess.relighting_ready:
+            self.background_fallback = "projection_unavailable"
+            return None
+        if path is None or not path.is_file():
+            self.background_fallback = "media_unavailable"
+            return None
+        key = (path, pan, fov, gain, sess.width, sess.height)
+        if self._projection_failure == key:
+            self.background_fallback = "projection_unavailable"
+            return None
+        try:
+            if self._projection is None:
+                self._projection = _RelightPass(sess, projection=True)
+            self._projection.bind_frames()
+            if not self._projection.bind_hdr(path):
+                self.background_fallback = "media_unavailable"
+                return None
+            self._projection.run(pan, fg_gain, fov_deg=fov, bg_gain=gain)
+            self._projection_failure = None
+            return self._projection
+        except RuntimeError as exc:
+            log.warning("HDRI projection failed (%s); using Bokeh Blur", exc)
+            sess.cudart.cudaStreamSynchronize(sess.stream)
+            self._release_projection()
+            self._projection_failure = key
+            self.background_fallback = "projection_unavailable"
+            return None
+
     def apply(
         self,
         bgr_frame: np.ndarray,
@@ -560,6 +657,12 @@ class VFXStudioEngine:
         chroma_color: str = DEFAULT_CHROMA_COLOR,
         hide_office_chair: bool = True,
         mask_precision: str = "quality",
+        background_asset: str = "",
+        background_hdri: str = "",
+        background_same_hdri: bool = True,
+        background_pan_deg: int = 0,
+        background_fov_deg: int = 60,
+        background_gain: float = 1.0,
         relight_enabled: bool = False,
         relight_alpha: float = 0.65,
         relight_hdr: str = DEFAULT_RELIGHT_HDR,
@@ -568,6 +671,19 @@ class VFXStudioEngine:
         strict: bool = False,
     ) -> np.ndarray:
         """Composite the selected background and optional Relighting with a shared AIGS matte."""
+        self.background_fallback = None
+        want_custom = blur_enabled and blur_mode == "custom"
+        want_projection = blur_enabled and blur_mode == "hdri"
+        if not want_custom:
+            self._release_media()
+        if not want_projection:
+            if self._projection is not None:
+                # The media decoder can remain open when switching to Custom Image / Video.
+                assert self._session is not None
+                with self._session.lock:
+                    self._session._select_device()
+                    self._release_projection()
+            self._projection_failure = None
         sess = self._session
         if sess is None or not sess.aigs_blur_ready:
             if strict and (blur_enabled or relight_enabled):
@@ -577,7 +693,7 @@ class VFXStudioEngine:
         want_background = bool(
             blur_enabled
             and (
-                blur_mode == "chroma" or blur_strength > 0.01
+                blur_mode in MEDIA_BACKGROUND_MODES or blur_mode == "chroma" or blur_strength > 0.01
                 or (blur_mode == "studio_dim" and studio_dim_darkness > 0.01)
             )
         )
@@ -589,6 +705,14 @@ class VFXStudioEngine:
 
         import cv2
         import numpy as np
+
+        from frame_forge.effects.background_media import style_background
+
+        custom = None
+        if want_custom:
+            custom = self.custom_background(background_asset, bgr_frame, blur_strength, studio_dim_darkness)
+            if custom is None:
+                self.background_fallback = "media_unavailable"
 
         with sess.lock:
             src = np.ascontiguousarray(bgr_frame)
@@ -620,29 +744,56 @@ class VFXStudioEngine:
                 # 1. Shared AI Green Screen matte (0.79 ms @ 1080p)
                 sess._check(sess.vfx.NvVFX_Run(sess.fx_aigs, 1), "Run AIGS")
 
-                # 2. Optional AI Video Relighting on foreground
-                ran_relight = False
-                hdr_ready = want_relight and sess._ensure_hdr_bound(relight_hdr)
-                if strict and want_relight and not hdr_ready:
-                    raise RuntimeError(f"Unable to load an HDR environment for '{relight_hdr}'")
-                if hdr_ready:
-                    pan_rad = float(math.radians(relight_pan_deg))
-                    fg_gain = float(relight_brightness)
-                    if abs(pan_rad - sess._last_pan_rad) > 1e-4:
-                        sess._check(sess.vfx.NvVFX_SetF32(sess.fx_rel, b"AnglePan", pan_rad), "Set AnglePan")
-                        sess._last_pan_rad = pan_rad
-                    if abs(fg_gain - sess._last_fg_gain) > 1e-4:
-                        sess._check(sess.vfx.NvVFX_SetF32(sess.fx_rel, b"FgGain", fg_gain), "Set FgGain")
-                        sess._last_fg_gain = fg_gain
-                    sess._check(sess.vfx.NvVFX_Run(sess.fx_rel, 1), "Run Relighting")
-                    ran_relight = True
+                # 2. Coupled projection can supply both outputs in one SDK run.
+                projection = None
+                if want_projection:
+                    hdr_dir, *legacy_dirs = sess.hdr_dirs
+                    if background_same_hdri:
+                        asset = resolve_relight_hdr_path(hdr_dir, relight_hdr, *legacy_dirs, fallback=False)
+                        path = asset[1] if asset else None
+                        pan = relight_pan_deg
+                    else:
+                        path = environment_asset_path(self.environments_dir, background_hdri, hdr=True)
+                        pan = background_pan_deg
+                    projection = self._project_background(
+                        sess, path, pan, background_fov_deg, background_gain, relight_brightness
+                    )
+
+                foreground = None
+                if want_relight and projection is not None and background_same_hdri:
+                    foreground = projection.foreground
+                elif want_relight and sess.relight is not None:
+                    hdr_dir, *legacy_dirs = sess.hdr_dirs
+                    asset = resolve_relight_hdr_path(hdr_dir, relight_hdr, *legacy_dirs)
+                    if asset and sess.relight.bind_hdr(asset[1]):
+                        sess.relight.run(relight_pan_deg, relight_brightness)
+                        foreground = sess.relight.foreground
+                    elif strict:
+                        raise RuntimeError(f"Unable to load an HDR environment for '{relight_hdr}'")
+                ran_relight = foreground is not None
 
                 # 3. Prepare the replacement background.
                 bg_gpu_ptr = ctypes.byref(sess.gpu_in)
-                if want_background and blur_mode == "chroma":
+                styled = None
+                if projection is not None:
+                    assert projection.projected is not None
+                    bg_gpu_ptr = ctypes.byref(projection.projected)
+                    if blur_strength > 0.01 or studio_dim_darkness > 0.01:
+                        cpu_bg = sess._wrap_cpu_image(self._bg_buf)
+                        sess.transfer_image(bg_gpu_ptr, ctypes.byref(cpu_bg), "Projected HDRI D2H")
+                        sess.cudart.cudaStreamSynchronize(sess.stream)
+                        styled = style_background(self._bg_buf, blur_strength, studio_dim_darkness)
+                        sess.upload_background(styled)
+                        bg_gpu_ptr = ctypes.byref(sess.gpu_bg_work)
+                elif custom is not None:
+                    sess.upload_background(custom)
+                    bg_gpu_ptr = ctypes.byref(sess.gpu_bg_work)
+                elif want_background and blur_mode == "chroma":
                     sess.upload_chroma_background(chroma_color, self._bg_buf)
                     bg_gpu_ptr = ctypes.byref(sess.gpu_bg_work)
                 elif want_background:
+                    if self.background_fallback:
+                        blur_strength = max(blur_strength, DEFAULT_BLUR_STRENGTH)
                     if blur_strength > 0.01:
                         s_val = float(blur_strength)
                         if abs(s_val - sess._last_blur_strength) > 1e-4:
@@ -679,7 +830,7 @@ class VFXStudioEngine:
                         bg_gpu_ptr = ctypes.byref(sess.gpu_bg_work)
 
                 # 4. GPU Matte Composite + optional smooth Relighting Alpha mix
-                fg_gpu_ptr = ctypes.byref(sess.gpu_relit_fg) if ran_relight else ctypes.byref(sess.gpu_in)
+                fg_gpu_ptr = ctypes.byref(foreground if foreground is not None else sess.gpu_in)
                 cpu_out = sess._wrap_cpu_image(self._out_buf)
 
                 if sess._has_gpu_composite:
@@ -764,9 +915,13 @@ class VFXStudioEngine:
             except Exception as exc:
                 if strict:
                     raise
+                if want_custom or want_projection:
+                    self.background_fallback = "full_frame_blur"
+                    log.warning("VFXStudioEngine frame failure (%s); using full-frame blur", exc)
+                    sess.cudart.cudaStreamSynchronize(sess.stream)
+                    return style_background(bgr_frame, max(blur_strength, DEFAULT_BLUR_STRENGTH))
                 log.warning("VFXStudioEngine frame failure (%s); returning input frame", exc)
                 return bgr_frame
 
     def close(self) -> None:
-        # Process singleton stays alive across pipeline source/preset restarts cleanly until exit.
-        pass
+        self.release_background()

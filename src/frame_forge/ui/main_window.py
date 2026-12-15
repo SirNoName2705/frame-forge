@@ -1018,7 +1018,6 @@ class MainWindow(QMainWindow):
             self._fill_combo(combo, existing, current, allow_empty=True)
 
     def _sync_ui(self, refresh_audio: bool = False) -> None:
-        self.background_card.reset_preview_mode()
         self.super_resolution_card.reset_preview_mode()
         self._sync_effect_cards()
         with QSignalBlocker(self.watchdog):
@@ -1447,7 +1446,11 @@ class MainWindow(QMainWindow):
         self.denoise_card.set_runtime(webcam, vsr, debug)
         self.eye_contact_card.set_runtime(caps.eye_contact_available is True, debug)
         self.background_card.set_runtime(
-            caps.blur_available is True, debug, vfx_available=caps.vfx_blur_available is True
+            caps.blur_available is True,
+            debug,
+            vfx_available=caps.vfx_blur_available is True,
+            projection_available=caps.relighting_available is True,
+            fallback=caps.background_fallback,
         )
         self.super_resolution_card.set_runtime(vsr, bool(vsr and compute >= (8, 0)), debug)
         for card, available, requirement in (
@@ -1497,9 +1500,15 @@ class MainWindow(QMainWindow):
         self._update_capabilities()
         self._update_scale()
         metrics = self.controller.get_metrics()
-        self.status.setText(
-            tr("{fps:.1f} FPS · GPU {gpu:.1f} ms").format(fps=metrics.capture_fps, gpu=metrics.gpu_stage_ms)
+        status = tr("{fps:.1f} FPS · GPU {gpu:.1f} ms").format(
+            fps=metrics.capture_fps, gpu=metrics.gpu_stage_ms
         )
+        fallback = self._last_capabilities.background_fallback
+        if fallback in ("media_unavailable", "projection_unavailable"):
+            status += " · " + tr("Bokeh Blur fallback")
+        elif fallback == "full_frame_blur":
+            status += " · " + tr("Full-frame blur fallback")
+        self.status.setText(status)
         camera_hint = tr("No physical camera detected. Connect a USB camera or select Sample Loop.")
         self.status.setToolTip(camera_hint if metrics.camera_missing else tr("GPU stage time includes transfers."))
         self._preview.set_source_message(camera_hint if metrics.camera_missing else "")

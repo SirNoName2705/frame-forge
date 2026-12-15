@@ -1338,13 +1338,42 @@ def test_environment_library_migrates_and_feeds_setup_and_pickers(tmp_path, monk
     monkeypatch.setattr(QDesktopServices, "openUrl", opened.append)
     try:
         relight.asset.set_value("studio_4k")
+        background.set_runtime(True, False, vfx_available=True, projection_available=True)
+        settings = EffectsSettings()
+        edits = []
+
+        def apply_background_edit(fields):
+            nonlocal settings
+            edits.append(fields)
+            settings = replace(settings, **fields).sanitized()
+            background.sync(settings)
+
+        background.changed.connect(apply_background_edit)
         background.mode.set_value("hdri", emit=True)
-        background.hdri.set_value("studio_4k")
-        assert relight.asset.get_value() == background.hdri.get_value() == "studio_4k"
+        assert not background.hdri.isEnabled() and not background.pan.isEnabled()
+        background.same_hdri.set_active(False, emit=True)
+        background.hdri.set_value("studio_4k.hdr", emit=True)
+        background.pan.set_value(-45, emit=True)
+        background.fov.set_value(75, emit=True)
+        background.bg_gain.set_value(120, emit=True)
+        assert relight.asset.get_value() == "studio_4k"
+        assert (settings.background_hdri, settings.background_pan_deg) == ("studio_4k.hdr", -45)
+        assert (settings.background_fov_deg, settings.background_gain) == (75, 1.2)
         background.mode.set_value("custom", emit=True)
         media_combo = background.media.findChild(QComboBox)
-        assert media_combo.count() == 1
-        assert media_combo.currentData() == background_image
+        assert media_combo.count() == 2
+        background.media.set_value(background_image.name, emit=True)
+        assert settings.background_asset == background_image.name
+        assert not background.media.property("forgeUnwired")
+        background.set_active(True, emit=True)
+        assert settings.blur_enabled and settings.blur_mode == "custom"
+        store = PresetStore(paths.presets_dir)
+        store.save(Preset(name="Media", effects=settings))
+        before = len(edits)
+        background.sync(store.load("Media").effects)
+        assert len(edits) == before and media_combo.currentData() == background_image.name
+        background.set_runtime(True, False, fallback="media_unavailable")
+        assert background._runtime_note.text() == tr("Background media is unavailable. Using Bokeh Blur.")
 
         for picker in (relight.asset, background.hdri, background.media):
             picker.open_folder_requested.emit()

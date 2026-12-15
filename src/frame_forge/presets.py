@@ -107,9 +107,13 @@ BLUR_MODE_CHOICES: tuple[tuple[str, str], ...] = (
     ("bokeh", "Bokeh Blur"),
     ("studio_dim", "Studio Dim (Dark + Blur)"),
     ("chroma", "Chroma Key (Green Screen)"),
+    ("custom", "Custom Image / Video"),
+    ("hdri", "3D Projected HDRI"),
 )
 
 DEFAULT_CHROMA_COLOR = "#00FF00"
+DEFAULT_BLUR_STRENGTH = 0.65
+MEDIA_BACKGROUND_MODES = frozenset({"custom", "hdri"})
 
 DEFAULT_RELIGHT_HDR = "glasshouse"
 
@@ -210,14 +214,16 @@ def list_installed_relight_hdrs(*directories: Path) -> dict[str, tuple[str, Path
 
 
 def resolve_relight_hdr_path(
-    hdr_dir: Path, hdr_slug: str, *legacy_dirs: Path
+    hdr_dir: Path, hdr_slug: str, *legacy_dirs: Path, fallback: bool = True
 ) -> tuple[str, Path] | None:
     """Prefer the selected HDRI in the shared library, then try older libraries."""
     directories = (hdr_dir, *legacy_dirs)
     installed = list_installed_relight_hdrs(*directories)
-    for slug in (hdr_slug, DEFAULT_RELIGHT_HDR):
+    for slug in (hdr_slug, DEFAULT_RELIGHT_HDR) if fallback else (hdr_slug,):
         if slug in installed:
             return slug, installed[slug][1]
+    if not fallback:
+        return None
 
     slug = DEFAULT_RELIGHT_HDR
     candidates = [
@@ -245,11 +251,17 @@ class EffectsSettings:
     eye_size_sensitivity: int = 3
     blur_enabled: bool = False
     blur_mode: str = "bokeh"
-    blur_strength: float = 0.65
+    blur_strength: float = DEFAULT_BLUR_STRENGTH
     studio_dim_darkness: float = 0.45
     chroma_color: str = DEFAULT_CHROMA_COLOR
     hide_office_chair: bool = True
     mask_precision: str = "quality"
+    background_asset: str = ""
+    background_hdri: str = ""
+    background_same_hdri: bool = True
+    background_pan_deg: int = 0
+    background_fov_deg: int = 60
+    background_gain: float = 1.0
     relight_enabled: bool = False
     relight_alpha: float = 0.65
     relight_hdr: str = DEFAULT_RELIGHT_HDR
@@ -305,6 +317,12 @@ class EffectsSettings:
             mask_precision=(
                 self.mask_precision if self.mask_precision in ("quality", "performance") else "quality"
             ),
+            background_asset=str(self.background_asset or ""),
+            background_hdri=str(self.background_hdri or ""),
+            background_same_hdri=bool(self.background_same_hdri),
+            background_pan_deg=clamp_int(self.background_pan_deg, -180, 180),
+            background_fov_deg=clamp_int(self.background_fov_deg, 35, 90),
+            background_gain=clamp_float(self.background_gain, 0.5, 2.0),
             relight_enabled=bool(self.relight_enabled),
             relight_alpha=clamp_float(self.relight_alpha, 0.0, 1.0),
             relight_hdr=normalize_relight_hdr_slug(self.relight_hdr),

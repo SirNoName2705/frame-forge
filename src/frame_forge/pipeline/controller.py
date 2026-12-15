@@ -166,6 +166,7 @@ class PipelineController:
             gpu_id=config.gpu_id,
             initial_settings=self._preset.effects,
             output_size=self._output_size,
+            environments_dir=config.paths.environments_dir,
         )
         self.v4l2_controller = V4L2Controller(device=config.camera_device)
 
@@ -618,6 +619,7 @@ class PipelineController:
                     source.close()
             finally:
                 self.effect_chain.release_vsr()
+                self.effect_chain.release_background()
                 with self._state_lock:
                     self._active_source = None
 

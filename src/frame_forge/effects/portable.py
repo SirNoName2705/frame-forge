@@ -40,7 +40,8 @@ class PortableBackground:
         return self._net is not None
 
     def apply(self, bgr_frame: np.ndarray, *, enabled: bool, strength: float, mode: str,
-              studio_dim_darkness: float, chroma_color: str = DEFAULT_CHROMA_COLOR) -> np.ndarray:
+              studio_dim_darkness: float, chroma_color: str = DEFAULT_CHROMA_COLOR,
+              replacement: np.ndarray | None = None) -> np.ndarray:
         if not enabled or (strength <= 0.01 and mode == "bokeh"):
             return bgr_frame
         with self._lock:
@@ -66,7 +67,7 @@ class PortableBackground:
                     self._reuse_next = self._alternate
                 alpha = guided_upsample(matte, small, bgr_frame)
                 return composite_background(
-                    bgr_frame, alpha, strength, mode, studio_dim_darkness, chroma_color
+                    bgr_frame, alpha, strength, mode, studio_dim_darkness, chroma_color, replacement
                 )
             except cv2.error as exc:
                 log.warning("CPU background disabled after inference error: %s", exc)
