@@ -38,6 +38,8 @@ def apply_eye_contact_settings(
         enabled=cfg.eye_contact_enabled,
         alpha=cfg.eye_contact_alpha,
         lookaway=cfg.eye_contact_lookaway,
+        multi_person=cfg.eye_contact_multi_person,
+        eye_size_sensitivity=cfg.eye_size_sensitivity,
         strict=strict,
     )
 

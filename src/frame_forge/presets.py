@@ -233,6 +233,7 @@ class EffectsSettings:
     eye_contact_enabled: bool = False
     eye_contact_alpha: float = 1.0
     eye_contact_lookaway: bool = True
+    eye_contact_multi_person: bool = False
     eye_contact_mic_gate: bool = False
     eye_contact_mic_source: str = ""
     eye_contact_mic_threshold_db: float = -38.0
@@ -279,6 +280,7 @@ class EffectsSettings:
             eye_contact_enabled=bool(self.eye_contact_enabled),
             eye_contact_alpha=clamp_float(self.eye_contact_alpha, 0.0, 1.0),
             eye_contact_lookaway=bool(self.eye_contact_lookaway),
+            eye_contact_multi_person=bool(self.eye_contact_multi_person),
             eye_contact_mic_gate=bool(self.eye_contact_mic_gate),
             eye_contact_mic_source=str(self.eye_contact_mic_source).strip(),
             eye_contact_mic_threshold_db=clamp_float(self.eye_contact_mic_threshold_db, -80.0, 0.0),

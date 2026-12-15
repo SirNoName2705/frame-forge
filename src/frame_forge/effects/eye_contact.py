@@ -21,6 +21,8 @@ NVCV_U8 = 1
 NVCV_CHUNKY = 0
 NVCV_CPU = 0
 NVCV_GPU = 1
+LANDMARK_COUNT = 68
+MAX_FACES = 8
 
 
 class NvCVImage(ctypes.Structure):
@@ -83,9 +85,11 @@ class NvAR_BBoxes(ctypes.Structure):
 class _NvARGazeSession:
     """Low-level ctypes session holding a loaded GazeRedirection NvAR_FeatureHandle on GPU."""
 
-    def __init__(self, arsdk_dir: Path, gpu_id: int = 0) -> None:
-        self.arsdk_dir = arsdk_dir
+    def __init__(
+        self, arsdk_dir: Path, gpu_id: int = 0, *, multi_person: bool = False, eye_size_sensitivity: int = 3
+    ) -> None:
         self.gpu_id = gpu_id
+        self.multi_person = multi_person
         self.stream = ctypes.c_void_p()
         self.handle = ctypes.c_void_p()
         self.gpu_in = NvCVImage()
@@ -94,19 +98,20 @@ class _NvARGazeSession:
         self.width = 0
         self.height = 0
         self._lookaway_enabled = True
-        self._eye_sensitivity = 3
+        self._eye_sensitivity = eye_size_sensitivity
         self._closed = False
 
         # Output buffers kept alive for the lifetime of handle
-        self._landmarks = (NvAR_Point2f * 68)()
-        self._gaze_out_landmarks = (NvAR_Point2f * 12)()
-        self._landmarks_conf = (ctypes.c_float * 68)()
-        self._gaze_angles = (ctypes.c_float * 2)()
-        self._head_trans = (ctypes.c_float * 3)()
-        self._head_pose = (NvAR_Quaternion * 1)()
-        self._gaze_dir = (NvAR_Point3f * 2)()
-        self._bbox_rects = (NvAR_Rect * 1)()
-        self._bboxes = NvAR_BBoxes(boxes=self._bbox_rects, num_boxes=1, max_boxes=1)
+        capacity = MAX_FACES if multi_person else 1
+        self._landmarks = (NvAR_Point2f * (LANDMARK_COUNT * capacity))()
+        self._gaze_out_landmarks = (NvAR_Point2f * (12 * capacity))()
+        self._landmarks_conf = (ctypes.c_float * (LANDMARK_COUNT * capacity))()
+        self._gaze_angles = (ctypes.c_float * (2 * capacity))()
+        self._head_trans = (ctypes.c_float * (3 * capacity))()
+        self._head_pose = (NvAR_Quaternion * capacity)()
+        self._gaze_dir = (NvAR_Point3f * (2 * capacity))()
+        self._bbox_rects = (NvAR_Rect * capacity)()
+        self._bboxes = NvAR_BBoxes(boxes=self._bbox_rects, num_boxes=0, max_boxes=capacity)
 
         lib_dir = arsdk_dir / "lib"
         models_dir = lib_dir / "models"
@@ -134,19 +139,32 @@ class _NvARGazeSession:
         self.nvar = ctypes.CDLL(str(nvar_path), mode=ctypes.RTLD_GLOBAL)
         self._bind_signatures()
 
+        try:
+            self._load(models_dir)
+        except BaseException:
+            self.close()
+            raise
+
+    def _load(self, models_dir: Path) -> None:
         self.nvar.NvAR_ConfigureLogger(1, b"stderr", None, None)
         self._check(self.nvar.NvAR_CudaStreamCreate(ctypes.byref(self.stream)), "NvAR_CudaStreamCreate")
         self._check(self.nvar.NvAR_Create(b"GazeRedirection", ctypes.byref(self.handle)), "NvAR_Create")
 
-        self._check(self.nvar.NvAR_SetS32(self.handle, b"NvAR_Parameter_Config_GPU", gpu_id), "Set GPU")
+        self._check(self.nvar.NvAR_SetS32(self.handle, b"NvAR_Parameter_Config_GPU", self.gpu_id), "Set GPU")
         self._check(
             self.nvar.NvAR_SetString(self.handle, b"NvAR_Parameter_Config_ModelDir", str(models_dir).encode()),
             "Set ModelDir",
         )
-        self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_Landmarks_Size", 68), "Landmarks_Size")
+        self._check(
+            self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_Landmarks_Size", LANDMARK_COUNT),
+            "Landmarks_Size",
+        )
         self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_Temporal", 0xFFFFFFFF), "Temporal")
         self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_GazeRedirect", 1), "GazeRedirect")
-        self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_MultiPerson", 0), "MultiPerson")
+        self._check(
+            self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_MultiPerson", int(self.multi_person)),
+            "MultiPerson",
+        )
         self._check(self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_EnableLookAway", 1), "EnableLookAway")
         # LookAwayIntervalMin / LookAwayIntervalRange are measured in frames (1..600), not seconds (BL-0017):
         # 120 + [0..210] frames @ 30 FPS -> natural micro-break every ~4.0..11.0 seconds with subtle <=4 deg offset.
@@ -181,13 +199,9 @@ class _NvARGazeSession:
         ):
             self._check(self.nvar.NvAR_SetF32(self.handle, high_param, 35.0), high_param.decode())
 
-        try:
-            require_free_vram(self.cudart, self.gpu_id, AR_MIN_FREE_VRAM, "NvAR_Load GazeRedirection")
-            self._check(self.nvar.NvAR_Load(self.handle), "NvAR_Load")
-            self._bind_static_outputs()
-        except BaseException:
-            self.close()
-            raise
+        require_free_vram(self.cudart, self.gpu_id, AR_MIN_FREE_VRAM, "NvAR_Load GazeRedirection")
+        self._check(self.nvar.NvAR_Load(self.handle), "NvAR_Load")
+        self._bind_static_outputs()
 
     def _bind_signatures(self) -> None:
         self.nvcv.NvCV_GetErrorStringFromCode.argtypes = [ctypes.c_int]
@@ -272,19 +286,19 @@ class _NvARGazeSession:
         )
         self._check(
             self.nvar.NvAR_SetF32Array(
-                self.handle, b"NvAR_Parameter_Output_LandmarksConfidence", self._landmarks_conf, 68
+                self.handle, b"NvAR_Parameter_Output_LandmarksConfidence", self._landmarks_conf, len(self._landmarks_conf)
             ),
             "Output_LandmarksConfidence",
         )
         self._check(
             self.nvar.NvAR_SetF32Array(
-                self.handle, b"NvAR_Parameter_Output_OutputGazeVector", self._gaze_angles, 2
+                self.handle, b"NvAR_Parameter_Output_OutputGazeVector", self._gaze_angles, len(self._gaze_angles)
             ),
             "Output_OutputGazeVector",
         )
         self._check(
             self.nvar.NvAR_SetF32Array(
-                self.handle, b"NvAR_Parameter_Output_OutputHeadTranslation", self._head_trans, 3
+                self.handle, b"NvAR_Parameter_Output_OutputHeadTranslation", self._head_trans, len(self._head_trans)
             ),
             "Output_OutputHeadTranslation",
         )
@@ -353,6 +367,15 @@ class _NvARGazeSession:
         if status == 0:
             self._lookaway_enabled = enabled
 
+    def set_eye_size_sensitivity(self, value: int) -> None:
+        if value == self._eye_sensitivity:
+            return
+        self._check(
+            self.nvar.NvAR_SetU32(self.handle, b"NvAR_Parameter_Config_EyeSizeSensitivity", value),
+            "EyeSizeSensitivity",
+        )
+        self._eye_sensitivity = value
+
     def run_bgr_ptr(self, in_ptr: int, in_pitch: int, out_ptr: int, out_pitch: int, width: int, height: int) -> None:
         self.cudart.cudaSetDevice(self.gpu_id)
         self.ensure_dimensions(width, height)
@@ -415,13 +438,13 @@ class _NvARGazeSession:
 
 
 _PRELOADED_SESSION: _NvARGazeSession | None = None
-_PRELOAD_LOCK = threading.Lock()
+_SESSION_LOCK = threading.Lock()
 
 
 def preload_eye_contact_session(arsdk_dir: Path, gpu_id: int = 0) -> bool:
     """Pre-load libnvARPose GazeRedirection BEFORE numpy/cv2 imports (avoids -30 symbol clash)."""
     global _PRELOADED_SESSION
-    with _PRELOAD_LOCK:
+    with _SESSION_LOCK:
         if _PRELOADED_SESSION is not None and not _PRELOADED_SESSION._closed:
             return True
         if not (arsdk_dir / "lib").is_dir():
@@ -442,32 +465,13 @@ class EyeContactEffect:
     def __init__(self, arsdk_dir: Path, gpu_id: int = 0) -> None:
         self.arsdk_dir = arsdk_dir
         self.gpu_id = gpu_id
-        self._session: _NvARGazeSession | None = None
         self._out_buf: np.ndarray | None = None
-        self._lock = threading.Lock()
-        self._attach_or_init()
-
-    def _attach_or_init(self) -> None:
-        global _PRELOADED_SESSION
-        with _PRELOAD_LOCK:
-            if _PRELOADED_SESSION is not None and not _PRELOADED_SESSION._closed:
-                self._session = _PRELOADED_SESSION
-                return
-        if not (self.arsdk_dir / "lib").is_dir():
-            log.info("Eye Contact SDK absent at %s; running in pass-through fallback mode", self.arsdk_dir)
-            return
-        try:
-            self._session = _NvARGazeSession(arsdk_dir=self.arsdk_dir, gpu_id=self.gpu_id)
-            with _PRELOAD_LOCK:
-                _PRELOADED_SESSION = self._session
-            log.info("Initialized Eye Contact session on GPU %d", self.gpu_id)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("Eye Contact unavailable (%s); falling back to pass-through", exc)
-            self._session = None
+        preload_eye_contact_session(arsdk_dir=arsdk_dir, gpu_id=gpu_id)
 
     @property
     def is_available(self) -> bool:
-        return self._session is not None and not self._session._closed
+        session = _PRELOADED_SESSION
+        return session is not None and not session._closed
 
     def apply(
         self,
@@ -476,6 +480,8 @@ class EyeContactEffect:
         alpha: float = 1.0,
         lookaway: bool = True,
         *,
+        multi_person: bool = False,
+        eye_size_sensitivity: int = 3,
         strict: bool = False,
     ) -> np.ndarray:
         """Apply GazeRedirection and blend smoothly by alpha in [0.0, 1.0]."""
@@ -485,8 +491,9 @@ class EyeContactEffect:
         import cv2
         import numpy as np
 
-        with self._lock:
-            session = self._session
+        global _PRELOADED_SESSION
+        with _SESSION_LOCK:
+            session = _PRELOADED_SESSION
             if session is None or session._closed:
                 if strict:
                     raise RuntimeError("NVIDIA Eye Contact is unavailable")
@@ -498,6 +505,17 @@ class EyeContactEffect:
                 self._out_buf = np.empty_like(src)
 
             try:
+                # The SDK chooses the multi-person implementation when the handle is loaded.
+                if session.multi_person != multi_person:
+                    replacement = _NvARGazeSession(
+                        self.arsdk_dir,
+                        self.gpu_id,
+                        multi_person=multi_person,
+                        eye_size_sensitivity=eye_size_sensitivity,
+                    )
+                    session.close()
+                    session = _PRELOADED_SESSION = replacement
+                session.set_eye_size_sensitivity(eye_size_sensitivity)
                 session.set_lookaway(lookaway)
                 session.run_bgr_ptr(
                     in_ptr=src.ctypes.data,

@@ -7,12 +7,7 @@ from frame_forge.devices.audio_hooks import clean_pipewire_device_label
 from frame_forge.presets import EffectsSettings
 from frame_forge.ui.cards.base import EffectCard
 from frame_forge.ui.i18n import UiText, tr
-from frame_forge.ui.widgets import (
-    ForgeChoiceRow,
-    ForgeSliderRow,
-    ForgeToggle,
-    apply_feature_availability,
-)
+from frame_forge.ui.widgets import ForgeChoiceRow, apply_feature_availability
 
 
 class EyeContactCard(EffectCard):
@@ -29,12 +24,12 @@ class EyeContactCard(EffectCard):
             "eye_contact_alpha", tr("Eye Contact strength"), 0, 100, factor=100, suffix="%"
         )
         self.lookaway = self.toggle("eye_contact_lookaway", tr("Allow natural lookaway"))
-        self.multi_person = ForgeToggle(tr("Multi-person mode"), backend_wired=False)
-        self.add_widget(self.multi_person)
-        self.sensitivity = ForgeSliderRow(
-            tr("Eye region sensitivity"), 2, 6, 3, backend_wired=False
+        self.multi_person = self.toggle("eye_contact_multi_person", tr("Multi-person mode"))
+        self.multi_person.set_backend_wired(True)
+        self.sensitivity = self.slider(
+            "eye_size_sensitivity", tr("Eye region sensitivity"), 2, 6, advanced=True
         )
-        self.add_advanced_widget(self.sensitivity)
+        self.sensitivity.set_backend_wired(True)
         gate = self.toggle(
             "eye_contact_mic_gate", tr("Only while I am speaking (Mic Gate)"), advanced=True
         )
@@ -66,6 +61,8 @@ class EyeContactCard(EffectCard):
         self._live_controls = (
             self.strength,
             self.lookaway,
+            self.multi_person,
+            self.sensitivity,
             gate,
             self.mic_source,
             self.mic_level,
@@ -74,18 +71,10 @@ class EyeContactCard(EffectCard):
             ramp,
         )
         self._mic_choices: list[tuple[UiText, str]] = [(tr("System Default Microphone"), "")]
-        self._sensitivity_preset: int | None = None
 
     def sync(self, settings: EffectsSettings) -> None:
         super().sync(settings)
         self._sync_mics(settings.eye_contact_mic_source)
-        if self._sensitivity_preset != settings.eye_size_sensitivity:
-            self._sensitivity_preset = settings.eye_size_sensitivity
-            self.sensitivity.set_value(settings.eye_size_sensitivity)
-
-    def reset_preview(self) -> None:
-        self._sensitivity_preset = None
-        self.multi_person.set_active(False)
 
     def set_mic_sources(self, sources) -> None:
         self._mic_choices = [(tr("System Default Microphone"), "")]

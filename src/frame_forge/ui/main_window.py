@@ -1018,7 +1018,6 @@ class MainWindow(QMainWindow):
             self._fill_combo(combo, existing, current, allow_empty=True)
 
     def _sync_ui(self, refresh_audio: bool = False) -> None:
-        self.eye_contact_card.reset_preview()
         self.background_card.reset_preview_mode()
         self.super_resolution_card.reset_preview_mode()
         self._sync_effect_cards()
