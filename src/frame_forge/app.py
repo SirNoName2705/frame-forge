@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from frame_forge.config import load_runtime_config
+from frame_forge.config import is_docker_container, load_runtime_config
 from frame_forge.effects.eye_contact import preload_eye_contact_session
 from frame_forge.effects.vfx_studio import preload_vfx_studio_session
 from frame_forge.logger import get_log_file_path, get_logger
@@ -213,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not args.headless:
-        if Path("/.dockerenv").exists() and not os.environ.get("DISPLAY"):
+        if is_docker_container() and not os.environ.get("DISPLAY"):
             runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
             socket = runtime / (os.environ.get("WAYLAND_DISPLAY") or "wayland-0")
             platforms = os.environ.get("QT_QPA_PLATFORM", "").split(";")

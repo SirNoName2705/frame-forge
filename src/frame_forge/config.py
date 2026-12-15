@@ -21,6 +21,10 @@ MAX_SAFE_FOCUS_ABSOLUTE = 850
 NGC_KEY_ENV_VARS = ("NGC_CLI_API_KEY", "NGC_API_KEY")
 
 
+def is_docker_container() -> bool:
+    return Path("/.dockerenv").exists()
+
+
 def detect_portable_root() -> Path | None:
     """Return repository / portable checkout root if running from one, else None."""
     pkg_root = Path(__file__).resolve().parents[2]

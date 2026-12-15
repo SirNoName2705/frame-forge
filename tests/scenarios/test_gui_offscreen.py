@@ -131,9 +131,14 @@ def _find_button(window: QWidget, label: str) -> QPushButton:
     return next(btn for btn in window.findChildren(QPushButton) if btn.text() == label)
 
 
-@pytest.mark.parametrize(("language", "effects"), [("en", "Effects"), ("de", "Effekte")])
-def test_main_window_offscreen_construct_apply_close(tmp_path, monkeypatch, language, effects) -> None:
+@pytest.mark.parametrize(("language", "effects", "in_docker"), [
+    ("en", "Effects", False), ("de", "Effekte", True),
+])
+def test_main_window_offscreen_construct_apply_close(
+    tmp_path, monkeypatch, language, effects, in_docker,
+) -> None:
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
+    monkeypatch.setattr("frame_forge.ui.main_window.is_docker_container", lambda: in_docker)
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(local_dir_override=tmp_path / "local")
@@ -144,6 +149,7 @@ def test_main_window_offscreen_construct_apply_close(tmp_path, monkeypatch, lang
     window = MainWindow(config, store, preset)
     assert window.mirror_preview.text() == tr("⇄ Mirror")
     assert effects in [window.tabs.tabText(i) for i in range(window.tabs.count())]
+    assert window.tabs.isTabVisible(window.tabs.indexOf(window._models_setup_tab)) is not in_docker
     assert window.tabs.tabText(window.tabs.count() - 1) == {"en": "Settings", "de": "Einstellungen"}[language]
     for card in (window.relight_card, window.effect_cards["image_tune"]):
         assert card.isAncestorOf(_find_button(card, tr("Restore Defaults")))
@@ -1401,6 +1407,7 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
     monkeypatch.delenv("NGC_CLI_API_KEY", raising=False)
     monkeypatch.delenv("NGC_API_KEY", raising=False)
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
+    monkeypatch.setattr("frame_forge.ui.main_window.is_docker_container", lambda: False)
     monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda index: ("Test RTX", (8, 9)))
     restart_prompt = Mock(return_value=False)
     monkeypatch.setattr("frame_forge.ui.models_setup.prompt_restart", restart_prompt)
@@ -1428,6 +1435,15 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
             "Eye Contact && AR",
             "Audio Effects (AFX)",
         ]
+        assert {family: {card.spec.ngc_feature_id for card in tab.cards_by_id.values()}
+                for family, tab in panel.sdk_tabs.items()} == {
+            "vfx": {
+                "nvvfxbackgroundblur", "nvvfxrelighting", "nvvfxdenoising", "nvvfxupscale",
+                "nvvfxvideosuperres", "nvvfxvideoframegeneration", "nvvfxtruehdr",
+            },
+            "ar": {"nvargazeredirection"},
+            "afx": {"studio_voice", "denoiser", "dereverb", "dereverb_denoiser", "superres"},
+        }
         assert not any(
             edit.echoMode() == QLineEdit.EchoMode.Password
             for edit in panel.findChildren(QLineEdit)
@@ -1565,6 +1581,7 @@ def test_portable_model_setup_progress_and_outcomes(
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
+    monkeypatch.setattr("frame_forge.ui.main_window.is_docker_container", lambda: False)
     monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda index: ("", None))
     monkeypatch.setattr("frame_forge.effects.portable.valid_model", Path.is_file)
     monkeypatch.setattr("frame_forge.effects.portable.cv2.dnn.readNetFromONNX", Mock(return_value=Mock()))

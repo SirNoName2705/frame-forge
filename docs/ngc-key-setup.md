@@ -52,6 +52,8 @@ Choose whichever workflow you prefer:
 3. For an audio model, open **Audio Effects (AFX)** and click **Download Feature** on the desired card. This installs the SDK core and the selected feature's models under `local/nvidia/afxsdk/`. **Install SDK Core Only** installs just the shared prerequisites and core.
 4. After installing AR or VFX libraries, restart Frame Forge when prompted to activate them.
 
+In Docker, the desktop app hides the setup tab. Provision the models on the host and make the resulting NVIDIA directory available to the container.
+
 <!-- Optional screenshot slot 3: drop screenshot at docs/images/ngc-step-3-models-setup-tab.png and uncomment the line below -->
 <!-- ![Step 3 — Paste NGC key in Frame Forge's Models & Setup tab](images/ngc-step-3-models-setup-tab.png) -->
 

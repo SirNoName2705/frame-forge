@@ -273,7 +273,7 @@ install_native_models() {
         fi
         options+=(--install-ngc-cli)
     fi
-    ask "[1] Recommended Video Effects + Eye Contact (default)  [2] Video Effects only  [3] All VFX + AR features  [4] SDK cores only"
+    ask "[1] Recommended Video Effects + Eye Contact (default)  [2] Video Effects only  [3] All VFX + AR packages supported by Frame Forge  [4] SDK cores only"
     case $answer in
         ""|1) ;;
         2) options+=(--ar-features none) ;;

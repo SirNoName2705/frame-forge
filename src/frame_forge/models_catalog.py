@@ -90,20 +90,10 @@ CPU_BACKGROUND_SPEC = FeaturePackageSpec(
     pipeline_integrated=True,
 )
 
+# Frame Forge's public feature whitelist, shared by Models & Setup and the installer.
 FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
     CPU_BACKGROUND_SPEC,
     # --- Video Effects (VFX 1.3.0.0) ---
-    FeaturePackageSpec(
-        id="vfx_greenscreen",
-        family="vfx",
-        title="AI Green Screen (Foreground Segmentation)",
-        description="Real-time GPU person segmentation mask used by Background Blur, Studio Dim, and AI Relighting.",
-        ngc_feature_id="nvvfxgreenscreen",
-        auto_dependencies=(),
-        model_globs=("AIGS_288x512_{sm}_m*.engine.trtpkg",),
-        recommended=True,
-        pipeline_integrated=True,
-    ),
     FeaturePackageSpec(
         id="vfx_background_blur",
         family="vfx",
@@ -130,17 +120,6 @@ FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
         pipeline_integrated=True,
     ),
     FeaturePackageSpec(
-        id="vfx_aigs_relighting",
-        family="vfx",
-        title="Combined AI Green Screen + Relighting",
-        description="Fused segmentation and relighting SDK plugin.",
-        ngc_feature_id="nvvfxaigsrelighting",
-        auto_dependencies=(),
-        model_globs=(),
-        recommended=False,
-        pipeline_integrated=False,
-    ),
-    FeaturePackageSpec(
         id="vfx_denoising",
         family="vfx",
         title="Video Denoising",
@@ -150,17 +129,6 @@ FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
         model_globs=("Denoise-con-{sm}.engine.trtpkg", "Denoise-agg-{sm}.engine.trtpkg"),
         recommended=False,
         pipeline_integrated=True,
-    ),
-    FeaturePackageSpec(
-        id="vfx_artifact_reduction",
-        family="vfx",
-        title="Artifact Reduction",
-        description="Reduces compression blockiness on low-bitrate webcam streams.",
-        ngc_feature_id="nvvfxartifactreduction",
-        auto_dependencies=(),
-        model_globs=(),
-        recommended=False,
-        pipeline_integrated=False,
     ),
     FeaturePackageSpec(
         id="vfx_upscale",
@@ -206,17 +174,6 @@ FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
         recommended=False,
         pipeline_integrated=False,
     ),
-    FeaturePackageSpec(
-        id="vfx_transfer",
-        family="vfx",
-        title="Visual Appearance Transfer",
-        description="Experimental Maxine VFX transfer feature package.",
-        ngc_feature_id="nvvfxtransfer",
-        auto_dependencies=(),
-        model_globs=(),
-        recommended=False,
-        pipeline_integrated=False,
-    ),
     # --- Eye Contact & Augmented Reality (AR 1.2.0.0) ---
     FeaturePackageSpec(
         id="ar_gaze_redirection",
@@ -231,80 +188,6 @@ FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
         ),
         recommended=True,
         pipeline_integrated=True,
-    ),
-    FeaturePackageSpec(
-        id="ar_face_box_detection",
-        family="ar",
-        title="Face Box Detection",
-        description="GPU face bounding-box detector (automatically installed with Eye Contact).",
-        ngc_feature_id="nvarfaceboxdetection",
-        auto_dependencies=(),
-        model_globs=(
-            "face_detection_multiprofile_{sm}.engine.trtpkg",
-            "face_and_landmark_detector_119_fp32_{sm}.engine.trtpkg",
-        ),
-        recommended=False,
-        pipeline_integrated=False,
-    ),
-    FeaturePackageSpec(
-        id="ar_landmark_detection",
-        family="ar",
-        title="Face Landmark Tracking",
-        description="68/126-point facial landmark tracker (automatically installed with Eye Contact).",
-        ngc_feature_id="nvarlandmarkdetection",
-        auto_dependencies=("nvarfaceboxdetection",),
-        model_globs=(
-            "faceland_fp16_multiprofile_68_mode0_{sm}.engine.trtpkg",
-            "faceland_fp16_multiprofile_68_mode1_{sm}.engine.trtpkg",
-            "faceland_fp16_multiprofile_126_mode0_{sm}.engine.trtpkg",
-            "faceland_fp16_multiprofile_126_mode1_{sm}.engine.trtpkg",
-        ),
-        recommended=False,
-        pipeline_integrated=False,
-    ),
-    FeaturePackageSpec(
-        id="ar_face_expressions",
-        family="ar",
-        title="Face Expression Estimation",
-        description="3D blendshape facial expression estimation from webcam video.",
-        ngc_feature_id="nvarfaceexpressions",
-        auto_dependencies=("nvarfaceboxdetection", "nvarlandmarkdetection"),
-        model_globs=(),
-        recommended=False,
-        pipeline_integrated=False,
-    ),
-    FeaturePackageSpec(
-        id="ar_body_detection",
-        family="ar",
-        title="Body Bounding-Box Detection",
-        description="Multi-person body bounding-box detection on GPU.",
-        ngc_feature_id="nvarbodydetection",
-        auto_dependencies=(),
-        model_globs=(),
-        recommended=False,
-        pipeline_integrated=False,
-    ),
-    FeaturePackageSpec(
-        id="ar_body_pose",
-        family="ar",
-        title="2D / 3D Body Pose Estimation",
-        description="Skeletal keypoint tracking from monocular video.",
-        ngc_feature_id="nvarbodyposeestimation",
-        auto_dependencies=("nvarbodydetection",),
-        model_globs=(),
-        recommended=False,
-        pipeline_integrated=False,
-    ),
-    FeaturePackageSpec(
-        id="ar_lip_sync",
-        family="ar",
-        title="AI Lip Sync",
-        description="Audio-driven lip movement synchronization.",
-        ngc_feature_id="nvarlipsync",
-        auto_dependencies=(),
-        model_globs=(),
-        recommended=False,
-        pipeline_integrated=False,
     ),
     # --- Audio Effects (AFX 3.0.0) ---
     FeaturePackageSpec(
@@ -362,14 +245,48 @@ FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
         recommended=False,
         pipeline_integrated=False,
     ),
+)
+
+# Dependency packages are installed with the public features that require them.
+_DEPENDENCY_PACKAGES: tuple[FeaturePackageSpec, ...] = (
     FeaturePackageSpec(
-        id="afx_speaker_focus",
-        family="afx",
-        title="Speaker Focus",
-        description="Isolates the primary speaker while attenuating secondary background voices.",
-        ngc_feature_id="speaker_focus",
+        id="vfx_greenscreen",
+        family="vfx",
+        title="AI Green Screen (Foreground Segmentation)",
+        description="Real-time GPU person segmentation mask used by Background Blur, Studio Dim, and AI Relighting.",
+        ngc_feature_id="nvvfxgreenscreen",
         auto_dependencies=(),
-        model_globs=(),
+        model_globs=("AIGS_288x512_{sm}_m*.engine.trtpkg",),
+        recommended=False,
+        pipeline_integrated=True,
+    ),
+    FeaturePackageSpec(
+        id="ar_face_box_detection",
+        family="ar",
+        title="Face Box Detection",
+        description="GPU face bounding-box detector (automatically installed with Eye Contact).",
+        ngc_feature_id="nvarfaceboxdetection",
+        auto_dependencies=(),
+        model_globs=(
+            "face_detection_multiprofile_{sm}.engine.trtpkg",
+            "face_and_landmark_detector_119_fp32_{sm}.engine.trtpkg",
+        ),
+        recommended=False,
+        pipeline_integrated=False,
+    ),
+    FeaturePackageSpec(
+        id="ar_landmark_detection",
+        family="ar",
+        title="Face Landmark Tracking",
+        description="68/126-point facial landmark tracker (automatically installed with Eye Contact).",
+        ngc_feature_id="nvarlandmarkdetection",
+        auto_dependencies=("nvarfaceboxdetection",),
+        model_globs=(
+            "faceland_fp16_multiprofile_68_mode0_{sm}.engine.trtpkg",
+            "faceland_fp16_multiprofile_68_mode1_{sm}.engine.trtpkg",
+            "faceland_fp16_multiprofile_126_mode0_{sm}.engine.trtpkg",
+            "faceland_fp16_multiprofile_126_mode1_{sm}.engine.trtpkg",
+        ),
         recommended=False,
         pipeline_integrated=False,
     ),
@@ -377,14 +294,19 @@ FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
 
 _FEATURES_BY_NGC_ID: dict[tuple[str, str], FeaturePackageSpec] = {
     (spec.family, spec.ngc_feature_id): spec
-    for spec in FEATURE_PACKAGES
+    for spec in (*FEATURE_PACKAGES, *_DEPENDENCY_PACKAGES)
     if spec.ngc_feature_id
 }
 
 
 def features_for_family(family: str) -> tuple[FeaturePackageSpec, ...]:
-    """Return all catalog feature specs belonging to the given family."""
+    """Return the public Frame Forge feature packages in the given family."""
     return tuple(spec for spec in FEATURE_PACKAGES if spec.family == family)
+
+
+def feature_dependencies(family: str, ngc_id: str) -> tuple[str, ...]:
+    """Return the catalog dependencies for a known native feature package."""
+    return _FEATURES_BY_NGC_ID[family, ngc_id].auto_dependencies
 
 
 def format_sm(compute_cap: tuple[int, int] | None, family: str = "vfx") -> str | None:

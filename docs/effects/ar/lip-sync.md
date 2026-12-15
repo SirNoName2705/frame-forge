@@ -1,6 +1,6 @@
 # LipSync
 
-**Niedrige Priorität** · im SDK dokumentiert, kein Feature-Ordner oder Feature-Header im lokalen Bestand. Der Paketname `nvarlipsync` steht im lokalen Installer-Guide und im FrameForge-Katalog. Der exakte Selektor für `NvAR_Create` bleibt offen. [Installer-Guide, Z. 84–92](../../../local/nvidia/arsdk/features/README.md#L84-L92) · [FrameForge-Katalog, Z. 297–307](../../../src/frame_forge/models_catalog.py#L297-L307)
+**Zurückgestellt bis zur Zugangsfreigabe.** Der Paketname `nvarlipsync` steht im lokalen NVIDIA-Installer-Guide. Frame Forge führt das Paket bis zur erneuten Prüfung nach der Freigabe nicht im Downloadangebot. Der exakte Selektor für `NvAR_Create` bleibt offen. [Installer-Guide, Z. 84–92](../../../local/nvidia/arsdk/features/README.md#L84-L92)
 
 Passt Lippen und unteren Gesichtsbereich eines Videos an synchron eingespeistes Audio an. [Anwendung, Z. 992–999](../../../local/nvidia/arsdk/share/docs/ARSDK-user-guide/API/Architecture/using-ar-features.html#lipsync)
 

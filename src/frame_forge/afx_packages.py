@@ -15,7 +15,6 @@ RATES = {
     "dereverb_denoiser": ("16k", "48k"),
     "studio_voice": ("16k", "48k"),
     "superres": ("8k_to_16k", "16k_to_48k"),
-    "speaker_focus": ("16k", "48k"),
 }
 CORE_FILES = (
     CORE_LIBRARY,

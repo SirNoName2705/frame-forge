@@ -22,6 +22,7 @@ sys.path.insert(0, str(src if src.is_dir() else ROOT.parent))
 from frame_forge import afx_packages
 from frame_forge.environments import ENVIRONMENTS_SUBDIR, migrate_legacy_hdris
 from frame_forge.logger import configure_logging
+from frame_forge.models_catalog import feature_dependencies, features_for_family
 from frame_forge.ngc_output import safe_ngc_output
 
 log = logging.getLogger("frame_forge.native_install")
@@ -30,11 +31,6 @@ CORES = {
     "afx": ("Audio_Effects_SDK", "3.0.0"),
     "vfx": ("VideoFX", "1.3.0.0", "libVideoFXLocal.so.1.3.0", "libNVCVImage.so.1.3.0"),
     "ar": ("ARSDK", "1.2.0.0", "libnvARPoseLocal.so.1.2.0", "libNVCVImage.so.1.2.0"),
-}
-DEFAULTS = {
-    "afx": ["denoiser"],
-    "vfx": ["nvvfxgreenscreen", "nvvfxbackgroundblur", "nvvfxrelighting"],
-    "ar": ["nvargazeredirection"],
 }
 GPU_CODES = {"75": "t4", "86": "a2", "89": "l4", "90": "h100", "120": "b40"}
 MODELS = {
@@ -354,12 +350,57 @@ def install_core(kind, sdk, cache, source, work, keys, args):
         raise ValueError(f"Incomplete core: {missing[0]}")
 
 
-def dependencies(feature):
-    if feature == "nvargazeredirection":
-        return ["nvarfaceboxdetection", "nvarlandmarkdetection"]
-    if feature == "nvarlandmarkdetection":
-        return ["nvarfaceboxdetection"]
-    return []
+def select_features(kind, selection):
+    specs = features_for_family(kind)
+    offered = tuple(spec.ngc_feature_id for spec in specs)
+    if selection == "none":
+        return ()
+    if selection == "all":
+        return offered
+    if selection == "recommended":
+        if kind == "afx":
+            return ("denoiser",)
+        return tuple(spec.ngc_feature_id for spec in specs if spec.recommended)
+    requested = tuple(name.strip() for name in selection.split(","))
+    for name in requested:
+        if name not in offered:
+            raise ValueError(f"{kind.upper()} feature not offered by Frame Forge: {name!r}")
+    return requested
+
+
+def available_features(kind, sdk, selected, sm, work, keys, args):
+    """Intersect the offer with the vendor inventory, including old offline manifests."""
+    manifest = sdk / "features/.available"
+    if work is None:
+        available = set(manifest.read_text().splitlines())
+    else:
+        require_nvidia_consent(args)
+        output = authenticated(
+            ["bash", sdk / "features/install_feature.sh", "--list-features", "-g", GPU_CODES[sm]],
+            keys,
+            work,
+        )
+        available = set(re.findall(r"^\s*✓\s+(\w+)\s+", output, re.MULTILINE))
+    compatible = tuple(name for name in selected if name in available)
+    if not compatible:
+        raise ValueError(f"No compatible {kind} features offered by Frame Forge were discovered")
+    if work is not None:
+        manifest.write_text("\n".join(compatible) + "\n")
+    return compatible
+
+
+def with_dependencies(kind, selected):
+    ordered = {}
+
+    def add(name):
+        if name not in ordered:
+            for dependency in feature_dependencies(kind, name):
+                add(dependency)
+            ordered[name] = None
+
+    for name in selected:
+        add(name)
+    return tuple(ordered)
 
 
 def feature_ready(sdk, feature, sm):
@@ -454,7 +495,7 @@ def install_afx_feature(sdk, effect, sm, work, keys, args):
         manifest.replace(target / f".installed-sm{sm}")
 
 
-def install_feature(sdk, source, feature, sm, work, keys, args):
+def install_feature(kind, sdk, source, feature, sm, work, keys, args):
     if feature_ready(sdk, feature, sm):
         return
     target = sdk / "features" / feature
@@ -494,7 +535,7 @@ def install_feature(sdk, source, feature, sm, work, keys, args):
             owner = next(
                 (
                     dep
-                    for dep in dependencies(feature)
+                    for dep in feature_dependencies(kind, feature)
                     if any(model.match(p) for p in model_patterns(dep, sm))
                 ),
                 feature,
@@ -567,11 +608,11 @@ def hdrs(dest, work):
                     raise ValueError(f"Invalid HDRI: {path}") from None
 
 
-def provision(args, settings, keys, dest, work):
+def provision(args, selections, settings, keys, dest, work):
     gpu = int(settings.get("FRAME_FORGE_GPU_ID", "0"))
     sm = gpu_sm(gpu)
     cache = Path(settings.get("FRAME_FORGE_NGC_CACHE_DIR", dest / ".cache")).resolve()
-    for kind in args.cores.split(","):
+    for kind, selected in selections.items():
         if kind == "vfx" and settings.get("SKIP_VFX_SDK") == "1":
             continue
         gpu_codes = afx_packages.GPU_CODES if kind == "afx" else GPU_CODES
@@ -587,50 +628,20 @@ def provision(args, settings, keys, dest, work):
             log.info("[%s] Installing SDK core", kind.upper())
             install_core(kind, sdk, cache, source, work, keys, args)
         log.debug("Verified %s core in %s", kind, sdk)
-        selection = getattr(args, kind + "_features")
-        if kind == "afx" and selection == "all":
-            features = [name for name in afx_packages.RATES if name != "speaker_focus"]
-        elif selection == "all":
-            manifest = sdk / "features/.available"
-            if work is None:
-                features = manifest.read_text().splitlines()
-            else:
-                require_nvidia_consent(args)
-                output = authenticated(
-                    [
-                        "bash",
-                        sdk / "features/install_feature.sh",
-                        "--list-features",
-                        "-g",
-                        GPU_CODES[sm],
-                    ],
-                    keys,
-                    work,
-                )
-                features = re.findall(r"^\s*✓\s+(\w+)\s+", output, re.MULTILINE)
-                if not features:
-                    raise ValueError(f"No compatible {kind} features discovered")
-                manifest.write_text("\n".join(features) + "\n")
-        elif selection == "recommended":
-            features = DEFAULTS[kind]
-        else:
-            features = [] if selection == "none" else selection.split(",")
-        for feature in dict.fromkeys(dep for f in features for dep in [*dependencies(f), f]):
+        if kind != "afx" and getattr(args, kind + "_features") == "all":
+            selected = available_features(kind, sdk, selected, sm, work, keys, args)
+        for feature in with_dependencies(kind, selected):
             if kind == "afx":
-                if feature not in afx_packages.RATES:
-                    raise ValueError(f"Unknown AFX feature: {feature}")
                 if not afx_packages.feature_ready(sdk, feature, sm) and work:
                     install_afx_feature(sdk, feature, sm, work, keys, args)
                 if not afx_packages.feature_ready(sdk, feature, sm):
                     raise ValueError(f"Missing AFX libraries or models for {feature} on SM {sm}")
                 log.debug("Verified AFX feature=%s version=3.0.0 sm=%s", feature, sm)
                 continue
-            if not re.fullmatch({"ar": "nvar", "vfx": "nvvfx"}[kind] + "[a-z0-9]+", feature):
-                raise ValueError(f"Invalid {kind} feature name")
             log.debug("Checking %s feature %s on SM %s", kind, feature, sm)
             if work:
                 log.info("[%s] Checking %s (SM %s)", kind.upper(), feature, sm)
-                install_feature(sdk, source, feature, sm, work, keys, args)
+                install_feature(kind, sdk, source, feature, sm, work, keys, args)
             if not feature_ready(sdk, feature, sm):
                 raise ValueError(f"Missing {feature} libraries or models for SM {sm}")
             log.debug("Verified %s on SM %s", feature, sm)
@@ -677,13 +688,13 @@ def main():
     parser.add_argument("--scope", default="all", help="all, vfx, ar, afx, or sdk:feature")
     parser.add_argument("--cores", default="vfx,ar", help="Comma-separated vfx, ar, afx")
     parser.add_argument(
-        "--vfx-features", default="recommended", help="CSV, recommended, all or none"
+        "--vfx-features", default="recommended", help="Supported VFX packages: CSV, recommended, all or none"
     )
     parser.add_argument(
-        "--ar-features", default="recommended", help="CSV, recommended, all or none"
+        "--ar-features", default="recommended", help="Supported AR packages: CSV, recommended, all or none"
     )
     parser.add_argument(
-        "--afx-features", default="none", help="CSV, recommended, all (excluding Early Access), or none"
+        "--afx-features", default="none", help="Supported AFX packages: CSV, recommended, all or none"
     )
     parser.add_argument("--install-ngc-cli", action="store_true")
     parser.add_argument(
@@ -704,6 +715,13 @@ def main():
             setattr(args, kind + "_features", feature)
     if not set(args.cores.split(",")) <= CORES.keys():
         parser.error("--cores accepts vfx, ar and afx")
+    try:
+        selections = {
+            kind: select_features(kind, getattr(args, kind + "_features"))
+            for kind in args.cores.split(",")
+        }
+    except ValueError as error:
+        parser.error(str(error))
     settings = config(args.env_file)
     debug = settings.get("FRAME_FORGE_LOG_LEVEL", "INFO").upper() == "DEBUG"
     if debug and args.from_gui:
@@ -733,14 +751,14 @@ def main():
         local_dir = (ROOT / Path(settings.get("FRAME_FORGE_LOCAL_DIR", "local")).expanduser()).resolve()
         dest = local_dir / "nvidia"
         if args.verify:
-            provision(args, settings, keys, dest, None)
+            provision(args, selections, settings, keys, dest, None)
         else:
             dest.mkdir(parents=True, exist_ok=True)
             with (dest / ".install.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 migrate_legacy_hdris(dest, local_dir / ENVIRONMENTS_SUBDIR)
                 with tempfile.TemporaryDirectory(prefix=".setup-", dir=dest) as tmp:
-                    provision(args, settings, keys, dest, Path(tmp))
+                    provision(args, selections, settings, keys, dest, Path(tmp))
         log.info("Verified native NVIDIA files in %s", dest)
     except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
         detail = safe_ngc_output(str(error), keys)

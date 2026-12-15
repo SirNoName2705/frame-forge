@@ -376,6 +376,7 @@ class ModelsSetup(QWidget):
             ("ar", tr("Eye Contact && AR")),
             ("afx", tr("Audio Effects (AFX)")),
         ):
+            # Only public packages get cards. The installer resolves their dependencies.
             sdk_tab = MaxineSdkTabWidget(
                 SDK_CORES[family],
                 features_for_family(family),

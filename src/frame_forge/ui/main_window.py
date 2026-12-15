@@ -53,7 +53,7 @@ from frame_forge.app_settings import (
     AppSettings,
     AppSettingsStore,
 )
-from frame_forge.config import MAX_SAFE_FOCUS_ABSOLUTE, RuntimeConfig
+from frame_forge.config import MAX_SAFE_FOCUS_ABSOLUTE, RuntimeConfig, is_docker_container
 from frame_forge.devices.audio_hooks import (
     apply_audio_hooks,
     clean_easyeffects_preset_name,
@@ -334,6 +334,7 @@ class MainWindow(QMainWindow):
             QStyle.StandardPixmap.SP_FileDialogDetailedView,
         )
         self._build_camera_tab()
+        self._in_docker = is_docker_container()
         self._build_audio_tab()
         self.models_setup = ModelsSetup(self.config)
         self.models_setup.cpu_model_verified.connect(self._reload_background_fallback)
@@ -345,6 +346,7 @@ class MainWindow(QMainWindow):
         self._add_navigation_tab(
             self._models_setup_tab, tr("Setup"), "system-software-install", QStyle.StandardPixmap.SP_DialogOpenButton
         )
+        self.tabs.setTabVisible(self.tabs.indexOf(self._models_setup_tab), not self._in_docker)
         self._build_settings_tab()
         layout.addWidget(self._build_master_bar())
         self.setCentralWidget(root)
@@ -864,7 +866,6 @@ class MainWindow(QMainWindow):
         self.ee_input.currentTextChanged.connect(self._on_audio_hooks_edited)
         preset_form.addRow(tr("Output preset"), self.ee_output)
         preset_form.addRow(tr("Input preset"), self.ee_input)
-        self._ee_in_container = Path("/.dockerenv").exists()
         self._ee_available = True
         self._ee_unavailable_note = QLabel(tr("Host EasyEffects not reachable inside container."))
         self._ee_unavailable_note.setWordWrap(True)
@@ -900,7 +901,7 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_audio_choices(self) -> None:
-        self._ee_available = not self._ee_in_container or resolve_easyeffects_cmd() is not None
+        self._ee_available = not self._in_docker or resolve_easyeffects_cmd() is not None
         self._update_audio_visibility()
         raw_out, raw_in = list_easyeffects_presets()
         output = [clean_easyeffects_preset_name(p) for p in raw_out if clean_easyeffects_preset_name(p)]
@@ -1453,7 +1454,10 @@ class MainWindow(QMainWindow):
             (self.relight_card, caps.relighting_available is True, tr("VideoFX relighting")),
         ):
             apply_feature_availability(card, available=available, show_unavailable_debug=debug)
-            reason = tr("Requires {requirement}. Open Models & Setup.").format(requirement=requirement)
+            reason = (
+                tr("Requires {requirement} from the host installation.")
+                if self._in_docker else tr("Requires {requirement}. Open Models & Setup.")
+            ).format(requirement=requirement)
             card.setToolTip("" if available else reason)
         self.denoise_card.show_runtime_note(
             tr("Denoise after crop is bypassed.") if caps.denoise_bypassed is True else ""
