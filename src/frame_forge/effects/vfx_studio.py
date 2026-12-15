@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from frame_forge.effects.cuda_memory import VFX_MIN_FREE_VRAM, require_free_vram
 from frame_forge.effects.eye_contact import NvCVImage
-from frame_forge.environments import ENVIRONMENTS_SUBDIR, environment_asset_path, hdr_library_dirs
+from frame_forge.environments import ENVIRONMENTS_SUBDIR, find_hdr_file, hdr_library_dirs
 from frame_forge.logger import get_logger
 from frame_forge.presets import (
     DEFAULT_BLUR_STRENGTH,
@@ -118,15 +118,19 @@ class _RelightPass:
             self._failed_hdr = key
             log.warning("Failed to decode HDRI environment %s", path)
             return False
-        data = np.ascontiguousarray(
-            cv2.resize(raw, (HDR_GPU_WIDTH, HDR_GPU_HEIGHT), interpolation=cv2.INTER_AREA),
-            dtype=np.float32,
-        )
+        # A perspective view samples only part of the panorama. Keep the
+        # source resolution for DstImage1 so narrow views still retain detail.
+        height, width = raw.shape[:2]
+        if self.projected is None or width != 2 * height:
+            width, height = HDR_GPU_WIDTH, HDR_GPU_HEIGHT
+            if raw.shape[:2] != (height, width):
+                raw = cv2.resize(raw, (width, height), interpolation=cv2.INTER_AREA)
+        data = np.ascontiguousarray(raw, dtype=np.float32)
         sess = self._sess
         gpu = NvCVImage()
         cpu = NvCVImage(
-            width=HDR_GPU_WIDTH,
-            height=HDR_GPU_HEIGHT,
+            width=width,
+            height=height,
             pitch=int(data.strides[0]),
             pixelFormat=NVCV_BGR,
             componentType=NVCV_F32,
@@ -141,7 +145,7 @@ class _RelightPass:
         try:
             sess._check(
                 sess.nvcv.NvCVImage_Alloc(
-                    ctypes.byref(gpu), HDR_GPU_WIDTH, HDR_GPU_HEIGHT, NVCV_BGR, NVCV_F32, NVCV_CHUNKY, NVCV_GPU, 1
+                    ctypes.byref(gpu), width, height, NVCV_BGR, NVCV_F32, NVCV_CHUNKY, NVCV_GPU, 1
                 ),
                 "Alloc GPU HDRI",
             )
@@ -552,6 +556,7 @@ class VFXStudioEngine:
         self.nvidia_dir = nvidia_dir
         self.gpu_id = gpu_id
         self.environments_dir = environments_dir or nvidia_dir.parent / ENVIRONMENTS_SUBDIR
+        self._background_hdr_dirs = hdr_library_dirs(self.environments_dir, nvidia_dir)
         self._session: _NvVFXStudioSession | None = None
         self._projection: _RelightPass | None = None
         self._projection_failure: tuple | None = None
@@ -753,7 +758,7 @@ class VFXStudioEngine:
                         path = asset[1] if asset else None
                         pan = relight_pan_deg
                     else:
-                        path = environment_asset_path(self.environments_dir, background_hdri, hdr=True)
+                        path = find_hdr_file(self._background_hdr_dirs, background_hdri)
                         pan = background_pan_deg
                     projection = self._project_background(
                         sess, path, pan, background_fov_deg, background_gain, relight_brightness

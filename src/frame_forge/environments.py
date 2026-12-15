@@ -33,6 +33,15 @@ def list_environment_files(directory: Path, *, hdr: bool) -> list[Path]:
     )
 
 
+def find_hdr_file(directories: tuple[Path, ...], filename: str) -> Path | None:
+    """Resolve an exact HDRI filename, preferring the shared library."""
+    for directory in directories:
+        path = environment_asset_path(directory, filename, hdr=True)
+        if path is not None and path.is_file():
+            return path
+    return None
+
+
 def read_hdri_manifest(directory: Path) -> dict:
     try:
         manifest = json.loads((directory / POLYHAVEN_HDR_MANIFEST).read_text(encoding="utf-8"))

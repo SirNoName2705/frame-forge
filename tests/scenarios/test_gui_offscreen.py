@@ -1384,6 +1384,8 @@ def test_environment_library_migrates_and_feeds_setup_and_pickers(tmp_path, monk
     (legacy / "studio_4k.hdr").write_bytes(b"old HDRI")
     (legacy / "collision.hdr").write_bytes(b"original")
     (paths.environments_dir / "collision.hdr").write_bytes(b"current")
+    for filename in ("glasshouse_interior_1k.hdr", "glasshouse_interior_4k.hdr", "Room Detail.HDR"):
+        (paths.environments_dir / filename).touch()
     background_image = paths.environments_dir / "Room.JPG"
     background_image.touch()
     (paths.environments_dir / "notes.txt").touch()
@@ -1404,7 +1406,10 @@ def test_environment_library_migrates_and_feeds_setup_and_pickers(tmp_path, monk
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", opened.append)
     try:
-        relight.asset.set_value("studio_4k")
+        relight.sync(EffectsSettings(relight_hdr="studio_4k"))
+        assert relight.asset.get_value() == "studio_4k.hdr"
+        relight.sync(EffectsSettings())
+        assert relight.asset.get_value() == "glasshouse_interior_1k.hdr"
         background.set_runtime(True, False, vfx_available=True, projection_available=True)
         settings = EffectsSettings()
         edits = []
@@ -1419,11 +1424,15 @@ def test_environment_library_migrates_and_feeds_setup_and_pickers(tmp_path, monk
         background.mode.set_value("hdri", emit=True)
         assert not background.hdri.isEnabled() and not background.pan.isEnabled()
         background.same_hdri.set_active(False, emit=True)
+        relight_combo = relight.asset.findChild(QComboBox)
+        hdri_combo = background.hdri.findChild(QComboBox)
+        assert [relight_combo.itemData(i) for i in range(relight_combo.count())] == [
+            hdri_combo.itemData(i) for i in range(1, hdri_combo.count())
+        ]
         background.hdri.set_value("studio_4k.hdr", emit=True)
         background.pan.set_value(-45, emit=True)
         background.fov.set_value(75, emit=True)
         background.bg_gain.set_value(120, emit=True)
-        assert relight.asset.get_value() == "studio_4k"
         assert (settings.background_hdri, settings.background_pan_deg) == ("studio_4k.hdr", -45)
         assert (settings.background_fov_deg, settings.background_gain) == (75, 1.2)
         background.mode.set_value("custom", emit=True)
@@ -1436,6 +1445,14 @@ def test_environment_library_migrates_and_feeds_setup_and_pickers(tmp_path, monk
         assert settings.blur_enabled and settings.blur_mode == "custom"
         store = PresetStore(paths.presets_dir)
         store.save(Preset(name="Media", effects=settings))
+        for filename in ("glasshouse_interior_4k.hdr", "Room Detail.HDR"):
+            store.save(Preset(name="Lighting", effects=replace(settings, relight_hdr=filename)))
+            loaded = store.load("Lighting").effects
+            relight.sync(loaded)
+            assert relight.asset.get_value() == filename
+            assert resolve_relight_hdr_path(paths.environments_dir, loaded.relight_hdr) == (
+                filename, paths.environments_dir / filename
+            )
         before = len(edits)
         background.sync(store.load("Media").effects)
         assert len(edits) == before and media_combo.currentData() == background_image.name

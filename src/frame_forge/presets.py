@@ -14,7 +14,7 @@ from frame_forge.config import (
     DEFAULT_WIDTH,
     MAX_SAFE_FOCUS_ABSOLUTE,
 )
-from frame_forge.environments import list_environment_files, read_hdri_manifest
+from frame_forge.environments import find_hdr_file, list_environment_files, read_hdri_manifest
 from frame_forge.logger import get_logger
 from frame_forge.pipeline_spec import VSR_DEBLUR_QUALITIES, VSR_DENOISE_QUALITIES, VSR_QUALITIES
 
@@ -143,8 +143,12 @@ _HDR_STEM_RES_RE = re.compile(r"^([a-z0-9][a-z0-9_-]*?)_(1k|2k|4k|8k|16k)$", re.
 
 
 def normalize_relight_hdr_slug(raw_slug: str) -> str:
-    """Normalize a preset HDRI slug, migrating old defaults while preserving custom Poly Haven IDs."""
-    cleaned = str(raw_slug or "").strip().lower()
+    """Preserve exact filenames and normalize legacy lighting environment IDs."""
+    selection = str(raw_slug or "")
+    path = Path(selection)
+    if path.name == selection and path.suffix.lower() == ".hdr":
+        return selection
+    cleaned = selection.strip().lower()
     if cleaned in RELIGHT_HDR_CHOICES:
         return cleaned
     if not cleaned or cleaned in _LEGACY_REMOVED_HDR_SLUGS or not _HDR_SLUG_RE.match(cleaned):
@@ -218,6 +222,9 @@ def resolve_relight_hdr_path(
 ) -> tuple[str, Path] | None:
     """Prefer the selected HDRI in the shared library, then try older libraries."""
     directories = (hdr_dir, *legacy_dirs)
+    exact = find_hdr_file(directories, hdr_slug)
+    if exact is not None:
+        return hdr_slug, exact
     installed = list_installed_relight_hdrs(*directories)
     for slug in (hdr_slug, DEFAULT_RELIGHT_HDR) if fallback else (hdr_slug,):
         if slug in installed:

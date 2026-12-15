@@ -15,7 +15,7 @@ import yaml
 
 from frame_forge.config import resolve_paths
 from frame_forge.effects.base import EffectChain
-from frame_forge.environments import hdr_library_dirs
+from frame_forge.environments import hdr_library_dirs, list_environment_files
 from frame_forge.logger import get_logger
 from frame_forge.pipeline.controller import apply_pre_crop
 from frame_forge.presets import (
@@ -81,11 +81,11 @@ def parse_overrides(assignments):
             if key == "relight_hdr":
                 if available_hdrs is None:
                     paths = resolve_paths()
+                    hdr_dirs = hdr_library_dirs(paths.environments_dir, paths.nvidia_dir)
                     available_hdrs = {
                         *RELIGHT_HDR_CHOICES,
-                        *list_installed_relight_hdrs(
-                            *hdr_library_dirs(paths.environments_dir, paths.nvidia_dir)
-                        ),
+                        *list_installed_relight_hdrs(*hdr_dirs),
+                        *(path.name for directory in hdr_dirs for path in list_environment_files(directory, hdr=True)),
                     }
                 if value not in available_hdrs:
                     raise ValueError

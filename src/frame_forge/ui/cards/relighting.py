@@ -3,7 +3,8 @@
 from PySide6.QtWidgets import QPushButton
 
 from frame_forge.config import AppPaths
-from frame_forge.presets import EffectsSettings
+from frame_forge.environments import hdr_library_dirs
+from frame_forge.presets import EffectsSettings, list_installed_relight_hdrs
 from frame_forge.ui.cards.base import EffectCard
 from frame_forge.ui.environment_assets import installed_hdr_choices, open_folder
 from frame_forge.ui.i18n import tr
@@ -28,12 +29,21 @@ class RelightingCard(EffectCard):
         self.refresh_assets()
 
     def refresh_assets(self) -> None:
+        self._legacy_filenames = {
+            slug: path.name
+            for slug, (_, path) in list_installed_relight_hdrs(
+                *hdr_library_dirs(self._paths.environments_dir, self._paths.nvidia_dir)
+            ).items()
+        }
         self.asset.set_choices(installed_hdr_choices(self._paths))
-        self.asset.set_value(self._settings.relight_hdr)
+        self._sync_asset(self._settings.relight_hdr)
 
     def sync(self, settings: EffectsSettings) -> None:
         super().sync(settings)
-        self.asset.set_value(settings.relight_hdr)
+        self._sync_asset(settings.relight_hdr)
+
+    def _sync_asset(self, selection: str) -> None:
+        self.asset.set_value(self._legacy_filenames.get(selection, selection))
 
     def _reset(self) -> None:
         defaults = EffectsSettings()

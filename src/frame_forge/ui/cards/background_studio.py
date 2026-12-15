@@ -12,7 +12,7 @@ from frame_forge.presets import (
     EffectsSettings,
 )
 from frame_forge.ui.cards.base import EffectCard, EffectOption
-from frame_forge.ui.environment_assets import open_folder
+from frame_forge.ui.environment_assets import installed_hdr_choices, open_folder
 from frame_forge.ui.i18n import UiText, tr
 from frame_forge.ui.widgets import (
     AssetPickerRow,
@@ -110,14 +110,14 @@ class BackgroundStudioCard(EffectCard):
             self.changed.emit({"chroma_color": self._custom_color})
 
     def _refresh_media(self) -> None:
-        self._refresh_assets(self.media, self._settings.background_asset, hdr=False)
+        files = list_environment_files(self._paths.environments_dir, hdr=False)
+        choices = [(UiText(path.name), path.name) for path in files]
+        self._refresh_assets(self.media, self._settings.background_asset, choices)
 
     def refresh_hdri_assets(self) -> None:
-        self._refresh_assets(self.hdri, self._settings.background_hdri, hdr=True)
+        self._refresh_assets(self.hdri, self._settings.background_hdri, installed_hdr_choices(self._paths))
 
-    def _refresh_assets(self, picker: AssetPickerRow, selected: str, *, hdr: bool) -> None:
-        files = list_environment_files(self._paths.environments_dir, hdr=hdr)
-        choices = [(UiText(path.name), path.name) for path in files]
+    def _refresh_assets(self, picker: AssetPickerRow, selected: str, choices: list[tuple[UiText, str]]) -> None:
         if selected and all(value != selected for _, value in choices):
             choices.insert(0, (tr("Missing: {filename}").format(filename=selected), selected))
         if not selected:
