@@ -167,14 +167,17 @@ class BackgroundStudioCard(EffectCard):
         self, available: bool, debug: bool, *, vfx_available: bool = False,
         projection_available: bool = False, fallback: str | None = None,
     ) -> None:
-        self._available, self._debug, self._vfx_available = available, debug, vfx_available
-        self._projection_available = projection_available
         notes = {
             "media_unavailable": tr("Background media is unavailable. Using Bokeh Blur."),
             "projection_unavailable": tr("HDRI projection is unavailable. Using Bokeh Blur."),
             "full_frame_blur": tr("Background replacement is unavailable. Blurring the whole frame."),
         }
         self.show_runtime_note(notes.get(fallback, ""))
+        # A note change alone must not replace the items in an open mode menu.
+        availability = (available, debug, vfx_available, projection_available)
+        if availability == (self._available, self._debug, self._vfx_available, self._projection_available):
+            return
+        self._available, self._debug, self._vfx_available, self._projection_available = availability
         self._refresh_options()
 
     def _refresh_options(self) -> None:

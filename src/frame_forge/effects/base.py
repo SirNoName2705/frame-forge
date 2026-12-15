@@ -287,7 +287,7 @@ class EffectChain:
         return frame
 
     def _apply_background(self, frame: np.ndarray, cfg: EffectsSettings) -> np.ndarray:
-        self._background_fallback = None
+        # Keep the last frame's status visible while its replacement is rendered.
         if self.vfx_studio.blur_available:
             start = time.perf_counter()
             result = apply_vfx_studio_settings(self.vfx_studio, frame, cfg)
@@ -298,23 +298,26 @@ class EffectChain:
         if not cfg.blur_enabled or cfg.blur_mode != "custom":
             self.vfx_studio.release_background()
         if not cfg.blur_enabled:
+            self._background_fallback = None
             return frame
 
         from frame_forge.effects.background_media import style_background
 
         mode, strength = cfg.blur_mode, cfg.blur_strength
         replacement = None
+        fallback = None
         if mode == "custom":
             replacement = self.vfx_studio.custom_background(
                 cfg.background_asset, frame, strength, cfg.studio_dim_darkness
             )
             if replacement is None:
-                self._background_fallback = "media_unavailable"
+                fallback = "media_unavailable"
         elif mode == "hdri":
-            self._background_fallback = "projection_unavailable"
-        if self._background_fallback:
+            fallback = "projection_unavailable"
+        if fallback:
             mode, strength = "bokeh", max(strength, DEFAULT_BLUR_STRENGTH)
 
+        result = frame
         with self._background_lock:
             if self.blur is not None:
                 start = time.perf_counter()
@@ -329,14 +332,12 @@ class EffectChain:
                 )
                 if self.background_provider == Provider.TENSORRT_MODNET:
                     self.gpu_stage_ms += (time.perf_counter() - start) * 1000
-                if result is not frame or cfg.blur_mode not in MEDIA_BACKGROUND_MODES:
-                    return result
 
-        if cfg.blur_mode in MEDIA_BACKGROUND_MODES:
-            self._background_fallback = "full_frame_blur"
-            return style_background(frame, max(strength, DEFAULT_BLUR_STRENGTH))
-
-        return frame
+        if result is frame and cfg.blur_mode in MEDIA_BACKGROUND_MODES:
+            result = style_background(frame, max(strength, DEFAULT_BLUR_STRENGTH))
+            fallback = "full_frame_blur"
+        self._background_fallback = fallback
+        return result
 
     def release_background(self) -> None:
         self.vfx_studio.release_background()

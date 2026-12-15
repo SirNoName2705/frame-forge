@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import yaml
 
@@ -38,6 +39,7 @@ from frame_forge.devices.audio_hooks import AudioNode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.environments import write_hdri_manifest
 from frame_forge.integrations.polyhaven import PolyHavenHdriOffer
+from frame_forge.pipeline.controller import PipelineController
 from frame_forge.presets import (
     EffectsSettings,
     Preset,
@@ -1306,6 +1308,71 @@ def test_split_before_after_drag_and_hold_before_comparison(
 
 
 
+
+
+@pytest.mark.parametrize("mode", ["custom", "hdri"])
+def test_missing_background_keeps_live_warning_and_mode_picker_stable(tmp_path, monkeypatch, mode) -> None:
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(PipelineController, "start_preview", Mock())
+    paths = resolve_paths(tmp_path / "local")
+    paths.ensure_dirs()
+    preset = Preset(effects=EffectsSettings(blur_enabled=True, blur_mode=mode, background_same_hdri=False))
+    window = MainWindow(RuntimeConfig(paths=paths), PresetStore(paths.presets_dir), preset)
+    chain = window.controller.effect_chain
+    studio = chain.vfx_studio
+    monkeypatch.setattr(type(studio), "blur_available", property(lambda _: True))
+    monkeypatch.setattr(type(studio), "relighting_available", property(lambda _: True))
+    frame = np.zeros((288, 512, 3), dtype=np.uint8)
+    card = window.background_card
+    combo = card.mode.findChild(QComboBox)
+    try:
+        window._refresh_status()
+        rows_removed = Mock()
+        combo.model().rowsRemoved.connect(rows_removed)
+        asset_field = "background_asset" if mode == "custom" else "background_hdri"
+
+        def finish_frame(image, **settings):
+            window._refresh_status()  # Poll after the worker starts, before it finishes the effect.
+            is_media_mode = settings["blur_mode"] == mode
+            if is_media_mode and studio.background_fallback:
+                assert not card._runtime_note.isHidden()
+                assert tr("Bokeh Blur fallback") in window.status.text()
+            studio.background_fallback = (
+                "media_unavailable" if is_media_mode and not settings[asset_field] else None
+            )
+            return image
+
+        monkeypatch.setattr(studio, "apply", finish_frame)
+        chain.process(frame)
+        window._refresh_status()
+        assert not card._runtime_note.isHidden()
+        for _ in range(3):
+            chain.process(frame)
+        assert combo.currentData() == mode
+        rows_removed.assert_not_called()
+
+        combo.setCurrentIndex(combo.findData("bokeh"))
+        chain.process(frame)
+        window._refresh_status()
+        assert chain.get_settings().blur_mode == "bokeh"
+        assert card._runtime_note.isHidden()
+        combo.setCurrentIndex(combo.findData(mode))
+        chain.process(frame)
+        window._refresh_status()
+        assert not card._runtime_note.isHidden()
+
+        asset = "test.png" if mode == "custom" else "test.hdr"
+        (paths.environments_dir / asset).touch()
+        picker = card.media if mode == "custom" else card.hdri
+        picker.refresh_requested.emit()
+        picker.set_value(asset, emit=True)
+        chain.process(frame)
+        window._refresh_status()
+        assert card._runtime_note.isHidden()
+        assert tr("Bokeh Blur fallback") not in window.status.text()
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_environment_library_migrates_and_feeds_setup_and_pickers(tmp_path, monkeypatch) -> None:
