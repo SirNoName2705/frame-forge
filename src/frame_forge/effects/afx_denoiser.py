@@ -5,15 +5,20 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import Iterable, Iterator
 from contextlib import ExitStack
 from types import TracebackType
 from typing import Self
+
+import numpy as np
+from numpy.typing import NDArray
 
 from frame_forge.afx_status import AfxDenoiserState, detect_afx_denoiser
 from frame_forge.config import RuntimeConfig
 from frame_forge.logger import get_logger
 
 _START_TIMEOUT = 60.0
+_RUN_TIMEOUT = 5.0
 _CLOSE_TIMEOUT = 5.0
 _DISK_ERRORS = {
     AfxDenoiserState.GPU_UNAVAILABLE: "CUDA device or driver unavailable",
@@ -32,9 +37,17 @@ class AfxDenoiserError(RuntimeError):
 
 
 class AfxDenoiserSession:
-    """Synchronous, single-caller session. Use as a context manager or close explicitly."""
+    """Synchronous session for one PCM stream. Use as a context manager or close explicitly."""
 
-    def __init__(self, config: RuntimeConfig) -> None:
+    def __init__(self, config: RuntimeConfig, *, bypass: bool = False) -> None:
+        self._closed = False
+        self._resources: ExitStack | None = None
+        self._worker = None
+        self.input_samples: int | None = None
+        self.output_samples: int | None = None
+        if bypass:
+            return
+
         status = detect_afx_denoiser(config)
         paths = status.paths
         if status.state != AfxDenoiserState.READY_ON_DISK or paths is None:
@@ -51,7 +64,6 @@ class AfxDenoiserSession:
         ]
         env["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys(lib_dirs))
 
-        self._worker = None
         with ExitStack() as resources:
             try:
                 # Reap after closing the connection so an idle worker sees EOF.
@@ -81,8 +93,69 @@ class AfxDenoiserSession:
             response = self._read_response("startup")
             self.input_samples = response["input_samples"]
             self.output_samples = response["output_samples"]
+            self._connection.settimeout(_RUN_TIMEOUT)
             self._resources = resources.pop_all()
-        self._closed = False
+
+    def process_blocks(
+        self, chunks: Iterable[NDArray[np.float32]],
+    ) -> Iterator[NDArray[np.float32]]:
+        """Process one 48 kHz mono stream and yield the original number of samples.
+
+        Each chunk is a one-dimensional native-endian float32 array with finite
+        samples in [-1, 1]. Chunks may have any length. Only the end of the
+        stream is zero-padded for the SDK, and padding is removed before yielding.
+        In bypass mode, the session yields the validated chunks unchanged and
+        leaves both SDK block sizes unset. Consume the stream within the session.
+        Invalid PCM raises ValueError and session or SDK errors raise AfxDenoiserError.
+        """
+        self._require_open()
+        block_size = self.input_samples
+        if block_size is None:
+            for samples in chunks:
+                self._require_open()
+                _validate_pcm(samples)
+                yield samples
+            return
+
+        block = np.empty(block_size, dtype=np.float32)
+        filled = 0
+        for samples in chunks:
+            _validate_pcm(samples)
+            offset = 0
+            while offset < samples.size:
+                count = min(block_size - filled, samples.size - offset)
+                block[filled:filled + count] = samples[offset:offset + count]
+                filled += count
+                offset += count
+                if filled == block_size:
+                    yield self._run_block(block)
+                    filled = 0
+
+        if filled:
+            block[filled:] = 0
+            yield self._run_block(block)[:filled]
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise AfxDenoiserError("AFX session is closed")
+
+    def _run_block(self, block: NDArray[np.float32]) -> NDArray[np.float32]:
+        self._require_open()
+        try:
+            self._connection.sendall(b"run\n" + block.tobytes())
+            self._read_response("NvAFX_Run")
+            output = self._channel.read(block.nbytes)
+            if len(output) != block.nbytes:
+                raise AfxDenoiserError("Incomplete PCM output from AFX worker during NvAFX_Run")
+        except (AfxDenoiserError, OSError) as exc:
+            # A failed Run ends the worker's command loop or leaves the connection out of sync.
+            self._closed = True
+            if self._resources is not None:
+                self._resources.close()
+            if isinstance(exc, AfxDenoiserError):
+                raise
+            raise AfxDenoiserError(f"AFX worker connection failed during NvAFX_Run: {exc}") from exc
+        return np.frombuffer(output, dtype=np.float32)
 
     def _read_response(self, operation: str) -> dict:
         try:
@@ -120,6 +193,8 @@ class AfxDenoiserSession:
         if self._closed:
             return
         self._closed = True
+        if self._resources is None:
+            return
         with self._resources:
             self._connection.settimeout(_CLOSE_TIMEOUT)
             try:
@@ -141,3 +216,10 @@ class AfxDenoiserSession:
             if exc is None:
                 raise
             get_logger("afx_denoiser").exception("AFX session cleanup failed")
+
+
+def _validate_pcm(samples: NDArray[np.float32]) -> None:
+    if not isinstance(samples, np.ndarray) or samples.ndim != 1 or samples.dtype != np.float32:
+        raise ValueError("Expected 48 kHz mono PCM as a one-dimensional float32 array")
+    if not np.all((samples >= -1.0) & (samples <= 1.0)):
+        raise ValueError("PCM samples must be finite and in [-1, 1]")

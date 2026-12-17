@@ -9,6 +9,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 _SAMPLE_RATE = 48000
+_FloatChannels = ctypes.POINTER(ctypes.POINTER(ctypes.c_float))
 _AFX_ERRORS = {
     2: "invalid handle",
     3: "invalid parameter",
@@ -57,6 +58,7 @@ class _NativeDenoiser:
             ("NvAFX_SetString", [handle, selector, ctypes.c_char_p]),
             ("NvAFX_Load", [handle]),
             ("NvAFX_GetU32", [handle, selector, ctypes.POINTER(u32)]),
+            ("NvAFX_Run", [handle, _FloatChannels, _FloatChannels, u32, u32]),
         ):
             function = getattr(self._core, symbol)
             function.argtypes = argtypes
@@ -93,9 +95,24 @@ class _NativeDenoiser:
             )
         input_samples = self._get_u32(b"num_samples_per_input_frame")
         output_samples = self._get_u32(b"num_samples_per_output_frame")
-        if not input_samples or not output_samples:
-            raise RuntimeError(f"AFX reported empty audio blocks ({input_samples} in, {output_samples} out)")
+        if not input_samples or input_samples != output_samples:
+            raise RuntimeError(
+                f"Expected matching non-empty AFX blocks, got {input_samples} in, {output_samples} out"
+            )
         return input_samples, output_samples
+
+    def run(self, pcm: bytes, sample_count: int) -> ctypes.Array:
+        buffer_type = ctypes.c_float * sample_count
+        samples_in = buffer_type.from_buffer_copy(pcm)
+        samples_out = buffer_type()
+        channel_array = ctypes.POINTER(ctypes.c_float) * 1
+        _check_afx(
+            self._core.NvAFX_Run(
+                self._handle, channel_array(samples_in), channel_array(samples_out), sample_count, 1,
+            ),
+            "NvAFX_Run",
+        )
+        return samples_out
 
     def _get_u32(self, selector: bytes) -> int:
         result = ctypes.c_uint()
@@ -129,7 +146,14 @@ def _serve(
             with closing(_NativeDenoiser(gpu_id, core_library, feature_library, runtime_lib_dir)) as effect:
                 input_samples, output_samples = effect.load(model)
                 _send_response(connection, input_samples=input_samples, output_samples=output_samples)
-                command = commands.readline()
+                block_bytes = input_samples * ctypes.sizeof(ctypes.c_float)
+                while (command := commands.readline()) == b"run\n":
+                    pcm = commands.read(block_bytes)
+                    if len(pcm) != block_bytes:
+                        raise RuntimeError("Incomplete PCM input from caller during NvAFX_Run")
+                    output = effect.run(pcm, input_samples)
+                    _send_response(connection)
+                    connection.sendall(output)
                 if command and command != b"close\n":
                     raise RuntimeError("Unrecognized AFX worker command")
             if command:

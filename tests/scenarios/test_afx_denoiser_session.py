@@ -5,6 +5,7 @@ import sys
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
+import numpy as np
 import pytest
 
 from frame_forge.afx_status import (
@@ -28,14 +29,36 @@ from frame_forge.effects.afx_denoiser import AfxDenoiserError, AfxDenoiserSessio
 def test_unavailable_session_does_not_start_worker(tmp_path, monkeypatch, device, expected):
     launch = Mock()
     monkeypatch.setattr(afx_denoiser.subprocess, "Popen", launch)
-    monkeypatch.setattr("frame_forge.afx_status.cuda_device", lambda _: device)
+    probe_gpu = Mock(return_value=device)
+    monkeypatch.setattr("frame_forge.afx_status.cuda_device", probe_gpu)
     config = RuntimeConfig(resolve_paths(tmp_path), gpu_id=2)
 
     with pytest.raises(AfxDenoiserError, match="CUDA device 2") as exc:
         AfxDenoiserSession(config)
 
     assert exc.value.state is expected
+    with AfxDenoiserSession(config, bypass=True) as bypass:
+        pcm = np.array([-1.0, 0.1, -0.0, 0.5, 1.0], dtype=np.float32)[::2]
+        [output] = bypass.process_blocks([pcm])
+        assert output.tobytes() == pcm.tobytes()
+    probe_gpu.assert_called_once_with(2)
     launch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("samples", "message"),
+    [
+        (np.zeros((2, 1), dtype=np.float32), "one-dimensional float32"),
+        (np.zeros(2, dtype=np.int16), "one-dimensional float32"),
+        (np.array([np.nan], dtype=np.float32), "finite and in"),
+        (np.array([np.inf], dtype=np.float32), "finite and in"),
+        (np.array([-1.01, 1.01], dtype=np.float32), "finite and in"),
+    ],
+)
+def test_invalid_pcm_is_reported_in_bypass(tmp_path, samples, message):
+    config = RuntimeConfig(resolve_paths(tmp_path))
+    with AfxDenoiserSession(config, bypass=True) as session, pytest.raises(ValueError, match=message):
+        list(session.process_blocks([samples]))
 
 
 @pytest.mark.parametrize(
@@ -119,6 +142,39 @@ def test_native_startup_failure_frees_partial_effect(tmp_path, stage, message, d
         assert core.NvAFX_DestroyEffect.call_args.args[0].value == 42
 
 
+def test_native_run_error_is_reported_and_effect_destroyed(tmp_path, monkeypatch):
+    class RunFailure(afx_denoiser_worker._NativeDenoiser):
+        def __init__(self, *_args):
+            self._handle = afx_denoiser_worker.ctypes.c_void_p(42)
+            self._core = Mock()
+            self._core.NvAFX_Run.side_effect = fail_run
+            self._core.NvAFX_DestroyEffect.return_value = 0
+
+        def load(self, _model):
+            return 4, 4
+
+    def fail_run(_effect, inputs, outputs, num_samples, num_channels):
+        assert (num_samples, num_channels) == (4, 1)
+        assert inputs[0][:num_samples] == [-1.0, 0.5, 0.0, 0.0]
+        assert outputs[0][:num_samples] == [0.0] * num_samples
+        return 14
+
+    effect = RunFailure()
+    monkeypatch.setattr(afx_denoiser_worker, "_NativeDenoiser", lambda *_args: effect)
+    caller, worker = socket.socketpair()
+    with caller, worker, caller.makefile("rb") as responses:
+        pcm = np.array([-1.0, 0.5, 0.0, 0.0], dtype=np.float32)
+        caller.sendall(b"run\n" + pcm.tobytes())
+        afx_denoiser_worker._serve(
+            worker, 2, tmp_path / "core.so", tmp_path / "feature.so", tmp_path, tmp_path / "model",
+        )
+        assert json.loads(responses.readline()) == {"input_samples": 4, "output_samples": 4}
+        assert "NvAFX_Run: AFX status 14 (CUDA operation failed)" in json.loads(
+            responses.readline(),
+        )["error"]
+    effect._core.NvAFX_DestroyEffect.assert_called_once_with(effect._core.NvAFX_Run.call_args.args[0])
+
+
 @pytest.mark.skipif(
     os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1", reason="requires local AFX SDK and CUDA GPU",
 )
@@ -149,3 +205,31 @@ def test_local_afx_session_recovers_and_can_be_reopened(tmp_path, monkeypatch):
         session.close()
         assert session._worker.returncode == 0
     assert "LD_LIBRARY_PATH" not in os.environ
+
+
+@pytest.mark.skipif(
+    os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1", reason="requires local AFX SDK and CUDA GPU",
+)
+def test_local_denoiser_processes_synthetic_pcm_with_partial_final_block():
+    time = np.arange(48_013) / 48_000
+    rng = np.random.default_rng(42)
+    pcm = 0.25 * np.sin(2 * np.pi * 220 * time) + rng.normal(0.0, 0.12, time.size)
+    pcm = np.clip(pcm, -1.0, 1.0).astype(np.float32)
+    original = pcm.copy()
+    chunks = [pcm[:121], pcm[121:4097], pcm[4097:]]
+    config = load_runtime_config()
+
+    with AfxDenoiserSession(config, bypass=True) as session:
+        bypass = np.concatenate(list(session.process_blocks(chunks)))
+    with AfxDenoiserSession(config) as session:
+        blocks = list(session.process_blocks(chunks))
+        assert len(blocks[-1]) == len(pcm) % session.input_samples == 13
+        assert all(len(block) == session.input_samples for block in blocks[:-1])
+        denoised = np.concatenate(blocks)
+
+    assert pcm.tobytes() == bypass.tobytes() == original.tobytes()
+    assert denoised.shape == pcm.shape
+    assert denoised.dtype == np.float32
+    assert np.isfinite(denoised).all()
+    assert np.any(denoised)
+    assert np.any(denoised != bypass)
