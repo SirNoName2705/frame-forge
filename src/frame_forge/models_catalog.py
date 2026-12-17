@@ -344,11 +344,12 @@ def is_core_installed(paths: AppPaths, spec: SdkCoreSpec) -> bool:
     if not _nonempty_file(sdk / spec.verify_relpath):
         return False
     if spec.family == "afx":
-        external = sdk / "external"
-        return (
-            external.is_symlink() and external.readlink() == Path("../external")
-            and all(_nonempty_file(sdk / name) for name in afx_packages.CORE_FILES)
-        )
+        try:
+            return (sdk / "external").readlink() == Path("../external") and all(
+                _nonempty_file(sdk / name) for name in afx_packages.CORE_FILES
+            )
+        except OSError:
+            return False
     if spec.family in ("vfx", "ar"):
         required = [
             sdk / "features/install_feature.sh",

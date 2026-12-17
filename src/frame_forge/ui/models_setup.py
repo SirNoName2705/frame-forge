@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import logging
 import os
 import re
@@ -27,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from frame_forge.config import NGC_KEY_ENV_VARS, RuntimeConfig
+from frame_forge.devices.cuda import cuda_device
 from frame_forge.effects.base import EffectCapabilities
 from frame_forge.effects.providers import Provider
 from frame_forge.logger import get_logger
@@ -61,25 +61,6 @@ _AUTH_FAILURE_RE = re.compile(
     r"|NGC request failed",
     re.IGNORECASE,
 )
-
-
-def cuda_device(index: int) -> tuple[str, tuple[int, int] | None]:
-    """Resolve the same CUDA ordinal as the installer, including CUDA_VISIBLE_DEVICES."""
-    try:
-        cuda = ctypes.CDLL("libcuda.so.1")
-        device = ctypes.c_int()
-        major, minor = ctypes.c_int(), ctypes.c_int()
-        name = ctypes.create_string_buffer(256)
-        if (
-            cuda.cuInit(0) == 0
-            and cuda.cuDeviceGet(ctypes.byref(device), index) == 0
-            and cuda.cuDeviceGetName(name, len(name), device) == 0
-            and cuda.cuDeviceComputeCapability(ctypes.byref(major), ctypes.byref(minor), device) == 0
-        ):
-            return name.value.decode(errors="replace"), (major.value, minor.value)
-    except (OSError, AttributeError):
-        pass
-    return "", None
 
 
 def _label(text: str = "") -> QLabel:
