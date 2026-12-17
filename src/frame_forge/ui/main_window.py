@@ -911,7 +911,6 @@ class MainWindow(QMainWindow):
         for combo in (self.ee_output, self.ee_input, self.audio_sink, self.audio_source):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(12)
-        self.audio_sink.setToolTip(tr("Changes the system-wide PipeWire output. Sample Loop clips are silent video."))
         device_form.addRow(tr("System default speaker / headset (PipeWire)"), self.audio_sink)
         device_form.addRow(tr("Input device"), self.audio_source)
         layout.addWidget(devices)
@@ -935,6 +934,8 @@ class MainWindow(QMainWindow):
         self._afx_denoiser_ready = False
         self._afx_uses_sample = False
         self._afx_show_result = False
+        self._afx_link = None
+        self._afx_restart_after_video_change = False
         self._afx_demo_timer = QTimer(self)
         self._afx_demo_timer.setInterval(100)
         self._afx_demo_timer.timeout.connect(self._poll_afx_demo)
@@ -1058,11 +1059,16 @@ class MainWindow(QMainWindow):
             if not self._afx_denoiser_ready:
                 return
         self._afx_show_result = True
-        self._afx_demo.start(path, bypass=bypass, library_sample=self._afx_uses_sample)
+        link = self.controller.link_sample_audio(Path(path)) if self._afx_uses_sample else None
+        if self._afx_demo.start(path, bypass=bypass, library_sample=self._afx_uses_sample, link=link):
+            self._afx_link = link
+        elif link is not None:
+            self.controller.unlink_sample_audio(link)
         if self._refresh_afx_demo():
             self._afx_demo_timer.start()
 
     def _stop_afx_demo(self) -> None:
+        self._afx_restart_after_video_change = False
         self._afx_demo.stop()
         self._refresh_afx_demo()
 
@@ -1084,7 +1090,7 @@ class MainWindow(QMainWindow):
             case AfxDemoState.IDLE:
                 message = tr("Demo idle")
             case AfxDemoState.RUNNING:
-                message = tr("Demo running…")
+                message = tr("Sample audio and video looping…") if self._afx_link else tr("Demo running…")
             case AfxDemoState.STOPPING:
                 message = tr("Stopping demo…")
             case AfxDemoState.COMPLETED:
@@ -1104,7 +1110,14 @@ class MainWindow(QMainWindow):
             if not self.models_setup.running and self._afx_demo.wait(timeout=0):
                 self.close()
         elif not active:
-            self._afx_demo_timer.stop()
+            if self._afx_link is not None:
+                self.controller.unlink_sample_audio(self._afx_link)
+                self._afx_link = None
+            if self._afx_restart_after_video_change:
+                self._afx_restart_after_video_change = False
+                self._start_afx_demo()
+            if not self._afx_demo.status.active:
+                self._afx_demo_timer.stop()
 
     def _open_afx_setup(self) -> None:
         self.models_setup.refresh_catalog_states()
@@ -1472,6 +1485,11 @@ class MainWindow(QMainWindow):
             self._refresh_camera_fields()
         else:
             self.controller.set_source(mode)
+        if self._afx_uses_sample and self._afx_demo.status.state is AfxDemoState.RUNNING:
+            audio_path = Path(self._afx_source_path.text())
+            if self._afx_link is not None or (mode == "sample_loop" and audio_path in self._sample_paths):
+                self._afx_restart_after_video_change = True
+                self._afx_demo.stop()
 
     def _toggle_recording_microphone(self, layout: QFormLayout, checked: bool) -> None:
         layout.setRowVisible(self.record_mic_source, checked)

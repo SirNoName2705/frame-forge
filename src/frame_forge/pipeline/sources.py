@@ -7,10 +7,11 @@ import re
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Protocol
 
+import av
 import cv2
 import numpy as np
 
@@ -29,6 +30,7 @@ from frame_forge.devices.v4l2 import (
 from frame_forge.logger import get_logger
 from frame_forge.opencv_logging import silence_opencv_native_logging
 from frame_forge.presets import V4L2Settings
+from frame_forge.sample_timing import clip_duration, clip_origin
 
 log = get_logger("pipeline.sources")
 silence_opencv_native_logging(cv2)
@@ -308,7 +310,7 @@ class LiveCameraSource:
 
 
 class SampleLoopSource:
-    """Loops a local video file from ./local/samples/ at steady real-time FPS."""
+    """Decode a local playlist in presentation order, retaining the container timestamps."""
 
     def __init__(
         self,
@@ -324,84 +326,89 @@ class SampleLoopSource:
         self.starts_new_clip = False
         self.target_fps = target_fps
         self.realtime = realtime
-        self._cap: cv2.VideoCapture | None = None
-        self._frame_interval = 1.0 / float(target_fps or DEFAULT_FPS)
-        self._next_deadline: float = 0.0
+        self.output_fps = float(target_fps or DEFAULT_FPS)
+        self.media_time = 0.0
+        self._clip: av.container.InputContainer | None = None
+        self._frames: Iterator[av.VideoFrame] | None = None
+        self._clip_start = 0.0
+        self._duration = 0.0
+        self._origin = 0.0
+        self._native_period = 1 / DEFAULT_FPS
+        self._last_pts: float | None = None
+        self._epoch: float | None = None
         self._lock = threading.Lock()
 
     def open(self) -> None:
         with self._lock:
             self._close_unlocked()
             self.index = 0
+            self._clip_start = 0.0
+            self._epoch = None
             self._open_clip(initial=True)
-
-    @property
-    def output_fps(self) -> float:
-        return 1.0 / self._frame_interval
 
     def _open_clip(self, initial: bool = False) -> None:
         self.sample_path = self.paths[self.index]
         if not self.sample_path.is_file():
             raise FileNotFoundError(f"Sample video not found: {self.sample_path}")
-        cap = cv2.VideoCapture(str(self.sample_path))
-        if not cap.isOpened():
-            cap.release()
-            raise RuntimeError(f"Failed to decode sample video: {self.sample_path}")
-
-        native_fps = cap.get(cv2.CAP_PROP_FPS)
-        effective_fps = float(self.target_fps) if self.target_fps else (native_fps if native_fps > 1.0 else 30.0)
-        self._frame_interval = 1.0 / effective_fps
-        self._next_deadline = time.monotonic()
-        self._cap = cap
-        (log.info if initial else log.debug)("Opened sample loop %s (%.2f FPS)", self.sample_path, effective_fps)
+        clip = av.open(str(self.sample_path))
+        if not clip.streams.video:
+            clip.close()
+            raise RuntimeError(f"No video track in sample: {self.sample_path}")
+        stream = clip.streams.video[0]
+        native_fps = float(stream.average_rate or stream.guessed_rate or DEFAULT_FPS)
+        self.output_fps = float(self.target_fps or native_fps)
+        self._native_period = 1 / native_fps
+        self._clip = clip
+        self._frames = clip.decode(stream)
+        self._origin = clip_origin(clip)
+        self._duration = clip_duration(clip)
+        self._last_pts = None
+        if initial or len(self.paths) > 1:
+            (log.info if initial else log.debug)("Opened sample loop %s (%.2f FPS)", self.sample_path, native_fps)
 
     def read(self) -> np.ndarray | None:
         with self._lock:
             self.starts_new_clip = False
-            if self._cap is None:
-                return None
-
-            if self.realtime:
-                now = time.monotonic()
-                sleep_s = self._next_deadline - now
-                if sleep_s > 0.0005:
-                    time.sleep(sleep_s)
-                now_after = time.monotonic()
-                if now_after - self._next_deadline > 0.25:
-                    self._next_deadline = now_after + self._frame_interval
-                else:
-                    self._next_deadline += self._frame_interval
-
-            ok, frame = self._cap.read()
-            if not ok or frame is None:
-                for _ in self.paths:
-                    if len(self.paths) == 1:
-                        self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            for _ in range(len(self.paths) + 1):
+                frame = next(self._frames, None) if self._frames is not None else None
+                if frame is not None:
+                    if frame.pts is not None and frame.time_base is not None:
+                        pts = max(0.0, float(frame.pts * frame.time_base) - self._origin)
                     else:
-                        self.index = (self.index + 1) % len(self.paths)
-                        self._close_unlocked(clip_change=True)
-                        try:
-                            self._open_clip()
-                        except (OSError, RuntimeError) as exc:
-                            log.warning("Skipping sample: %s", exc)
-                            continue
-                        self._next_deadline = time.monotonic() + self._frame_interval
-                    ok, frame = self._cap.read()
-                    if ok and frame is not None:
-                        self.starts_new_clip = True
-                        return frame
-                return None
-            return frame
+                        pts = 0.0 if self._last_pts is None else self._last_pts + self._native_period
+                    self._last_pts = pts
+                    self.media_time = self._clip_start + pts
+                    result = frame.to_ndarray(format="bgr24")
+                    if self.realtime:
+                        if self._epoch is None:
+                            self._epoch = time.monotonic()
+                        time.sleep(max(0.0, self._epoch + self.media_time - time.monotonic()))
+                    return result
+
+                if self._last_pts is not None:
+                    duration = self._duration or self._last_pts + self._native_period
+                    self._clip_start += max(duration, self._last_pts + 1e-6)
+                self.index = (self.index + 1) % len(self.paths)
+                self._close_unlocked(clip_change=True)
+                try:
+                    self._open_clip()
+                except (OSError, ValueError, RuntimeError) as exc:
+                    log.warning("Skipping sample: %s", exc)
+                self.starts_new_clip = True
+            return None
 
     def close(self) -> None:
         with self._lock:
             self._close_unlocked()
 
     def _close_unlocked(self, *, clip_change: bool = False) -> None:
-        if self._cap is not None:
-            self._cap.release()
-            self._cap = None
-            (log.debug if clip_change else log.info)("Closed sample loop %s", self.sample_path)
+        if self._clip is not None:
+            self._frames = None
+            self._clip.close()
+            self._clip = None
+            self._last_pts = None
+            if not clip_change or len(self.paths) > 1:
+                (log.debug if clip_change else log.info)("Closed sample loop %s", self.sample_path)
 
 
 class RawClipRecorder:

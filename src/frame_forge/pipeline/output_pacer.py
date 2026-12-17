@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from frame_forge.sample_timing import SampleClock
+
 
 @dataclass(frozen=True, slots=True)
 class OutputFrame:
@@ -38,6 +40,18 @@ class OutputPacer:
         self._generation = 0
         self._fps = 0.0
         self._drop_late = True
+        self._sample_clock: SampleClock | None = None
+        self._sample_frames: deque[tuple[float, OutputFrame]] = deque()
+
+    @property
+    def sample_clock(self) -> SampleClock | None:
+        with self._condition:
+            return self._sample_clock
+
+    def set_sample_clock(self, clock: SampleClock | None) -> None:
+        with self._condition:
+            self._sample_clock = clock
+            self.reset()
 
     @property
     def generation(self) -> int:
@@ -60,7 +74,29 @@ class OutputPacer:
                 self._fps = 0.0
             self._frames.clear()
             self._pending = None
+            self._sample_frames.clear()
             self._condition.notify_all()
+
+    def queue_sample(
+        self,
+        original: OutputFrame,
+        intermediate: tuple[np.ndarray, ...],
+        *,
+        pts: float,
+        duration: float,
+        fps: float,
+        generation: int,
+    ) -> None:
+        with self._condition:
+            clock = self._sample_clock
+            if clock is None or generation != self._generation:
+                return
+            self._fps = fps
+            self._sample_frames.append((pts, original))
+            for index, frame in enumerate(intermediate, 1):
+                slot = pts + duration * index / (len(intermediate) + 1)
+                self._sample_frames.append((slot, OutputFrame(original.raw, original.before, frame)))
+            clock.prime_video()
 
     def queue_pair(
         self,
@@ -82,6 +118,12 @@ class OutputPacer:
 
     def take(self, now: float) -> tuple[OutputFrame, int] | None:
         with self._condition:
+            if self._sample_clock is not None:
+                position = self._sample_clock.position(now)
+                latest = None
+                while self._sample_frames and self._sample_frames[0][0] <= position:
+                    _, latest = self._sample_frames.popleft()
+                return (latest, self._generation) if latest is not None else None
             while self._frames or self._pending is not None:
                 if not self._frames:
                     self._start_pending_batch()

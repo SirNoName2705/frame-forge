@@ -31,6 +31,7 @@ from frame_forge.pipeline.sources import (
 )
 from frame_forge.pipeline_spec import VSR_SAME_SIZE_QUALITIES
 from frame_forge.presets import CropRect, EffectsSettings, Preset, V4L2Settings
+from frame_forge.sample_timing import VIDEO_LOOKAHEAD, SampleAudioLink, SampleClock
 
 log = get_logger("pipeline.controller")
 
@@ -189,6 +190,7 @@ class PipelineController:
         self._state_lock = threading.Lock()
         self._source_mode: str = "camera"
         self._sample_path: Path | tuple[Path, ...] = config.paths.samples_dir / "sample.mp4"
+        self._sample_audio: SampleAudioLink | None = None
         self._pending_source_reload = threading.Event()
         self._active_source: FrameSource | None = None
         self._record_lock = threading.Lock()
@@ -252,8 +254,11 @@ class PipelineController:
                 self._source_mode = source_mode
             if sample_path is not None:
                 self._sample_path = sample_path
+            changed = self._source_mode != prev_mode or self._sample_path != prev_sample
+            if changed:
+                self._unlink_sample_audio_unlocked()
             if self.is_running:
-                if self._source_mode != prev_mode or self._sample_path != prev_sample:
+                if changed:
                     log.info(
                         "Source changed: '%s' -> '%s' (target=%s)",
                         prev_mode,
@@ -318,6 +323,7 @@ class PipelineController:
         """Stop capture + effects thread and release active input source."""
         with self._state_lock:
             self._capture_stop.set()
+            self._unlink_sample_audio_unlocked()
             self._output_pacer.reset()
             thread = self._capture_thread
 
@@ -339,6 +345,7 @@ class PipelineController:
         if source_mode not in {"camera", "sample_loop"}:
             raise ValueError(f"Unsupported source_mode: {source_mode}")
         with self._state_lock:
+            self._unlink_sample_audio_unlocked()
             prev_mode = self._source_mode
             self._source_mode = source_mode
             if sample_path is not None:
@@ -347,6 +354,31 @@ class PipelineController:
             self._pending_source_reload.set()
             self._output_pacer.reset()
         log.info("Source changed: '%s' -> '%s' (target=%s)", prev_mode, source_mode, target_detail)
+
+    def link_sample_audio(self, path: Path) -> SampleAudioLink | None:
+        """Restart the selected video playlist on the same timeline as its AFX track."""
+        with self._state_lock:
+            playlist = (self._sample_path,) if isinstance(self._sample_path, Path) else self._sample_path
+            if not self.is_running or self._source_mode != "sample_loop" or path not in playlist:
+                return None
+            self._unlink_sample_audio_unlocked()
+            link = SampleAudioLink(path, playlist)
+            self._sample_audio = link
+            self._pending_source_reload.set()
+            self._output_pacer.reset()
+            return link
+
+    def unlink_sample_audio(self, link: SampleAudioLink) -> None:
+        with self._state_lock:
+            if link is self._sample_audio:
+                self._unlink_sample_audio_unlocked()
+                self._pending_source_reload.set()
+                self._output_pacer.reset()
+
+    def _unlink_sample_audio_unlocked(self) -> None:
+        if self._sample_audio is not None:
+            self._sample_audio.stop.set()
+            self._sample_audio = None
 
     def set_camera_device(self, camera_device: str) -> None:
         """Switch physical V4L2 camera device ('auto' or explicit /dev/... path) without closing /dev/video10."""
@@ -388,7 +420,10 @@ class PipelineController:
         previous = self.effect_chain.get_settings()
         self.effect_chain.update_settings(effects)
         clean = self.effect_chain.get_settings()
-        if _frame_generation_settings(clean) != _frame_generation_settings(previous):
+        if (
+            _frame_generation_settings(clean) != _frame_generation_settings(previous)
+            or (clean != previous and self._output_pacer.sample_clock is not None)
+        ):
             self._output_pacer.reset()
         self._mic_monitor.set_target_source(effects.eye_contact_mic_source)
 
@@ -599,7 +634,7 @@ class PipelineController:
             return SampleLoopSource(
                 sample_path=self._sample_path,
                 target_fps=float(self.config.fps),
-                realtime=True,
+                realtime=False,
             )
         return LiveCameraSource(
             device=self.config.camera_device,
@@ -619,14 +654,16 @@ class PipelineController:
         previous_shape: tuple[int, ...] | None = None
         previous_output: OutputFrame | None = None
         previous_generation = -1
+        previous_pts = 0.0
+        sample_clock: SampleClock | None = None
+        sample_audio: SampleAudioLink | None = None
 
         try:
             while not self._capture_stop.is_set():
-                self.effect_chain.prepare_frame()
+                settings = self.effect_chain.prepare_frame()
                 if source is None or self._pending_source_reload.is_set():
-                    self._output_pacer.reset()
+                    self._output_pacer.set_sample_clock(None)
                     reset_temporal = True
-                    self._pending_source_reload.clear()
                     if source is not None:
                         if self._av_recorder is not None:
                             self._av_recorder.fail("Camera source changed during sample recording")
@@ -636,20 +673,38 @@ class PipelineController:
                             self._active_source = None
                     try:
                         with self._state_lock:
+                            self._pending_source_reload.clear()
                             opening_settings = self._v4l2_settings
                             candidate = self._build_source()
+                            sample_audio = self._sample_audio
                         candidate.open()
                         source = candidate
+                        sample_clock = None
+                        if isinstance(source, SampleLoopSource):
+                            sample_clock = sample_audio.clock if sample_audio is not None else SampleClock()
+                            self._output_pacer.set_sample_clock(sample_clock)
                         with self._state_lock:
                             if isinstance(source, LiveCameraSource) and opening_settings != self._v4l2_settings:
                                 source.set_v4l2_settings(self._v4l2_settings)
                             self._active_source = source
                     except Exception as exc:  # noqa: BLE001
                         log.error("Failed to open input source '%s': %s", self._source_mode, exc)
+                        if sample_audio is not None:
+                            self.unlink_sample_audio(sample_audio)
                         self._capture_stop.wait(0.5)
                         continue
 
-                raw_frame = source.read()
+                try:
+                    raw_frame = source.read()
+                except (OSError, ValueError, RuntimeError) as exc:
+                    if not isinstance(source, SampleLoopSource):
+                        raise
+                    log.warning("Could not read sample %s: %s", source.sample_path, exc)
+                    if sample_audio is not None:
+                        self.unlink_sample_audio(sample_audio)
+                    self._pending_source_reload.set()
+                    self._capture_stop.wait(0.5)
+                    continue
                 if raw_frame is None:
                     av_recorder = self._av_recorder
                     if av_recorder is not None and av_recorder.start_ns is not None:
@@ -659,6 +714,22 @@ class PipelineController:
                     reset_temporal = True
                     self._capture_stop.wait(0.005)
                     continue
+
+                sample_pts = 0.0
+                if isinstance(source, SampleLoopSource):
+                    assert sample_clock is not None
+                    sample_pts = source.media_time
+                    if sample_clock.audible:
+                        lookahead = VIDEO_LOOKAHEAD
+                    else:
+                        lookahead = (2 / source.output_fps if _frame_generation_settings(settings)[0] else 0)
+                    while (
+                        sample_clock.video_ready.is_set()
+                        and sample_pts > max(0.0, sample_clock.position(time.monotonic())) + lookahead
+                        and not self._pending_source_reload.is_set()
+                        and not self._capture_stop.wait(0.005)
+                    ):
+                        pass
 
                 if self._pending_source_reload.is_set() or self._capture_stop.is_set():
                     continue
@@ -709,7 +780,31 @@ class PipelineController:
                 output = OutputFrame(raw_frame, before, processed)
 
                 geometry_changed = previous_output is not None and previous_output.processed.shape != processed.shape
-                if not vfg_enabled:
+                if sample_clock is not None:
+                    self._last_gpu_stage_ms = self.effect_chain.gpu_stage_ms
+                    sample_fps = self.config.fps
+                    if previous_output is not None and previous_generation == generation:
+                        intermediate = ()
+                        if vfg_enabled and not discontinuity and not geometry_changed:
+                            interpolation_start = time.monotonic()
+                            intermediate = self._frame_generation.interpolate(
+                                previous_output.processed, processed, mode=mode, multiplier=multiplier,
+                            )
+                            if intermediate:
+                                self._last_gpu_stage_ms += (time.monotonic() - interpolation_start) * 1000
+                        if vfg_enabled and not self._frame_generation.bypassed:
+                            sample_fps *= multiplier
+                        self._output_pacer.queue_sample(
+                            previous_output, intermediate, pts=previous_pts,
+                            duration=sample_pts - previous_pts, fps=sample_fps, generation=generation,
+                        )
+                    if not vfg_enabled:
+                        self._output_pacer.queue_sample(
+                            output, (), pts=sample_pts, duration=0, fps=self.config.fps, generation=generation,
+                        )
+                    if not vfg_enabled or (discontinuity and self._frame_generation.bypassed):
+                        self._frame_generation.reset()
+                elif not vfg_enabled:
                     self._frame_generation.reset()
                     previous_output = None
                 elif discontinuity or geometry_changed or previous_generation != generation:
@@ -720,7 +815,9 @@ class PipelineController:
                         self._output_pacer.reset(keep_rate=True)
                         generation = self._output_pacer.generation
 
-                if previous_output is not None:
+                if sample_clock is not None:
+                    previous_pts = sample_pts
+                elif previous_output is not None:
                     interpolation_start = time.monotonic()
                     intermediate = self._frame_generation.interpolate(
                         previous_output.processed, processed, mode=mode, multiplier=multiplier
@@ -756,11 +853,8 @@ class PipelineController:
                     fps_window_count = 0
                     fps_window_start = now
 
-                for cb in list(self._raw_preview_callbacks):
-                    try:
-                        cb(raw_frame)
-                    except Exception as exc:  # noqa: BLE001
-                        log.debug("Raw preview callback error: %s", exc)
+                if sample_clock is None:
+                    self._publish_raw(raw_frame)
         finally:
             if self._av_recorder is not None:
                 self._av_recorder.fail("Camera capture stopped during sample recording")
@@ -768,7 +862,7 @@ class PipelineController:
                 if source is not None:
                     source.close()
             finally:
-                self._output_pacer.reset()
+                self._output_pacer.set_sample_clock(None)
                 self._frame_generation.reset()
                 self.effect_chain.release_vsr()
                 self.effect_chain.release_background()
@@ -787,6 +881,13 @@ class PipelineController:
             except Exception as exc:  # noqa: BLE001
                 log.debug("Preview callback error: %s", exc)
 
+    def _publish_raw(self, frame: np.ndarray) -> None:
+        for callback in list(self._raw_preview_callbacks):
+            try:
+                callback(frame)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Raw preview callback error: %s", exc)
+
     def _vcam_writer_loop(self) -> None:
         next_tick = time.monotonic()
         previous_fps = 0.0
@@ -797,8 +898,14 @@ class PipelineController:
             if fps != previous_fps:
                 next_tick = now
                 previous_fps = fps
+            sample = self._output_pacer.sample_clock is not None
+            if sample and (item := self._output_pacer.take(now)) is not None:
+                frame, generation = item
+                if generation == self._output_pacer.generation:
+                    self._publish_raw(frame.raw)
+                    self._publish_processed(frame)
             if next_tick > now:
-                self._vcam_stop.wait(next_tick - now)
+                self._vcam_stop.wait(min(next_tick - now, 0.003) if sample else next_tick - now)
                 continue
             # Keep cadence without trying to write a burst after a stalled tick.
             if now - next_tick >= interval:
@@ -806,7 +913,7 @@ class PipelineController:
             next_tick += interval
 
             self.vcam_sink.set_frame_rate(fps)
-            if (item := self._output_pacer.take(now)) is not None:
+            if not sample and (item := self._output_pacer.take(now)) is not None:
                 frame, generation = item
                 if generation == self._output_pacer.generation:
                     self._publish_processed(frame)
