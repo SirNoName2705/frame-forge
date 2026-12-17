@@ -154,6 +154,14 @@ def test_main_window_offscreen_construct_apply_close(
     assert window.mirror_preview.text() == tr("⇄ Mirror")
     assert effects in [window.tabs.tabText(i) for i in range(window.tabs.count())]
     assert window.tabs.isTabVisible(window.tabs.indexOf(window._models_setup_tab)) is not in_docker
+    audio_effects_index = window.tabs.indexOf(window._audio_effects_tab)
+    assert window.tabs.isTabVisible(audio_effects_index)
+    assert window.tabs.tabText(audio_effects_index) == tr("Audio Effects")
+    setup_shortcuts = [
+        button for button in window._audio_effects_tab.findChildren(QPushButton)
+        if button.text() == tr("Open Models && Setup")
+    ]
+    assert bool(setup_shortcuts) is not in_docker
     assert window.tabs.tabText(window.tabs.count() - 1) == {"en": "Settings", "de": "Einstellungen"}[language]
     for card in (window.relight_card, window.effect_cards["image_tune"]):
         assert card.isAncestorOf(_find_button(card, tr("Restore Defaults")))
@@ -1705,6 +1713,7 @@ def test_afx_setup_refreshes_denoiser_readiness_from_disk(tmp_path, monkeypatch)
     gpu = Mock(return_value=("Test RTX", (8, 9)))
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr("frame_forge.ui.i18n._language", "en")
+    monkeypatch.setattr("frame_forge.ui.main_window.is_docker_container", lambda: False)
     monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", gpu)
     monkeypatch.setattr("frame_forge.afx_status.cuda_device", gpu)
     app = QApplication.instance() or QApplication([])
@@ -1712,7 +1721,17 @@ def test_afx_setup_refreshes_denoiser_readiness_from_disk(tmp_path, monkeypatch)
     script = tmp_path / "scripts" / "setup_nvidia_local.sh"
     script.parent.mkdir()
     script.touch()
-    panel = ModelsSetup(RuntimeConfig(paths))
+    window = MainWindow(
+        RuntimeConfig(paths, camera_device="/dev/nonexistent"),
+        PresetStore(paths.presets_dir),
+        Preset(),
+    )
+    window._timer.stop()
+    panel = window.models_setup
+    audio_effects = window._audio_effects_tab
+    afx_status = window._afx_status_label
+    setup_shortcut = _find_button(audio_effects, "Open Models && Setup")
+    audio_index = next(i for i in range(window.tabs.count()) if window.tabs.tabText(i) == "Audio")
     core = panel.afx_tab.core_card
     denoiser = panel.afx_tab.cards_by_id["afx_denoiser"]
     studio_voice = panel.afx_tab.cards_by_id["afx_studio_voice"]
@@ -1739,6 +1758,11 @@ def test_afx_setup_refreshes_denoiser_readiness_from_disk(tmp_path, monkeypatch)
                 panel.process.readyReadStandardOutput.disconnect(panel.cancel_setup)
 
     try:
+        window.show()
+        window.tabs.setCurrentWidget(audio_effects)
+        assert afx_status.isVisible()
+        assert setup_shortcut.isVisible() and setup_shortcut.isEnabled()
+        assert afx_status.text() == "AFX SDK Core required"
         assert core.status_label.text() == "Not installed"
         assert denoiser.status_label.text() == "AFX SDK Core required"
         assert denoiser.action_button.text() == "Download Feature"
@@ -1748,8 +1772,16 @@ def test_afx_setup_refreshes_denoiser_readiness_from_disk(tmp_path, monkeypatch)
             (("", None), "CUDA GPU unavailable"),
             (("Older GPU", (6, 1)), "GPU unsupported by NVIDIA Audio Effects"),
         ):
+            window.tabs.setCurrentIndex(audio_index)
+            assert window.tabs.currentWidget().isAncestorOf(window.apply_audio_button)
+            assert window.apply_audio_button.isEnabled()
             gpu.return_value = device
-            panel.refresh_catalog_states()
+            window.tabs.setCurrentWidget(audio_effects)
+            assert afx_status.text() == summary
+            panel.subtabs.setCurrentWidget(panel.base_tab)
+            setup_shortcut.click()
+            assert window.tabs.currentWidget() is window._models_setup_tab
+            assert panel.subtabs.currentWidget() is panel.afx_tab
             assert core.status_label.text() == summary
             assert denoiser.status_label.text() == "Requires a supported CUDA GPU"
             assert not core.core_button.isEnabled() and not denoiser.action_button.isEnabled()
@@ -1771,7 +1803,9 @@ def test_afx_setup_refreshes_denoiser_readiness_from_disk(tmp_path, monkeypatch)
             (folder / filename).parent.mkdir(parents=True)
             (folder / filename).write_bytes(b"feature")
             (folder / ".installed-sm89").write_text(f"{filename}\n")
-        panel.refresh_catalog_states()
+        window.tabs.setCurrentWidget(audio_effects)
+        assert afx_status.text() == "48 kHz denoiser model or feature files missing"
+        setup_shortcut.click()
         assert core.status_label.text() == "Core installed"
         assert denoiser.status_label.text() == "48 kHz denoiser model or feature files missing"
         assert denoiser.action_button.text() == "Download Feature"
@@ -1784,21 +1818,24 @@ def test_afx_setup_refreshes_denoiser_readiness_from_disk(tmp_path, monkeypatch)
         model_arg = shlex.quote(str(model))
         manifest_arg = shlex.quote(str(feature_dir / ".installed-sm89"))
         run_setup(f"printf model > {model_arg}\nprintf '%s\\n' {model_name} >> {manifest_arg}\n")
+        assert afx_status.text() == "48 kHz denoiser package ready on disk for the demo"
         assert denoiser.status_label.text() == "Ready on disk"
         assert denoiser.action_button.text() == "Verify Feature"
 
         run_setup(f"rm {model_arg}\nexit 1\n")
         assert panel.status.text().startswith("Setup failed")
+        assert afx_status.text() == "48 kHz denoiser model or feature files missing"
         assert denoiser.status_label.text() == "48 kHz denoiser model or feature files missing"
         assert denoiser.action_button.text() == "Download Feature"
 
         run_setup(f"printf model > {model_arg}\necho '[AFX] File written'\nsleep 30\n", cancel=True)
         assert panel.status.text() == "Setup canceled. You can try again."
+        assert afx_status.text() == "48 kHz denoiser package ready on disk for the demo"
         assert denoiser.status_label.text() == "Ready on disk"
         assert denoiser.action_button.isEnabled()
         assert studio_voice.status_label.text() == "Installed"
     finally:
-        panel.close()
+        window.close()
         app.processEvents()
 
 

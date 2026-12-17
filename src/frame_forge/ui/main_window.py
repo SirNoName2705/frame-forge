@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from frame_forge.afx_status import AfxDenoiserState, detect_afx_denoiser
 from frame_forge.app_settings import (
     DEFAULT_WINDOW_SIZE,
     MIN_WINDOW_SIZE,
@@ -337,11 +338,13 @@ class MainWindow(QMainWindow):
         self._build_camera_tab()
         self._in_docker = is_docker_container()
         self._build_audio_tab()
+        self._build_audio_effects_tab()
         self.models_setup = ModelsSetup(self.config)
         self.models_setup.cpu_model_verified.connect(self._reload_background_fallback)
         self.models_setup.restart_requested.connect(self.request_restart)
         self.models_setup.open_settings_requested.connect(self.open_ngc_key_settings)
         self.models_setup.hdri_installed.connect(self._on_models_hdri_installed)
+        self.models_setup.setup_stopped.connect(self._refresh_audio_effects_status)
         self.ngc_key_changed.connect(self.models_setup.refresh_ngc_key_status)
         self._models_setup_tab = self._wrap_scroll(self.models_setup)
         self._add_navigation_tab(
@@ -349,6 +352,7 @@ class MainWindow(QMainWindow):
         )
         self.tabs.setTabVisible(self.tabs.indexOf(self._models_setup_tab), not self._in_docker)
         self._build_settings_tab()
+        self.tabs.currentChanged.connect(self._on_navigation_changed)
         layout.addWidget(self._build_master_bar())
         self.setCentralWidget(root)
         self._update_capabilities()
@@ -906,6 +910,48 @@ class MainWindow(QMainWindow):
         self._add_navigation_tab(
             self._wrap_scroll(tab), tr("Audio"), "audio-volume-high", QStyle.StandardPixmap.SP_MediaVolume
         )
+
+    def _build_audio_effects_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        card = ForgeCard("afx_denoiser", tr("Audio Noise Removal"), toggleable=False)
+        self._afx_status_label = QLabel()
+        self._afx_status_label.setWordWrap(True)
+        card.add_widget(self._afx_status_label)
+        if not self._in_docker:
+            setup = QPushButton(tr("Open Models && Setup"))
+            setup.clicked.connect(self._open_afx_setup)
+            card.add_widget(setup)
+        layout.addWidget(card)
+        layout.addStretch()
+        self._audio_effects_tab = self._wrap_scroll(tab)
+        self._add_navigation_tab(
+            self._audio_effects_tab, tr("Audio Effects"), "audio-input-microphone",
+            QStyle.StandardPixmap.SP_MediaVolume,
+        )
+
+    def _on_navigation_changed(self, index: int) -> None:
+        if self.tabs.widget(index) == self._audio_effects_tab:
+            self._refresh_audio_effects_status()
+
+    def _refresh_audio_effects_status(self) -> None:
+        match detect_afx_denoiser(self.config).state:
+            case AfxDenoiserState.GPU_UNAVAILABLE:
+                status = tr("CUDA GPU unavailable")
+            case AfxDenoiserState.GPU_UNSUPPORTED:
+                status = tr("GPU unsupported by NVIDIA Audio Effects")
+            case AfxDenoiserState.CORE_MISSING:
+                status = tr("AFX SDK Core required")
+            case AfxDenoiserState.DENOISER_MISSING:
+                status = tr("48 kHz denoiser model or feature files missing")
+            case AfxDenoiserState.READY_ON_DISK:
+                status = tr("48 kHz denoiser package ready on disk for the demo")
+        self._afx_status_label.setText(status)
+
+    def _open_afx_setup(self) -> None:
+        self.models_setup.refresh_catalog_states()
+        self.models_setup.subtabs.setCurrentWidget(self.models_setup.afx_tab)
+        self.tabs.setCurrentWidget(self._models_setup_tab)
 
     def _refresh_audio_choices(self) -> None:
         self._ee_available = not self._in_docker or resolve_easyeffects_cmd() is not None
