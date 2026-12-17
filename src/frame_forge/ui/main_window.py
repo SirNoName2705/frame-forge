@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -47,6 +48,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from frame_forge.afx_demo import AfxDemoController, AfxDemoState
 from frame_forge.afx_status import AfxDenoiserState, detect_afx_denoiser
 from frame_forge.app_settings import (
     DEFAULT_WINDOW_SIZE,
@@ -149,6 +151,7 @@ class MainWindow(QMainWindow):
         self._settings = app_settings or self.settings_store.load()
         self._theme = theme or self._settings.theme
         self.restart_requested = False
+        self._close_pending = False
         self._changed_cli_settings: set[str] = set()
         self._reset_window_geometry: QSize | None = None
         self.store = preset_store
@@ -912,6 +915,12 @@ class MainWindow(QMainWindow):
         )
 
     def _build_audio_effects_tab(self) -> None:
+        self._afx_demo = AfxDemoController(self.config)
+        self._afx_denoiser_ready = False
+        self._afx_demo_timer = QTimer(self)
+        self._afx_demo_timer.setInterval(100)
+        self._afx_demo_timer.timeout.connect(self._poll_afx_demo)
+
         tab = QWidget()
         layout = QVBoxLayout(tab)
         card = ForgeCard("afx_denoiser", tr("Audio Noise Removal"), toggleable=False)
@@ -923,6 +932,41 @@ class MainWindow(QMainWindow):
             setup.clicked.connect(self._open_afx_setup)
             card.add_widget(setup)
         layout.addWidget(card)
+
+        demo = ForgeCard("afx_demo", tr("WAV Demo"), toggleable=False)
+        form = self._add_card_form(demo)
+        self._afx_wav_path = QLineEdit()
+        self._afx_wav_path.setReadOnly(True)
+        self._afx_wav_path.setPlaceholderText(tr("48 kHz mono 16-bit PCM WAV"))
+        form.addRow(tr("WAV file"), self._afx_wav_path)
+        self._afx_choose_button = QPushButton(tr("Choose WAV…"))
+        self._afx_choose_button.clicked.connect(self._choose_afx_wav)
+        form.addRow(self._afx_choose_button)
+
+        self._afx_mode = QComboBox()
+        self._afx_mode.addItem(tr("Noise Removal"), False)
+        self._afx_mode.addItem(tr("Bypass"), True)
+        self._afx_mode.currentIndexChanged.connect(self._refresh_afx_demo)
+        form.addRow(tr("Mode"), self._afx_mode)
+
+        actions = QHBoxLayout()
+        self._afx_start_button = QPushButton(tr("Start"))
+        self._afx_start_button.clicked.connect(self._start_afx_demo)
+        actions.addWidget(self._afx_start_button)
+        self._afx_stop_button = QPushButton(tr("Stop"))
+        self._afx_stop_button.clicked.connect(self._stop_afx_demo)
+        actions.addWidget(self._afx_stop_button)
+        actions.addStretch()
+        form.addRow(actions)
+
+        self._afx_run_label = QLabel()
+        self._afx_run_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._afx_run_label.setWordWrap(True)
+        form.addRow(self._afx_run_label)
+        layout.addWidget(demo)
+        self._afx_wav_path.textChanged.connect(self._refresh_afx_demo)
+        self._refresh_afx_demo()
+
         layout.addStretch()
         self._audio_effects_tab = self._wrap_scroll(tab)
         self._add_navigation_tab(
@@ -935,7 +979,9 @@ class MainWindow(QMainWindow):
             self._refresh_audio_effects_status()
 
     def _refresh_audio_effects_status(self) -> None:
-        match detect_afx_denoiser(self.config).state:
+        state = detect_afx_denoiser(self.config).state
+        self._afx_denoiser_ready = state is AfxDenoiserState.READY_ON_DISK
+        match state:
             case AfxDenoiserState.GPU_UNAVAILABLE:
                 status = tr("CUDA GPU unavailable")
             case AfxDenoiserState.GPU_UNSUPPORTED:
@@ -947,6 +993,73 @@ class MainWindow(QMainWindow):
             case AfxDenoiserState.READY_ON_DISK:
                 status = tr("48 kHz denoiser package ready on disk for the demo")
         self._afx_status_label.setText(status)
+        self._refresh_afx_demo()
+
+    def _choose_afx_wav(self) -> None:
+        current = self._afx_wav_path.text()
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("Choose a local WAV file"), current, tr("WAV files (*.wav *.WAV)"),
+        )
+        if path:
+            self._afx_wav_path.setText(path)
+
+    def _start_afx_demo(self) -> None:
+        if self._close_pending or self._afx_demo.status.active:
+            return
+        path = self._afx_wav_path.text()
+        if not path:
+            return
+        bypass = bool(self._afx_mode.currentData())
+        if not bypass:
+            self._refresh_audio_effects_status()
+            if not self._afx_denoiser_ready:
+                return
+        self._afx_demo.start(path, bypass=bypass)
+        if self._refresh_afx_demo():
+            self._afx_demo_timer.start()
+
+    def _stop_afx_demo(self) -> None:
+        self._afx_demo.stop()
+        self._refresh_afx_demo()
+
+    def _refresh_afx_demo(self) -> bool:
+        status = self._afx_demo.status
+        can_configure = not status.active and not self._close_pending
+        self._afx_choose_button.setEnabled(can_configure)
+        self._afx_mode.setEnabled(can_configure)
+        self._afx_start_button.setEnabled(
+            can_configure and bool(self._afx_wav_path.text())
+            and (bool(self._afx_mode.currentData()) or self._afx_denoiser_ready)
+        )
+        self._afx_stop_button.setEnabled(
+            status.state is AfxDemoState.RUNNING and not self._close_pending
+        )
+
+        match status.state:
+            case AfxDemoState.IDLE:
+                message = tr("Demo idle")
+            case AfxDemoState.RUNNING:
+                message = tr("Demo running…")
+            case AfxDemoState.STOPPING:
+                message = tr("Stopping demo…")
+            case AfxDemoState.COMPLETED:
+                message = tr("Demo completed")
+            case AfxDemoState.STOPPED:
+                message = tr("Demo stopped")
+            case AfxDemoState.FAILED:
+                message = tr("Demo failed: {error}").format(
+                    error=status.error or tr("Unknown error"),
+                )
+        self._afx_run_label.setText(message)
+        return status.active
+
+    def _poll_afx_demo(self) -> None:
+        active = self._refresh_afx_demo()
+        if self._close_pending:
+            if not self.models_setup.running and self._afx_demo.wait(timeout=0):
+                self.close()
+        elif not active:
+            self._afx_demo_timer.stop()
 
     def _open_afx_setup(self) -> None:
         self.models_setup.refresh_catalog_states()
@@ -1591,12 +1704,17 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event) -> None:
+        if not self._close_pending:
+            self._close_pending = True
+            self._stop_afx_demo()
         if self.models_setup.running:
             self.tabs.setCurrentWidget(self._models_setup_tab)
-            self.models_setup.setup_stopped.connect(self.close, Qt.ConnectionType.SingleShotConnection)
             self.models_setup.cancel_setup()
+        if self.models_setup.running or not self._afx_demo.wait(timeout=0):
+            self._afx_demo_timer.start()
             event.ignore()
             return
+        self._afx_demo_timer.stop()
         self._timer.stop()
         self._v4l2_timer.stop()
         self.record_cancel.set()
