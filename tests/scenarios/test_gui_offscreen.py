@@ -6,6 +6,7 @@ import errno
 import hashlib
 import io
 import os
+import shlex
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from frame_forge.afx_packages import CORE_FILES
 from frame_forge.app_settings import AppSettings, AppSettingsStore
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
@@ -1537,6 +1539,7 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
     monkeypatch.setattr("frame_forge.ui.i18n._language", language)
     monkeypatch.setattr("frame_forge.ui.main_window.is_docker_container", lambda: False)
     monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda index: ("Test RTX", (8, 9)))
+    monkeypatch.setattr("frame_forge.afx_status.cuda_device", lambda index: ("Test RTX", (8, 9)))
     restart_prompt = Mock(return_value=False)
     monkeypatch.setattr("frame_forge.ui.models_setup.prompt_restart", restart_prompt)
     set_session_ngc_key(None)
@@ -1660,6 +1663,7 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
         audio_card.action_button.click()
         loop.exec()
         assert f"--cores afx --afx-features {audio_card.spec.ngc_feature_id}" in panel.log.toPlainText()
+        assert audio_card.status_label.text() == tr("AFX SDK Core required")
         restart_prompt.assert_called_once()
 
         # Dual-key automatic retry when NGC_CLI_API_KEY and NGC_API_KEY differ in .env
@@ -1692,6 +1696,109 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
     finally:
         set_session_ngc_key(None)
         window.close()
+        app.processEvents()
+
+
+def test_afx_setup_refreshes_denoiser_readiness_from_disk(tmp_path, monkeypatch):
+    from PySide6.QtCore import QEventLoop
+
+    gpu = Mock(return_value=("Test RTX", (8, 9)))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.i18n._language", "en")
+    monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", gpu)
+    monkeypatch.setattr("frame_forge.afx_status.cuda_device", gpu)
+    app = QApplication.instance() or QApplication([])
+    paths = replace(resolve_paths(tmp_path / "local"), portable_root=tmp_path)
+    script = tmp_path / "scripts" / "setup_nvidia_local.sh"
+    script.parent.mkdir()
+    script.touch()
+    panel = ModelsSetup(RuntimeConfig(paths))
+    core = panel.afx_tab.core_card
+    denoiser = panel.afx_tab.cards_by_id["afx_denoiser"]
+    studio_voice = panel.afx_tab.cards_by_id["afx_studio_voice"]
+    panel.nvidia_consent.setChecked(True)
+
+    def run_setup(commands, *, cancel=False):
+        script.write_text(commands)
+        loop = QEventLoop()
+        timeout = QTimer()
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(loop.quit)
+        panel.setup_stopped.connect(loop.quit)
+        if cancel:
+            panel.process.readyReadStandardOutput.connect(panel.cancel_setup)
+        try:
+            denoiser.action_button.click()
+            assert panel.running
+            timeout.start(5000)
+            loop.exec()
+            assert timeout.isActive() and not panel.running
+        finally:
+            panel.setup_stopped.disconnect(loop.quit)
+            if cancel:
+                panel.process.readyReadStandardOutput.disconnect(panel.cancel_setup)
+
+    try:
+        assert core.status_label.text() == "Not installed"
+        assert denoiser.status_label.text() == "AFX SDK Core required"
+        assert denoiser.action_button.text() == "Download Feature"
+        assert denoiser.action_button.isEnabled()
+
+        for device, summary in (
+            (("", None), "CUDA GPU unavailable"),
+            (("Older GPU", (6, 1)), "GPU unsupported by NVIDIA Audio Effects"),
+        ):
+            gpu.return_value = device
+            panel.refresh_catalog_states()
+            assert core.status_label.text() == summary
+            assert denoiser.status_label.text() == "Requires a supported CUDA GPU"
+            assert not core.core_button.isEnabled() and not denoiser.action_button.isEnabled()
+
+        gpu.return_value = ("Test RTX", (8, 9))
+        sdk = paths.afxsdk_dir
+        (sdk.parent / "external").mkdir(parents=True)
+        sdk.mkdir()
+        (sdk / "external").symlink_to("../external")
+        for name in CORE_FILES:
+            path = sdk / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"core")
+        for feature, filename in (
+            ("denoiser", "lib/libnv_audiofx_denoiser.so"),
+            ("studio_voice", "lib/libnv_audiofx_studio_voice.so"),
+        ):
+            folder = sdk / "features" / feature
+            (folder / filename).parent.mkdir(parents=True)
+            (folder / filename).write_bytes(b"feature")
+            (folder / ".installed-sm89").write_text(f"{filename}\n")
+        panel.refresh_catalog_states()
+        assert core.status_label.text() == "Core installed"
+        assert denoiser.status_label.text() == "48 kHz denoiser model or feature files missing"
+        assert denoiser.action_button.text() == "Download Feature"
+        assert studio_voice.status_label.text() == "Installed"
+
+        feature_dir = sdk / "features" / "denoiser"
+        model_name = "models/sm_89/denoiser_48k.trtpkg"
+        model = feature_dir / model_name
+        model.parent.mkdir(parents=True)
+        model_arg = shlex.quote(str(model))
+        manifest_arg = shlex.quote(str(feature_dir / ".installed-sm89"))
+        run_setup(f"printf model > {model_arg}\nprintf '%s\\n' {model_name} >> {manifest_arg}\n")
+        assert denoiser.status_label.text() == "Ready on disk"
+        assert denoiser.action_button.text() == "Verify Feature"
+
+        run_setup(f"rm {model_arg}\nexit 1\n")
+        assert panel.status.text().startswith("Setup failed")
+        assert denoiser.status_label.text() == "48 kHz denoiser model or feature files missing"
+        assert denoiser.action_button.text() == "Download Feature"
+
+        run_setup(f"printf model > {model_arg}\necho '[AFX] File written'\nsleep 30\n", cancel=True)
+        assert panel.status.text() == "Setup canceled. You can try again."
+        assert denoiser.status_label.text() == "Ready on disk"
+        assert denoiser.action_button.isEnabled()
+        assert studio_voice.status_label.text() == "Installed"
+    finally:
+        panel.close()
         app.processEvents()
 
 

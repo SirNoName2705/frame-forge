@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from frame_forge.afx_status import AfxDenoiserState, detect_afx_denoiser
 from frame_forge.config import NGC_KEY_ENV_VARS, RuntimeConfig
 from frame_forge.devices.cuda import cuda_device
 from frame_forge.effects.base import EffectCapabilities
@@ -68,6 +69,18 @@ def _label(text: str = "") -> QLabel:
     label.setTextFormat(Qt.TextFormat.PlainText)
     label.setWordWrap(True)
     return label
+
+
+def _afx_denoiser_summary(state: AfxDenoiserState) -> str:
+    match state:
+        case AfxDenoiserState.GPU_UNAVAILABLE | AfxDenoiserState.GPU_UNSUPPORTED:
+            return tr("Requires a supported CUDA GPU")
+        case AfxDenoiserState.CORE_MISSING:
+            return tr("AFX SDK Core required")
+        case AfxDenoiserState.DENOISER_MISSING:
+            return tr("48 kHz denoiser model or feature files missing")
+        case AfxDenoiserState.READY_ON_DISK:
+            return tr("Ready on disk")
 
 
 class FeatureCardWidget(QGroupBox):
@@ -453,6 +466,8 @@ class ModelsSetup(QWidget):
         self.refresh_catalog_states()
 
     def _supported_gpu(self, family: str) -> bool:
+        if family == "afx":
+            return self._afx_status.sm is not None
         return bool(self.gpu and format_sm(self.compute_capability, family))
 
     @property
@@ -471,6 +486,8 @@ class ModelsSetup(QWidget):
         caps = self._caps
         busy = self.running
         script_available = self.script.is_file()
+        self._afx_status = detect_afx_denoiser(self.config)
+        afx_state = self._afx_status.state
 
         # 1. CPU / Base Card
         cpu_installed = is_feature_installed(paths, CPU_BACKGROUND_SPEC, self.compute_capability)
@@ -500,12 +517,19 @@ class ModelsSetup(QWidget):
 
         # 2. Maxine SDK Sub-Tabs (VFX, AR, AFX)
         for family, sdk_tab in self.sdk_tabs.items():
-            core_spec = sdk_tab.core_spec
-            core_ok = is_core_installed(paths, core_spec)
+            if family == "afx":
+                core_ok = afx_state in (
+                    AfxDenoiserState.DENOISER_MISSING,
+                    AfxDenoiserState.READY_ON_DISK,
+                )
+                gpu_name = self._afx_status.gpu_name
+            else:
+                core_ok = is_core_installed(paths, sdk_tab.core_spec)
+                gpu_name = self.gpu
 
             supported_gpu = self._supported_gpu(family)
             can_nvidia = supported_gpu and script_available
-            if not supported_gpu:
+            if not supported_gpu and family != "afx":
                 sdk_tab.notice_label.setText(
                     tr(
                         "Not available on this device (no supported NVIDIA RTX GPU detected). "
@@ -513,7 +537,7 @@ class ModelsSetup(QWidget):
                     )
                 )
                 sdk_tab.notice_label.show()
-            elif not script_available:
+            elif supported_gpu and not script_available:
                 sdk_tab.notice_label.setText(tr("Setup script missing from this installation."))
                 sdk_tab.notice_label.show()
             else:
@@ -542,9 +566,14 @@ class ModelsSetup(QWidget):
                     runtime_summary = tr("Ready · Eye Contact active")
                 elif rec_installed:
                     runtime_summary = tr("Installed on disk · restart required to activate")
+            elif family == "afx":
+                if afx_state is AfxDenoiserState.GPU_UNAVAILABLE:
+                    runtime_summary = tr("CUDA GPU unavailable")
+                elif afx_state is AfxDenoiserState.GPU_UNSUPPORTED:
+                    runtime_summary = tr("GPU unsupported by NVIDIA Audio Effects")
 
             sdk_tab.core_card.update_state(
-                gpu_name=self.gpu,
+                gpu_name=gpu_name,
                 supported_gpu=supported_gpu,
                 core_installed=core_ok,
                 recommended_ready=rec_installed,
@@ -555,8 +584,16 @@ class ModelsSetup(QWidget):
 
             for spec in sdk_tab.features:
                 card = sdk_tab.cards_by_id[spec.id]
-                feat_ok = is_feature_installed(paths, spec, self.compute_capability)
-                card.update_state(installed=feat_ok, can_run=can_nvidia, busy=busy)
+                if spec.id == "afx_denoiser":
+                    card.update_state(
+                        installed=afx_state is AfxDenoiserState.READY_ON_DISK,
+                        can_run=can_nvidia,
+                        busy=busy,
+                        custom_status=_afx_denoiser_summary(afx_state),
+                    )
+                else:
+                    feat_ok = is_feature_installed(paths, spec, self.compute_capability)
+                    card.update_state(installed=feat_ok, can_run=can_nvidia, busy=busy)
 
     def _on_feature_action(self, spec: FeaturePackageSpec) -> None:
         if spec.family == "cpu":
