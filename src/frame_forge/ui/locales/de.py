@@ -1,6 +1,11 @@
 """German translations for the desktop interface."""
 
 MESSAGES: dict[str, str] = {
+    "Record with microphone": "Mit Mikrofon aufnehmen",
+    "Recording microphone": "Aufnahmemikrofon",
+    "Select a recording microphone…": "Aufnahmemikrofon auswählen …",
+    "No recording microphone is available.": "Kein Aufnahmemikrofon verfügbar.",
+    "Cancel recording": "Aufnahme abbrechen",
     "Language (after restart)": "Sprache (nach Neustart)",
     "Settings": "Einstellungen",
     "Send Before/After comparison (Split and Hold: Before) to virtual camera": (

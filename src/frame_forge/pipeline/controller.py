@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from frame_forge.devices.v4l2 import V4L2Controller, VirtualCameraSink, fit_bgr_
 from frame_forge.effects.base import EffectCapabilities, EffectChain, fault_active
 from frame_forge.effects.frame_generation import VideoFrameGeneration
 from frame_forge.logger import get_logger
+from frame_forge.pipeline.av_sample import AvFrameTap, record_av_sample
 from frame_forge.pipeline.output_pacer import OutputFrame, OutputPacer
 from frame_forge.pipeline.sources import (
     FrameSource,
@@ -191,6 +193,7 @@ class PipelineController:
         self._active_source: FrameSource | None = None
         self._record_lock = threading.Lock()
         self._raw_recorder: RawClipRecorder | None = None
+        self._av_recorder: AvFrameTap | None = None
 
         self._capture_stop = threading.Event()
         self._capture_thread: threading.Thread | None = None
@@ -459,13 +462,66 @@ class PipelineController:
 
     def record_sample(self, duration_seconds: float = 10.0, filename: str = "sample.mp4",
                       progress: Callable[[int], None] | None = None,
-                      cancel: threading.Event | None = None) -> Path:
+                      cancel: threading.Event | None = None, *,
+                      microphone: str | None = None) -> Path:
         if not self._record_lock.acquire(blocking=False):
             raise RuntimeError("A sample recording is already running")
         try:
+            if microphone is not None:
+                target = (self.config.paths.samples_dir / filename).with_suffix(".mkv")
+                return record_av_sample(
+                    target, microphone, duration_seconds, self._record_av_capture, progress, cancel
+                )
             return self._record_sample(duration_seconds, filename, progress, cancel)
         finally:
             self._record_lock.release()
+
+    @contextmanager
+    def _record_av_capture(self, tap: AvFrameTap):
+        with self._state_lock:
+            active = self.is_running and self._source_mode == "camera"
+            if active:
+                self._av_recorder = tap
+            else:
+                camera = LiveCameraSource(
+                    device=self.config.camera_device, width=self.config.width,
+                    height=self.config.height, fps=self.config.fps, v4l2_settings=self._v4l2_settings,
+                )
+        if not active:
+            thread = threading.Thread(
+                target=self._capture_av_camera, args=(camera, tap), name="ff-sample-camera", daemon=True
+            )
+            thread.start()
+        try:
+            yield
+        finally:
+            tap.stopped.set()
+            if active:
+                with self._state_lock:
+                    self._av_recorder = None
+            else:
+                thread.join()
+
+    def _capture_av_camera(self, camera: LiveCameraSource, tap: AvFrameTap) -> None:
+        try:
+            camera.open()
+            while not tap.stopped.is_set():
+                frame = camera.read()
+                if frame is None:
+                    if tap.start_ns is not None:
+                        tap.fail("Camera stopped delivering sample frames")
+                    tap.stopped.wait(0.01)
+                elif not self._push_av_frame(tap, camera, frame):
+                    break
+        except Exception as exc:  # noqa: BLE001 - delivered to the recording worker
+            tap.fail(f"Camera capture failed: {exc}")
+        finally:
+            camera.close()
+
+    def _push_av_frame(self, tap: AvFrameTap, camera: FrameSource, frame: np.ndarray) -> bool:
+        timestamp_ns = getattr(camera, "capture_timestamp_ns", None) or time.monotonic_ns()
+        fps = getattr(camera, "output_fps", self.config.fps)
+        return tap.push(frame, timestamp_ns, fps)
 
     def _record_sample(self, duration_seconds, filename, progress, cancel) -> Path:
         target = self.config.paths.samples_dir / filename
@@ -572,6 +628,8 @@ class PipelineController:
                     reset_temporal = True
                     self._pending_source_reload.clear()
                     if source is not None:
+                        if self._av_recorder is not None:
+                            self._av_recorder.fail("Camera source changed during sample recording")
                         source.close()
                         source = None
                         with self._state_lock:
@@ -593,6 +651,9 @@ class PipelineController:
 
                 raw_frame = source.read()
                 if raw_frame is None:
+                    av_recorder = self._av_recorder
+                    if av_recorder is not None and av_recorder.start_ns is not None:
+                        av_recorder.fail("Camera stopped delivering sample frames")
                     if not reset_temporal:
                         self._output_pacer.reset()
                     reset_temporal = True
@@ -606,6 +667,9 @@ class PipelineController:
                 recorder = self._raw_recorder
                 if recorder is not None and isinstance(source, LiveCameraSource):
                     recorder.push(raw_frame)
+                av_recorder = self._av_recorder
+                if av_recorder is not None and isinstance(source, LiveCameraSource):
+                    self._push_av_frame(av_recorder, source, raw_frame)
 
                 t0 = time.monotonic()
                 generation = self._output_pacer.generation
@@ -698,6 +762,8 @@ class PipelineController:
                     except Exception as exc:  # noqa: BLE001
                         log.debug("Raw preview callback error: %s", exc)
         finally:
+            if self._av_recorder is not None:
+                self._av_recorder.fail("Camera capture stopped during sample recording")
             try:
                 if source is not None:
                     source.close()

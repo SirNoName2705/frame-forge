@@ -66,6 +66,7 @@ from frame_forge.devices.audio_hooks import (
     resolve_easyeffects_cmd,
 )
 from frame_forge.devices.camera_controls import CameraControl
+from frame_forge.devices.sample_microphone import list_sample_microphones
 from frame_forge.devices.v4l2 import VirtualCameraUnavailableError, list_capture_cameras
 from frame_forge.effects.base import EffectCapabilities
 from frame_forge.logger import get_logger
@@ -396,6 +397,14 @@ class MainWindow(QMainWindow):
         self.record_progress.connect(self._record_progress)
         self.record_button.clicked.connect(self._record_sample)
         recording_row.addWidget(self.record_button)
+        self.record_with_mic = QCheckBox(tr("Record with microphone"))
+        self.record_mic_source = QComboBox()
+        mic_label = QLabel(tr("Recording microphone"))
+        mic_label.setBuddy(self.record_mic_source)
+        self.record_cancel_button = QPushButton(tr("Cancel recording"))
+        self.record_cancel_button.clicked.connect(self.record_cancel.set)
+        self.record_cancel_button.hide()
+        recording_row.addWidget(self.record_cancel_button)
         recording_row.addStretch(1)
 
         self.preview_mode_combo = QComboBox(self._preview)
@@ -409,6 +418,12 @@ class MainWindow(QMainWindow):
 
         tools_row = QHBoxLayout()
         preview_controls.addRow(source_controls, recording_row)
+        preview_controls.addRow(self.record_with_mic)
+        preview_controls.addRow(mic_label, self.record_mic_source)
+        preview_controls.setRowVisible(self.record_mic_source, False)
+        self.record_with_mic.toggled.connect(
+            lambda checked: self._toggle_recording_microphone(preview_controls, checked)
+        )
         preview_controls.addRow(tools_row)
         self.edit_crop_button = QPushButton(tr("Edit crop"))
         self.edit_crop_button.setCheckable(True)
@@ -1428,12 +1443,41 @@ class MainWindow(QMainWindow):
         else:
             self.controller.set_source(mode)
 
+    def _toggle_recording_microphone(self, layout: QFormLayout, checked: bool) -> None:
+        layout.setRowVisible(self.record_mic_source, checked)
+        if not checked:
+            return
+        previous = self.record_mic_source.currentData()
+        self.record_mic_source.clear()
+        self.record_mic_source.addItem(tr("Select a recording microphone…"))
+        try:
+            microphones = list_sample_microphones()
+        except RuntimeError as exc:
+            self.record_status.setText(tr("Recording failed: {error}").format(error=exc))
+            return
+        for microphone in microphones:
+            self.record_mic_source.addItem(microphone.label, microphone.name)
+        if self.record_mic_source.findData(previous) > 0:
+            self.record_mic_source.setCurrentIndex(self.record_mic_source.findData(previous))
+        elif len(microphones) == 1:
+            self.record_mic_source.setCurrentIndex(1)
+        elif not microphones:
+            self.record_status.setText(tr("No recording microphone is available."))
+
     def _record_sample(self) -> None:
         if not self.record_button.isEnabled():
             return
         self.record_cancel.clear()
         duration_seconds = self.record_duration_combo.currentData()
+        with_microphone = self.record_with_mic.isChecked()
+        microphone = self.record_mic_source.currentData() if with_microphone else None
+        if with_microphone and microphone is None:
+            self.record_status.setText(tr("Select a recording microphone…"))
+            return
         self.record_duration_combo.setEnabled(False)
+        self.record_with_mic.setEnabled(False)
+        self.record_mic_source.setEnabled(False)
+        self.record_cancel_button.setVisible(with_microphone)
         self.record_button.setEnabled(False)
         self.samples_button.setEnabled(False)
         self.source_combo.setEnabled(False)
@@ -1442,7 +1486,8 @@ class MainWindow(QMainWindow):
         def work() -> None:
             try:
                 path = self.controller.record_sample(
-                    duration_seconds=duration_seconds, progress=self.record_progress.emit, cancel=self.record_cancel
+                    duration_seconds=duration_seconds, progress=self.record_progress.emit, cancel=self.record_cancel,
+                    microphone=microphone,
                 )
                 self.record_finished.emit(tr("Saved: {path}").format(path=path))
             except Exception as exc:  # noqa: BLE001
@@ -1457,6 +1502,9 @@ class MainWindow(QMainWindow):
     def _record_done(self, message: str) -> None:
         self.record_status.setText(message)
         self.record_duration_combo.setEnabled(True)
+        self.record_with_mic.setEnabled(True)
+        self.record_mic_source.setEnabled(True)
+        self.record_cancel_button.hide()
         self.record_button.setEnabled(True)
         self.samples_button.setEnabled(True)
         self.source_combo.setEnabled(True)

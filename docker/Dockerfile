@@ -37,6 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       pipewire-bin \
       wireplumber \
       pulseaudio-utils \
+      ffmpeg \
       v4l-utils \
     && rm -rf /var/lib/apt/lists/*
 

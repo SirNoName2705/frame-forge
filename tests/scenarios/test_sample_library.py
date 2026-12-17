@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from frame_forge.config import RuntimeConfig, resolve_paths
+from frame_forge.devices.sample_microphone import Microphone
 from frame_forge.pipeline import PipelineController, sources
 
 
@@ -113,9 +114,9 @@ def test_gui_sample_controls(tmp_path, monkeypatch):
     try:
         window.source_combo.setCurrentIndex(1)
         assert "empty" in window.record_status.text()
-        assert window.record_button.text() == "Record 10s Sample"
-        window.record_duration_combo.setCurrentText("20 s")
-        assert window.record_button.text() == "Record 20s Sample"
+        assert not window.record_with_mic.isChecked()
+        assert window.record_duration_combo.currentData() == 10
+        window.record_duration_combo.setCurrentIndex(window.record_duration_combo.findData(20))
         window.record_button.click()
         window.record_button.click()
         assert window.record_status.text() == "Recording… 0%"
@@ -155,5 +156,23 @@ def test_gui_sample_controls(tmp_path, monkeypatch):
         window.record_button.click()
         await_result()
         assert "Recording failed: Camera unavailable" == window.record_status.text()
+
+        monkeypatch.setattr("frame_forge.ui.main_window.list_sample_microphones", lambda: [
+            Microphone("mic-a", "Microphone A", 1), Microphone("mic-b", "Microphone B", 2),
+        ])
+        capture = Mock(side_effect=RuntimeError("Microphone disappeared"))
+        monkeypatch.setattr(window.controller, "record_sample", capture)
+        window.record_with_mic.setChecked(True)
+        window.record_button.click()
+        capture.assert_not_called()
+        window.record_mic_source.setCurrentIndex(window.record_mic_source.findData("mic-b"))
+        window.record_button.click()
+        assert window.record_cancel_button.isVisibleTo(window)
+        await_result()
+        capture.assert_called_once()
+        assert capture.call_args.kwargs["microphone"] == "mic-b"
+        assert capture.call_args.kwargs["duration_seconds"] == 20
+        assert not window.record_cancel_button.isVisibleTo(window)
+        assert window.record_status.text() == "Recording failed: Microphone disappeared"
     finally:
         window.close()

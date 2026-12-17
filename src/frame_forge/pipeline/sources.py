@@ -64,6 +64,7 @@ class LiveCameraSource:
         self.height = height
         self.fps = fps
         self.output_fps = float(fps)
+        self.capture_timestamp_ns: int | None = None
         self.v4l2_controller = V4L2Controller(device=device)
         self._v4l2_settings = (v4l2_settings or V4L2Settings()).sanitized()
         self.usb_watchdog_enabled = usb_watchdog_enabled
@@ -172,6 +173,14 @@ class LiveCameraSource:
             if self._cap is not None:
                 ok, frame = self._cap.read()
                 if ok and frame is not None and frame.size > 0:
+                    received_ns = time.monotonic_ns()
+                    device_ms = self._cap.get(cv2.CAP_PROP_POS_MSEC)
+                    device_ns = round(device_ms * 1_000_000) if np.isfinite(device_ms) else 0
+                    # V4L2 normally reports a monotonic kernel timestamp. Some drivers do not.
+                    self.capture_timestamp_ns = (
+                        device_ns if 0 < device_ns and 0 <= received_ns - device_ns <= 1_000_000_000
+                        else received_ns
+                    )
                     if not self._has_received_frame:
                         self._has_received_frame = True
                         self._busy_warned = False
@@ -448,18 +457,8 @@ class RawClipRecorder:
                 raise RuntimeError("Encoder produced an incomplete sample")
         finally:
             clip.release()
-        # Hard-link publication is atomic even for concurrent processes.
-        target = self.output_path
-        index = 1
-        while True:
-            try:
-                os.link(self._temporary, target)
-                break
-            except FileExistsError:
-                index += 1
-                target = self.output_path.with_stem(f"{self.output_path.stem}-{index}")
-        self.output_path = target
-        log.info("Saved %d-frame sample clip to %s", self.frames_written, target)
+        self.output_path = publish_sample(self._temporary, self.output_path)
+        log.info("Saved %d-frame sample clip to %s", self.frames_written, self.output_path)
 
     def _finish(self) -> None:
         self._writer.release()
@@ -477,6 +476,19 @@ class RawClipRecorder:
         if self.error:
             raise self.error
         return self.output_path
+
+
+def publish_sample(temporary: Path, output_path: Path) -> Path:
+    """Atomically publish a verified clip without overwriting an existing file."""
+    target = output_path
+    index = 1
+    while True:
+        try:
+            os.link(temporary, target)
+            return target
+        except FileExistsError:
+            index += 1
+            target = output_path.with_stem(f"{output_path.stem}-{index}")
 
 
 def record_standalone_sample_clip(
