@@ -7,6 +7,7 @@ from enum import Enum, auto
 from threading import Event, Lock, Thread
 
 from frame_forge.afx_playback import play_afx_blocks
+from frame_forge.afx_sample import open_afx_sample
 from frame_forge.afx_wav import open_afx_wav
 from frame_forge.config import RuntimeConfig
 from frame_forge.effects.afx_denoiser import AfxDenoiserSession
@@ -34,7 +35,7 @@ class AfxDemoStatus:
 class AfxDemoController:
     """Own one demo at a time. Poll status from the UI thread without callbacks.
 
-    The worker owns the WAV, AFX session and playback until cleanup completes.
+    The worker owns the audio source, AFX session and playback until cleanup completes.
     Stop is cooperative: an in-flight native operation can take until its
     existing timeout. The owner should request stop before shutting down.
     """
@@ -52,8 +53,10 @@ class AfxDemoController:
         with self._lock:
             return self._status
 
-    def start(self, path: str | os.PathLike[str], *, bypass: bool) -> bool:
-        """Launch WAV input, processing and playback on a worker.
+    def start(
+        self, path: str | os.PathLike[str], *, bypass: bool, library_sample: bool = False,
+    ) -> bool:
+        """Launch processing and playback of a WAV file or a library sample on a worker.
 
         Return False if a demo is active or the thread could not be started.
         For an accepted start, observe status for the eventual result.
@@ -63,7 +66,8 @@ class AfxDemoController:
                 return False
             stop_event = Event()
             worker = Thread(
-                target=self._run, args=(path, bypass, stop_event), name="afx-demo", daemon=False,
+                target=self._run, args=(path, bypass, library_sample, stop_event),
+                name="afx-demo", daemon=False,
             )
             try:
                 worker.start()
@@ -96,9 +100,13 @@ class AfxDemoController:
         worker.join(timeout)
         return not worker.is_alive()
 
-    def _run(self, path: str | os.PathLike[str], bypass: bool, stop_event: Event) -> None:
+    def _run(
+        self, path: str | os.PathLike[str], bypass: bool, library_sample: bool, stop_event: Event,
+    ) -> None:
         try:
-            completed = self._play(path, bypass=bypass, stop_event=stop_event)
+            completed = self._play(
+                path, bypass=bypass, library_sample=library_sample, stop_event=stop_event,
+            )
         # Publish a terminal state even if the worker hits an unexpected error.
         except Exception as exc:  # noqa: BLE001
             status = AfxDemoStatus(AfxDemoState.FAILED, str(exc) or type(exc).__name__)
@@ -107,10 +115,15 @@ class AfxDemoController:
         with self._lock:
             self._status = status
 
-    def _play(self, path: str | os.PathLike[str], *, bypass: bool, stop_event: Event) -> bool:
+    def _play(
+        self, path: str | os.PathLike[str], *, bypass: bool, library_sample: bool, stop_event: Event,
+    ) -> bool:
         if stop_event.is_set():
             return False
-        with open_afx_wav(path, block_frames=480) as chunks:
+        source = (
+            open_afx_sample(path, stop_event=stop_event) if library_sample else open_afx_wav(path)
+        )
+        with source as chunks:
             if stop_event.is_set():
                 return False
             with (

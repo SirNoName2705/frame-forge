@@ -1786,7 +1786,7 @@ def test_afx_demo_from_setup_to_bypass_without_cuda(tmp_path, monkeypatch) -> No
         assert not start.isEnabled()
         mode.setCurrentIndex(mode.findData(False))
         choose.click()
-        assert window._afx_wav_path.text() == str(clip)
+        assert window._afx_source_path.text() == str(clip)
         assert not start.isEnabled()
 
         mode.setCurrentIndex(mode.findData(True))

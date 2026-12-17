@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -932,6 +933,8 @@ class MainWindow(QMainWindow):
     def _build_audio_effects_tab(self) -> None:
         self._afx_demo = AfxDemoController(self.config)
         self._afx_denoiser_ready = False
+        self._afx_uses_sample = False
+        self._afx_show_result = False
         self._afx_demo_timer = QTimer(self)
         self._afx_demo_timer.setInterval(100)
         self._afx_demo_timer.timeout.connect(self._poll_afx_demo)
@@ -948,15 +951,21 @@ class MainWindow(QMainWindow):
             card.add_widget(setup)
         layout.addWidget(card)
 
-        demo = ForgeCard("afx_demo", tr("WAV Demo"), toggleable=False)
+        demo = ForgeCard("afx_demo", tr("Audio Demo"), toggleable=False)
         form = self._add_card_form(demo)
-        self._afx_wav_path = QLineEdit()
-        self._afx_wav_path.setReadOnly(True)
-        self._afx_wav_path.setPlaceholderText(tr("48 kHz mono 16-bit PCM WAV"))
-        form.addRow(tr("WAV file"), self._afx_wav_path)
+        self._afx_source_path = QLineEdit()
+        self._afx_source_path.setReadOnly(True)
+        self._afx_source_path.setPlaceholderText(tr("Sample or 48 kHz mono 16-bit PCM WAV"))
+        form.addRow(tr("Audio source"), self._afx_source_path)
+        sources = QHBoxLayout()
+        self._afx_sample_button = QPushButton(tr("Choose sample…"))
+        self._afx_sample_button.clicked.connect(self._choose_afx_sample)
+        sources.addWidget(self._afx_sample_button)
         self._afx_choose_button = QPushButton(tr("Choose WAV…"))
         self._afx_choose_button.clicked.connect(self._choose_afx_wav)
-        form.addRow(self._afx_choose_button)
+        sources.addWidget(self._afx_choose_button)
+        sources.addStretch()
+        form.addRow(sources)
 
         self._afx_mode = QComboBox()
         self._afx_mode.addItem(tr("Noise Removal"), False)
@@ -979,7 +988,6 @@ class MainWindow(QMainWindow):
         self._afx_run_label.setWordWrap(True)
         form.addRow(self._afx_run_label)
         layout.addWidget(demo)
-        self._afx_wav_path.textChanged.connect(self._refresh_afx_demo)
         self._refresh_afx_demo()
 
         layout.addStretch()
@@ -1011,17 +1019,37 @@ class MainWindow(QMainWindow):
         self._refresh_afx_demo()
 
     def _choose_afx_wav(self) -> None:
-        current = self._afx_wav_path.text()
+        current = self._afx_source_path.text()
         path, _ = QFileDialog.getOpenFileName(
             self, tr("Choose a local WAV file"), current, tr("WAV files (*.wav *.WAV)"),
         )
         if path:
-            self._afx_wav_path.setText(path)
+            self._set_afx_source(path, library_sample=False)
+
+    def _choose_afx_sample(self) -> None:
+        paths = self._library()
+        if not paths:
+            self._afx_run_label.setText(tr("Sample folder is empty. Record a sample first."))
+            return
+        names = [path.name for path in paths]
+        current = self._afx_source_path.text()
+        index = next((i for i, path in enumerate(paths) if str(path) == current), 0)
+        name, accepted = QInputDialog.getItem(
+            self, tr("Choose sample clips"), tr("Audio source"), names, index, False,
+        )
+        if accepted:
+            self._set_afx_source(str(paths[names.index(name)]), library_sample=True)
+
+    def _set_afx_source(self, path: str, *, library_sample: bool) -> None:
+        self._afx_uses_sample = library_sample
+        self._afx_show_result = False
+        self._afx_source_path.setText(path)
+        self._refresh_afx_demo()
 
     def _start_afx_demo(self) -> None:
         if self._close_pending or self._afx_demo.status.active:
             return
-        path = self._afx_wav_path.text()
+        path = self._afx_source_path.text()
         if not path:
             return
         bypass = bool(self._afx_mode.currentData())
@@ -1029,7 +1057,8 @@ class MainWindow(QMainWindow):
             self._refresh_audio_effects_status()
             if not self._afx_denoiser_ready:
                 return
-        self._afx_demo.start(path, bypass=bypass)
+        self._afx_show_result = True
+        self._afx_demo.start(path, bypass=bypass, library_sample=self._afx_uses_sample)
         if self._refresh_afx_demo():
             self._afx_demo_timer.start()
 
@@ -1041,16 +1070,17 @@ class MainWindow(QMainWindow):
         status = self._afx_demo.status
         can_configure = not status.active and not self._close_pending
         self._afx_choose_button.setEnabled(can_configure)
+        self._afx_sample_button.setEnabled(can_configure)
         self._afx_mode.setEnabled(can_configure)
         self._afx_start_button.setEnabled(
-            can_configure and bool(self._afx_wav_path.text())
+            can_configure and bool(self._afx_source_path.text())
             and (bool(self._afx_mode.currentData()) or self._afx_denoiser_ready)
         )
         self._afx_stop_button.setEnabled(
             status.state is AfxDemoState.RUNNING and not self._close_pending
         )
 
-        match status.state:
+        match status.state if self._afx_show_result else AfxDemoState.IDLE:
             case AfxDemoState.IDLE:
                 message = tr("Demo idle")
             case AfxDemoState.RUNNING:
