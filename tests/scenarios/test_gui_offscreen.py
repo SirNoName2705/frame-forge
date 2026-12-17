@@ -8,8 +8,11 @@ import io
 import os
 import shlex
 import sys
+import wave
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
+from time import monotonic
 from unittest.mock import Mock
 
 import numpy as np
@@ -20,11 +23,13 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QLocale, QSettings, QSize, Qt, QTimer, QTranslator
 from PySide6.QtGui import QDesktopServices, QPalette
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -1703,6 +1708,114 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
         assert "NVIDIA setup error" in panel.log.toPlainText()
     finally:
         set_session_ngc_key(None)
+        window.close()
+        app.processEvents()
+
+
+def test_afx_demo_from_setup_to_bypass_without_cuda(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.i18n._language", "en")
+    monkeypatch.setattr("frame_forge.ui.main_window.is_docker_container", lambda: False)
+    monkeypatch.setattr("frame_forge.ui.main_window.list_capture_cameras", Mock(return_value=[]))
+    monkeypatch.setattr("frame_forge.ui.main_window.list_easyeffects_presets", lambda: ([], []))
+    monkeypatch.setattr("frame_forge.ui.main_window.list_pipewire_devices", lambda: ([], []))
+    monkeypatch.setattr(PipelineController, "start_preview", Mock())
+    gpu = Mock(return_value=("", None))
+    monkeypatch.setattr("frame_forge.afx_status.cuda_device", gpu)
+    monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", gpu)
+
+    clip = tmp_path / "synthetic.wav"
+    pcm = np.arange(-486, 487, dtype="<i2")
+    with wave.open(str(clip), "wb") as wav:
+        wav.setparams((1, 2, 48_000, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm.tobytes())
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", Mock(return_value=(str(clip), "")))
+
+    played = []
+    playback_ready = Event()
+    release_playback = Event()
+
+    def play(chunks, *, stop_event):
+        played.append(list(chunks))
+        if playback_ready.is_set():
+            return True
+        playback_ready.set()
+        assert stop_event.wait(5)
+        assert release_playback.wait(5)
+        return False
+
+    monkeypatch.setattr("frame_forge.afx_demo.play_afx_blocks", play)
+    app = QApplication.instance() or QApplication([])
+    paths = replace(resolve_paths(tmp_path / "local"), portable_root=tmp_path)
+    window = MainWindow(
+        RuntimeConfig(paths, camera_device="/dev/nonexistent"),
+        PresetStore(paths.presets_dir),
+        Preset(),
+    )
+    window._timer.stop()
+    panel = window.models_setup
+    audio_effects = window._audio_effects_tab
+    start = window._afx_start_button
+    stop = window._afx_stop_button
+    choose = window._afx_choose_button
+    mode = window._afx_mode
+    status = window._afx_run_label
+
+    def wait_for_status(expected):
+        deadline = monotonic() + 5
+        while status.text() != expected and monotonic() < deadline:
+            QTest.qWait(20)
+        assert status.text() == expected
+
+    try:
+        window.show()
+        window.tabs.setCurrentWidget(audio_effects)
+        assert window._afx_status_label.text() == "CUDA GPU unavailable"
+        _find_button(audio_effects, "Open Models && Setup").click()
+        assert window.tabs.currentWidget() is window._models_setup_tab
+        assert panel.subtabs.currentWidget() is panel.afx_tab
+        denoiser = panel.afx_tab.cards_by_id["afx_denoiser"]
+        assert denoiser.status_label.text() == "Requires a supported CUDA GPU"
+        assert not denoiser.action_button.isEnabled()
+        window.tabs.setCurrentWidget(audio_effects)
+
+        assert mode.currentData() is False
+        assert status.text() == "Demo idle"
+        assert not start.isEnabled() and not stop.isEnabled()
+        mode.setCurrentIndex(mode.findData(True))
+        assert not start.isEnabled()
+        mode.setCurrentIndex(mode.findData(False))
+        choose.click()
+        assert window._afx_wav_path.text() == str(clip)
+        assert not start.isEnabled()
+
+        mode.setCurrentIndex(mode.findData(True))
+        assert start.isEnabled()
+        gpu.reset_mock()
+        start.click()
+        assert playback_ready.wait(5)
+        assert status.text() == "Demo running…"
+        assert stop.isEnabled()
+        assert not (start.isEnabled() or choose.isEnabled() or mode.isEnabled())
+
+        stop.click()
+        assert status.text() == "Stopping demo…"
+        assert not start.isEnabled() and not stop.isEnabled()
+        release_playback.set()
+        wait_for_status("Demo stopped")
+        assert start.isEnabled() and choose.isEnabled() and mode.isEnabled()
+
+        start.click()
+        wait_for_status("Demo completed")
+        assert start.isEnabled() and not stop.isEnabled()
+        gpu.assert_not_called()
+        assert [[len(block) for block in run] for run in played] == [[480, 480, 13]] * 2
+        expected = (pcm.astype(np.float32) / 32_768).tobytes()
+        assert [np.concatenate(run).tobytes() for run in played] == [expected, expected]
+    finally:
+        release_playback.set()
+        window._afx_demo.stop()
+        assert window._afx_demo.wait(5)
         window.close()
         app.processEvents()
 
