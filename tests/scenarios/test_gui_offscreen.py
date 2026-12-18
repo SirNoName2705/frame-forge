@@ -716,6 +716,7 @@ def test_preview_raw_vs_processed_switch_coalescing_and_crop_restore(
         app.processEvents()
         rec_thread.join(timeout=3.0)
         assert len(rec_out) == 1 and rec_out[0].is_file()
+        assert rec_out[0].name == "live_rec.mkv"
         rec_cap = cv2.VideoCapture(str(rec_out[0]))
         ok_rec, rec_frame = rec_cap.read()
         rec_cap.release()

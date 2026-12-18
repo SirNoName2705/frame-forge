@@ -37,6 +37,13 @@ silence_opencv_native_logging(cv2)
 
 # Failed reads after which a previously live stream counts as lost (watchdog off: release FD, no reopen).
 STREAM_LOST_FAILED_READS = 30
+DEFAULT_SAMPLE_FILENAME = "sample.mkv"
+
+
+def default_sample_path(samples_dir: Path) -> Path:
+    current = samples_dir / DEFAULT_SAMPLE_FILENAME
+    legacy = samples_dir / "sample.mp4"
+    return legacy if not current.is_file() and legacy.is_file() else current
 
 
 class FrameSource(Protocol):
@@ -412,11 +419,11 @@ class SampleLoopSource:
 
 
 class RawClipRecorder:
-    """Thread-safe raw-frame tap recorder writing reference clips to ./local/samples/."""
+    """Thread-safe raw-frame tap recorder writing video-only MKV samples."""
 
     def __init__(self, output_path: Path, width: int, height: int, fps: float, max_frames: int,
                  progress: Callable[[int], None] | None = None) -> None:
-        self.output_path = output_path
+        self.output_path = output_path.with_suffix(".mkv")
         self.width = width
         self.height = height
         self.max_frames = max(1, max_frames)
@@ -426,13 +433,13 @@ class RawClipRecorder:
         self.done_event = threading.Event()
         self._lock = threading.Lock()
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=".recording-", suffix=output_path.suffix, dir=output_path.parent)
+        fd, name = tempfile.mkstemp(prefix=".recording-", suffix=".mkv", dir=output_path.parent)
         os.close(fd)
         self._temporary = Path(name)
         try:
             self._writer = cv2.VideoWriter(name, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
             if not self._writer.isOpened():
-                raise RuntimeError(f"Failed to open VideoWriter for {output_path}")
+                raise RuntimeError(f"Failed to open VideoWriter for {self.output_path}")
         except Exception:
             self._temporary.unlink(missing_ok=True)
             raise

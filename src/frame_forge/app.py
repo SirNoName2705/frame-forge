@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--sample-file",
         type=Path,
         default=None,
-        help="Override sample video path for sample_loop mode (default: ./local/samples/sample.mp4)",
+        help="Override the sample path (default: sample.mkv, with sample.mp4 fallback for playback)",
     )
     parser.add_argument(
         "--preset",
@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         metavar="SECONDS",
-        help="Record a reference clip from the live camera into the sample library and exit",
+        help="Record a video-only MKV from the live camera into the sample library and exit",
     )
     parser.add_argument(
         "--activate",
@@ -137,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # 2. Now safe to import modules using numpy / cv2 / yaml
     from frame_forge.pipeline import PipelineController, record_standalone_sample_clip
+    from frame_forge.pipeline.sources import DEFAULT_SAMPLE_FILENAME, default_sample_path
     from frame_forge.presets import Preset, PresetStore
 
     store = PresetStore(cfg.paths.presets_dir)
@@ -201,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.record_sample is not None:
-        out_file = args.sample_file or (cfg.paths.samples_dir / "sample.mp4")
+        out_file = args.sample_file or (cfg.paths.samples_dir / DEFAULT_SAMPLE_FILENAME)
         record_standalone_sample_clip(
             output_path=out_file,
             camera_device=cfg.camera_device,
@@ -258,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _on_signal)
 
     try:
-        sample_path = args.sample_file or (cfg.paths.samples_dir / "sample.mp4")
+        sample_path = args.sample_file or default_sample_path(cfg.paths.samples_dir)
         controller._source_mode = args.source
         controller.apply_preset(selected_preset, run_audio_hooks=True)
         if args.activate:

@@ -82,6 +82,7 @@ from frame_forge.ngc_credentials import (
 )
 from frame_forge.pipeline import PipelineController
 from frame_forge.pipeline.controller import compose_comparison
+from frame_forge.pipeline.sources import default_sample_path
 from frame_forge.presets import (
     AudioHookSettings,
     CropRect,
@@ -189,9 +190,9 @@ class MainWindow(QMainWindow):
                 self._sample_paths = (initial_sample_path.resolve(),)
             else:
                 available = self._library()
-                legacy = self.config.paths.samples_dir / "sample.mp4"
+                default = default_sample_path(self.config.paths.samples_dir)
                 if available:
-                    self._sample_paths = (legacy,) if legacy in available else (available[0],)
+                    self._sample_paths = (default if default in available else available[0],)
             if self._sample_paths:
                 start_mode = "sample_loop"
                 blocker = QSignalBlocker(self.source_combo)
@@ -400,6 +401,7 @@ class MainWindow(QMainWindow):
         self.record_button.clicked.connect(self._record_sample)
         recording_row.addWidget(self.record_button)
         self.record_with_mic = QCheckBox(tr("Record with microphone"))
+        self.record_with_mic.setChecked(True)
         self.record_cancel_button = QPushButton(tr("Cancel recording"))
         self.record_cancel_button.clicked.connect(self.record_cancel.set)
         self.record_cancel_button.hide()
@@ -1501,8 +1503,8 @@ class MainWindow(QMainWindow):
                 self.record_status.setText(tr("Sample folder is empty. Record a sample first."))
                 self.source_combo.setCurrentIndex(self.source_combo.findData("camera"))
                 return
-            legacy = self.config.paths.samples_dir / "sample.mp4"
-            self._sample_paths = selected or (legacy if legacy in available else available[0],)
+            default = default_sample_path(self.config.paths.samples_dir)
+            self._sample_paths = selected or (default if default in available else available[0],)
             self.controller.set_source(mode, self._sample_paths)
             self.controller.v4l2_controller.inspect()
             self._refresh_camera_fields()

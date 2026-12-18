@@ -23,10 +23,12 @@ from frame_forge.logger import get_logger
 from frame_forge.pipeline.av_sample import AvFrameTap, record_av_sample
 from frame_forge.pipeline.output_pacer import OutputFrame, OutputPacer
 from frame_forge.pipeline.sources import (
+    DEFAULT_SAMPLE_FILENAME,
     FrameSource,
     LiveCameraSource,
     RawClipRecorder,
     SampleLoopSource,
+    default_sample_path,
     record_standalone_sample_clip,
 )
 from frame_forge.pipeline_spec import VSR_SAME_SIZE_QUALITIES
@@ -186,7 +188,7 @@ class PipelineController:
         self._vcam_comparison = ("processed", 0.5)
         self._state_lock = threading.Lock()
         self._source_mode: str = "camera"
-        self._sample_path: Path | tuple[Path, ...] = config.paths.samples_dir / "sample.mp4"
+        self._sample_path: Path | tuple[Path, ...] = default_sample_path(config.paths.samples_dir)
         self._sample_audio: SampleAudioLink | None = None
         self._pending_source_reload = threading.Event()
         self._active_source: FrameSource | None = None
@@ -494,7 +496,7 @@ class PipelineController:
             "on" if clean.effects.fault_sim_enabled else "off",
         )
 
-    def record_sample(self, duration_seconds: float = 10.0, filename: str = "sample.mp4",
+    def record_sample(self, duration_seconds: float = 10.0, filename: str = DEFAULT_SAMPLE_FILENAME,
                       progress: Callable[[int], None] | None = None,
                       cancel: threading.Event | None = None, *,
                       microphone: str | None = None) -> Path:

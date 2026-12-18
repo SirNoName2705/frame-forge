@@ -4,6 +4,7 @@ import threading
 import time
 from unittest.mock import Mock
 
+import av
 import cv2
 import numpy as np
 import pytest
@@ -13,11 +14,15 @@ from frame_forge.devices.sample_microphone import Microphone
 from frame_forge.pipeline import PipelineController, sources
 
 
-def write_clip(path, value):
-    recorder = sources.RawClipRecorder(path, 64, 48, 30, 3)
-    for _ in range(3):
-        recorder.push(np.full((48, 64, 3), value, np.uint8))
-    return recorder.result()
+def write_legacy_clip(path, value):
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 30, (64, 48))
+    assert writer.isOpened()
+    try:
+        for _ in range(3):
+            writer.write(np.full((48, 64, 3), value, np.uint8))
+    finally:
+        writer.release()
+    return path
 
 
 class SyntheticCamera:
@@ -38,19 +43,24 @@ class SyntheticCamera:
 def test_recordings_survive_collisions_and_cancellation(tmp_path, monkeypatch):
     paths = resolve_paths(tmp_path)
     paths.ensure_dirs()
-    legacy = write_clip(paths.samples_dir / "sample.mp4", 40)
+    legacy = write_legacy_clip(paths.samples_dir / "sample.mp4", 40)
     original = legacy.read_bytes()
     monkeypatch.setattr(sources, "LiveCameraSource", SyntheticCamera)
     monkeypatch.setattr("frame_forge.pipeline.controller.LiveCameraSource", SyntheticCamera)
+    open_microphone = Mock(side_effect=AssertionError("Video-only recording opened the microphone"))
+    monkeypatch.setattr("frame_forge.pipeline.av_sample.PulseSampleMicrophone", open_microphone)
     controller = PipelineController(RuntimeConfig(paths=paths, width=64, height=48, fps=30))
     try:
-        controller.start_preview("sample_loop", legacy)
+        assert sources.default_sample_path(paths.samples_dir) == legacy
+        controller.start_preview("sample_loop")
         deadline = time.monotonic() + 3
         while controller.get_metrics().frames_captured < 4:
             assert time.monotonic() < deadline
             time.sleep(0.01)
         before = controller.get_metrics().frames_captured
-        first = controller.record_sample(10)
+        first = controller.record_sample(10, filename="sample.mp4")
+        assert first.name == "sample.mkv"
+        assert sources.default_sample_path(paths.samples_dir) == first
         assert controller.get_metrics().frames_captured > before
         controller.set_source("camera")
         deadline = time.monotonic() + 3
@@ -58,8 +68,11 @@ def test_recordings_survive_collisions_and_cancellation(tmp_path, monkeypatch):
             assert time.monotonic() < deadline
             time.sleep(0.01)
         second = controller.record_sample(10)
-        assert len({legacy, first, second}) == 3
+        assert second.name == "sample-2.mkv"
         for path in (first, second):
+            with av.open(str(path)) as clip:
+                assert "matroska" in clip.format.name.split(",")
+                assert len(clip.streams.video) == 1 and not clip.streams.audio
             cap = cv2.VideoCapture(str(path))
             assert cap.get(cv2.CAP_PROP_FPS) == 30
             decoded = 0
@@ -73,6 +86,7 @@ def test_recordings_survive_collisions_and_cancellation(tmp_path, monkeypatch):
             controller.record_sample(10, cancel=cancel, progress=lambda pct: cancel.set())
         assert {p: p.read_bytes() for p in paths.samples_dir.iterdir()} == saved
         assert legacy.read_bytes() == original
+        open_microphone.assert_not_called()
     finally:
         controller.shutdown()
 
@@ -80,7 +94,7 @@ def test_recordings_survive_collisions_and_cancellation(tmp_path, monkeypatch):
 @pytest.mark.parametrize("selection", [(1,), (0, 2), (0, 1, 2)])
 def test_playlist_order_and_wrap(tmp_path, selection, monkeypatch):
     values = (45, 120, 200)
-    paths = [write_clip(tmp_path / f"{i}.mp4", value) for i, value in enumerate(values)]
+    paths = [write_legacy_clip(tmp_path / f"{i}.mp4", value) for i, value in enumerate(values)]
     log = Mock()
     monkeypatch.setattr(sources, "log", log)
     loop = sources.SampleLoopSource(tuple(paths[i] for i in selection), realtime=False)
@@ -114,7 +128,8 @@ def test_gui_sample_controls(tmp_path, monkeypatch):
     try:
         window.source_combo.setCurrentIndex(1)
         assert "empty" in window.record_status.text()
-        assert not window.record_with_mic.isChecked()
+        assert window.record_with_mic.isChecked()
+        window.record_with_mic.setChecked(False)
         assert window.record_duration_combo.currentData() == 10
         window.record_duration_combo.setCurrentIndex(window.record_duration_combo.findData(20))
         window.record_button.click()
@@ -127,10 +142,11 @@ def test_gui_sample_controls(tmp_path, monkeypatch):
                 app.processEvents()
                 time.sleep(0.01)
         await_result()
-        assert window.record_status.text() == f"Saved: {paths.samples_dir / 'sample.mp4'}"
-        assert cv2.VideoCapture(str(paths.samples_dir / "sample.mp4")).get(cv2.CAP_PROP_FRAME_COUNT) == 20 * config.fps
+        silent_sample = paths.samples_dir / "sample.mkv"
+        assert window.record_status.text() == f"Saved: {silent_sample}"
+        assert cv2.VideoCapture(str(silent_sample)).get(cv2.CAP_PROP_FRAME_COUNT) == 20 * config.fps
         for name, value in (("b.mp4", 80), ("a.mp4", 30)):
-            write_clip(paths.samples_dir / name, value)
+            write_legacy_clip(paths.samples_dir / name, value)
         def choose():
             dialog = app.activeModalWidget()
             clips = dialog.findChild(QListWidget)
@@ -140,7 +156,7 @@ def test_gui_sample_controls(tmp_path, monkeypatch):
         QTimer.singleShot(0, choose)
         window.samples_button.click()
         assert window.source_combo.currentData() == "sample_loop"
-        assert [p.name for p in window.controller._sample_path] == ["a.mp4", "sample.mp4"]
+        assert [p.name for p in window.controller._sample_path] == ["a.mp4", "sample.mkv"]
         def choose_all():
             dialog = app.activeModalWidget()
             next(b for b in dialog.findChildren(QPushButton) if b.text() == "Select all").click()
@@ -148,7 +164,7 @@ def test_gui_sample_controls(tmp_path, monkeypatch):
 
         QTimer.singleShot(0, choose_all)
         window.samples_button.click()
-        assert [p.name for p in window.controller._sample_path] == ["a.mp4", "b.mp4", "sample.mp4"]
+        assert [p.name for p in window.controller._sample_path] == ["a.mp4", "b.mp4", "sample.mkv"]
 
         def fail(**kwargs):
             raise RuntimeError("Camera unavailable")
