@@ -1,7 +1,7 @@
 """Run AFX on a 48 kHz transport using the selected model rate."""
 
 from collections.abc import Iterable, Iterator
-from contextlib import closing
+from contextlib import ExitStack, closing
 
 import numpy as np
 from numpy.typing import NDArray
@@ -29,12 +29,11 @@ class _LowPass:
 
 
 class AfxPipelineSession(AfxDenoiserSession):
-    """Own the model and rate conversion state for one source stream."""
+    """Own the model sessions and rate conversion state for one source stream."""
 
     def __init__(self, config: RuntimeConfig, settings: AfxSettings) -> None:
-        if settings.studio_voice and settings.cleanup_enabled:
-            raise AfxDenoiserError("Studio Voice and Audio Cleanup currently require separate use")
-        effect = STUDIO_VOICE_EFFECT if settings.studio_voice else settings.cleanup_effect
+        chained = settings.studio_voice and settings.cleanup_enabled
+        effect = STUDIO_VOICE_EFFECT if settings.studio_voice and not chained else settings.cleanup_effect
         self._rate_ratio = 3 if not settings.bypass and settings.sample_rate == 16_000 else 1
         self._downsample = _LowPass()
         self._upsample = _LowPass()
@@ -42,8 +41,28 @@ class AfxPipelineSession(AfxDenoiserSession):
             config, bypass=settings.bypass, sample_rate=settings.sample_rate,
             denoiser_version=settings.denoiser_version if effect == "denoiser" else 1,
             strength=settings.strength, effect=effect,
-            mic_profile=settings.mic_profile if settings.studio_voice else -1,
+            mic_profile=settings.mic_profile if effect == STUDIO_VOICE_EFFECT else -1,
         )
+        self._studio_voice: AfxDenoiserSession | None = None
+        if chained:
+            with ExitStack() as startup:
+                startup.push(self)
+                self._studio_voice = AfxDenoiserSession(
+                    config, effect=STUDIO_VOICE_EFFECT, mic_profile=settings.mic_profile,
+                )
+                if (
+                    self.transport_block_samples != (480, 480)
+                    or (self._studio_voice.input_samples, self._studio_voice.output_samples) != (480, 480)
+                ):
+                    raise AfxDenoiserError("Audio Cleanup and Studio Voice require matching 10 ms blocks")
+                startup.pop_all()
+
+    def close(self) -> None:
+        try:
+            if self._studio_voice is not None:
+                self._studio_voice.close()
+        finally:
+            super().close()
 
     @property
     def transport_block_samples(self) -> tuple[int | None, int | None]:
@@ -54,6 +73,11 @@ class AfxPipelineSession(AfxDenoiserSession):
     def process_blocks(
         self, chunks: Iterable[NDArray[np.float32]],
     ) -> Iterator[NDArray[np.float32]]:
+        if self._studio_voice is not None:
+            # Run both stages in lockstep. There is no queue between the workers.
+            with closing(super().process_blocks(chunks)) as cleaned:
+                yield from self._studio_voice.process_blocks(cleaned)
+            return
         if self._rate_ratio == 1:
             yield from super().process_blocks(chunks)
             return

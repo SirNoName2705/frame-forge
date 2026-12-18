@@ -1257,12 +1257,10 @@ class MainWindow(QMainWindow):
 
     def _afx_selected_models_ready(self) -> bool:
         settings = self._settings.afx
-        if settings.studio_voice:
-            return (
-                not settings.cleanup_enabled and self._afx_studio_ready
-                and (settings.mic_profile == -1 or self._afx_profiles_ready)
-            )
-        return not settings.cleanup_enabled or self._afx_cleanup_ready
+        return (not settings.cleanup_enabled or self._afx_cleanup_ready) and (
+            not settings.studio_voice
+            or (self._afx_studio_ready and (settings.mic_profile == -1 or self._afx_profiles_ready))
+        )
 
     def _choose_afx_wav(self) -> None:
         current = self._afx_source_path.text()
@@ -1324,10 +1322,8 @@ class MainWindow(QMainWindow):
         self._afx_sample_button.setEnabled(can_configure)
         self._afx_demo_compare.setEnabled(can_configure and bool(self._afx_source_path.text()))
         settings = self._settings.afx
-        self._afx_noise_removal.setEnabled(can_configure and (not settings.studio_voice or settings.noise_removal))
-        self._afx_room_echo_removal.setEnabled(
-            can_configure and (not settings.studio_voice or settings.room_echo_removal)
-        )
+        self._afx_noise_removal.setEnabled(can_configure)
+        self._afx_room_echo_removal.setEnabled(can_configure)
         self._afx_rate.setEnabled(can_configure)
         self._afx_cleanup_form.setRowVisible(self._afx_version, settings.noise_removal and not settings.room_echo_removal)
         self._afx_version.setEnabled(can_configure)
@@ -1340,16 +1336,14 @@ class MainWindow(QMainWindow):
         self._afx_strength.setEnabled(settings.noise_removal and self._afx_cleanup_ready and not self._close_pending)
         self._afx_studio_card.setVisible(settings.sample_rate == 48_000)
         self._afx_studio_voice.setEnabled(
-            can_configure and (settings.studio_voice or (self._afx_studio_ready and not settings.cleanup_enabled))
+            can_configure and (settings.studio_voice or self._afx_studio_ready)
         )
         self._afx_mic_profile.setEnabled(can_configure and settings.studio_voice and self._afx_studio_ready)
         for index in range(1, self._afx_mic_profile.count()):
             self._afx_mic_profile.model().item(index).setEnabled(self._afx_profiles_ready)
         studio_messages = []
-        if settings.cleanup_enabled:
-            studio_messages.append(tr("Turn off Audio Cleanup to use Studio Voice."))
-        elif settings.studio_voice:
-            studio_messages.append(tr("Turn off Studio Voice to use Audio Cleanup."))
+        if settings.cleanup_enabled and settings.studio_voice:
+            studio_messages.append(tr("Audio Cleanup runs before Studio Voice. Both effects add latency."))
         if not self._afx_studio_ready:
             studio_messages.append(tr("Studio Voice Low Latency requires model files from Models & Setup."))
         elif not self._afx_profiles_ready:

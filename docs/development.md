@@ -48,6 +48,8 @@ Checkout runs also read overrides from a local `.env`. EasyEffects, `wpctl` and 
 
 To record a camera sample with sound, install `ffmpeg` with PulseAudio input and `pactl`, and run PipeWire-Pulse on the desktop. In the preview controls, enable **Record with microphone**, select a hardware input, choose a duration and click **Record sample**. Successful recordings appear in the sample folder as MKV files with H.264 video and mono 48 kHz FLAC audio.
 
+The [Audio Effects guide](effects/audio-effects.md) describes the shared microphone and sample settings and the measured processing delays.
+
 ## Optional NVIDIA setup from source
 
 Use **Models & Setup** in the app to check provider availability and download the GPU files. The [NGC key guide](ngc-key-setup.md) covers supported GPUs, key creation and the download button. For a terminal-only setup on a supported RTX host with its driver, gcc and curl:

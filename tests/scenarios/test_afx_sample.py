@@ -185,16 +185,15 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
             wait_for_status("Demo completed")
             assert modes[-1] == configured
             np.testing.assert_array_equal(played[-1], expected * np.float32(0.5))
-        assert not window._afx_studio_voice.isEnabled()
-        assert "Turn off Audio Cleanup" in window._afx_studio_status.text()
-        window._afx_noise_removal.click()
+        assert window._afx_studio_voice.isEnabled()
         window._afx_studio_voice.click()
-        assert not window._afx_noise_removal.isEnabled()
-        assert not window._afx_room_echo_removal.isEnabled()
+        assert window._afx_noise_removal.isChecked()
+        assert window._afx_room_echo_removal.isEnabled()
+        assert "Audio Cleanup runs before Studio Voice" in window._afx_studio_status.text()
         window._afx_mic_profile.setCurrentIndex(window._afx_mic_profile.findData(5))
         window._afx_start_button.click()
         wait_for_status("Demo completed")
-        assert modes[-1].studio_voice and modes[-1].mic_profile == 5
+        assert modes[-1].studio_voice and modes[-1].mic_profile == 5 and modes[-1].noise_removal
         assert window.settings_store.load().afx == modes[-1]
         window._afx_rate.setCurrentIndex(window._afx_rate.findData(16_000))
         assert window._afx_studio_card.isHidden()
@@ -264,6 +263,20 @@ def test_native_cleanup_demo_keeps_library_sample_unchanged(tmp_path, monkeypatc
             studio_outputs.append(processed)
         assert not np.array_equal(studio_outputs[0], reference)
         assert all(np.max(np.abs(output - studio_outputs[0])) > 1e-4 for output in studio_outputs[1:])
+        for version, noise, room_echo in (
+            (2, True, False), (1, True, False), (1, False, True), (1, True, True),
+        ):
+            settings = AfxSettings(
+                denoiser_version=version, noise_removal=noise,
+                room_echo_removal=room_echo, studio_voice=True,
+            )
+            assert demo.start(sample, settings=settings, library_sample=True)
+            assert demo.wait(30)
+            assert demo.status.state is AfxDemoState.COMPLETED, demo.status.error
+            processed = played[-1]
+            assert processed.shape == reference.shape
+            assert np.isfinite(processed).all() and np.any(processed)
+            assert np.max(np.abs(processed - studio_outputs[0])) > 1e-4
         assert sample.read_bytes() == original
     finally:
         demo.stop()

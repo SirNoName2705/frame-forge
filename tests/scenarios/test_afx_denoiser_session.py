@@ -1,12 +1,16 @@
 import json
 import os
 import socket
+import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import replace
+from time import perf_counter
 from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from frame_forge.afx_settings import AfxSettings
 from frame_forge.afx_status import (
@@ -282,3 +286,59 @@ def test_local_cleanup_strength_changes_pcm_in_running_session(rate, version, ro
     assert np.isfinite(delta) and delta > 0.01
     label = "Combined" if room_echo else f"Denoiser v{version}"
     print(f"{label}, {rate // 1000} kHz, peak PCM strength difference: {delta:.4f}")
+
+
+@pytest.mark.skipif(
+    os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1", reason="requires local AFX SDK and CUDA GPU",
+)
+def test_native_cleanup_and_studio_voice_chain_keeps_pace():
+    config = load_runtime_config()
+    speech = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "flite=text=Frame Forge tests the live microphone:voice=slt",
+        "-ar", "48000", "-ac", "1", "-f", "f32le", "-",
+    ], timeout=5)
+    sample = np.frombuffer(speech, dtype="<f4")
+    sample = np.pad(sample, (0, -sample.size % 480 + 9600))
+    sample += np.random.default_rng(42).normal(0, 0.015, sample.size).astype(np.float32)
+    sample = np.clip(sample, -1, 1)
+
+    def run(settings: AfxSettings, block_count: int) -> NDArray[np.float32]:
+        chunks = np.resize(sample, block_count * 480).reshape(-1, 480)
+        with AfxPipelineSession(config, settings) as session:
+            consumed = 0
+
+            def input_blocks() -> Iterator[NDArray[np.float32]]:
+                nonlocal consumed
+                for block in chunks:
+                    consumed += 1
+                    yield block
+
+            start = perf_counter()
+            result = []
+            for block in session.process_blocks(input_blocks()):
+                assert block.shape == (480,)
+                result.append(block)
+                assert consumed == len(result)
+            elapsed = perf_counter() - start
+        assert len(result) == block_count
+        output = np.concatenate(result)
+        assert np.isfinite(output).all() and np.any(output)
+        if settings.studio_voice and settings.cleanup_enabled:
+            print(f"{settings.cleanup_effect} v{settings.denoiser_version} → profile {settings.mic_profile}: "
+                  f"{elapsed * 1000 / block_count:.2f} ms/block ({block_count} blocks)")
+            assert elapsed < block_count * 0.010
+        return output
+
+    solo_voices = {
+        profile: run(AfxSettings(studio_voice=True, mic_profile=profile), 300)
+        for profile in (-1, 0, 1, 2, 3, 4, 5)
+    }
+    for version, noise, room_echo in (
+        (2, True, False), (1, True, False), (1, False, True), (1, True, True),
+    ):
+        cleanup = AfxSettings(denoiser_version=version, noise_removal=noise, room_echo_removal=room_echo)
+        cleanup_only = run(cleanup, 300)
+        for profile, voice_only in solo_voices.items():
+            output = run(replace(cleanup, studio_voice=True, mic_profile=profile), 3000 if profile == -1 else 300)
+            assert np.max(np.abs(output[:cleanup_only.size] - cleanup_only)) > 1e-4
+            assert np.max(np.abs(output[:voice_only.size] - voice_only)) > 1e-4

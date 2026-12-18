@@ -299,13 +299,12 @@ def _voiced_pulses(path, name):
         yield
 
 
-def _measure_voiced_delay(direct, virtual, live):
+def _measure_voiced_delay(direct, virtual, live, *, block_count=900):
     # Compare energy envelopes in consecutive windows. AFX can attenuate
     # individual syllables enough to move or remove an amplitude crossing.
-    block_count = 900
     pcm = {direct: bytearray(), virtual: bytearray()}
     first_byte_time = {}
-    deadline = time.monotonic() + 13
+    deadline = time.monotonic() + block_count / 100 + 4
     while min(map(len, pcm.values())) < block_count * BLOCK_BYTES:
         assert time.monotonic() < deadline
         readable, _, _ = select([direct, virtual], [], [], 0.1)
@@ -399,7 +398,7 @@ def test_live_native_cleanup_transition_and_delay(tmp_path):
     or os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1",
     reason="requires isolated PipeWire, local AFX SDK and a CUDA GPU",
 )
-def test_live_native_studio_voice_profile_switch(tmp_path):
+def test_live_native_studio_voice_profile_switch_and_cleanup_chain(tmp_path):
     _assert_isolated_runtime()
     name = "ff_synthetic_studio"
     output = VirtualMicrophone()
@@ -411,19 +410,41 @@ def test_live_native_studio_voice_profile_switch(tmp_path):
         with _voiced_pulses(tmp_path / "voiced.raw", name):
             with _consumer(SOURCE_NAME) as virtual:
                 _assert_silent(virtual)
-            for profile in (-1, 5):
+            cleanup_modes = (
+                (2, True, False), (1, True, False), (1, False, True), (1, True, True),
+            )
+            settings_matrix = [AfxSettings(studio_voice=True, mic_profile=profile) for profile in (-1, 5)]
+            for version, noise, room_echo in cleanup_modes:
+                cleanup = AfxSettings(denoiser_version=version, noise_removal=noise, room_echo_removal=room_echo)
+                settings_matrix.extend([
+                    cleanup,
+                    replace(cleanup, studio_voice=True),
+                    replace(cleanup, studio_voice=True, mic_profile=5),
+                ])
+            for settings in settings_matrix:
                 revision = live._revision
-                live.configure_processing(settings=AfxSettings(studio_voice=True, mic_profile=profile))
+                live.configure_processing(settings=settings)
                 assert live._revision > revision
                 live.set_enabled(True)
                 _until(lambda: live.status.sending, timeout=30)
                 assert not live.status.reason
                 with _consumer(name) as direct, _consumer(SOURCE_NAME) as virtual:
-                    delays = _measure_voiced_delay(direct, virtual, live)
+                    chained = settings.cleanup_enabled and settings.studio_voice
+                    long_chain = chained and settings.mic_profile == -1
+                    delays = _measure_voiced_delay(direct, virtual, live, block_count=2700 if long_chain else 900)
+                if chained:
+                    drift = median(delays[-3:]) - median(delays[:3])
+                    assert drift <= 30, delays
                 assert live.status.sending and not live.status.reason
                 assert _virtual_source_index() == source_index
                 p95 = quantiles(delays, n=20, method="inclusive")[-1]
-                print(f"Studio Voice profile {profile} vs direct: median {median(delays):.1f} ms, p95 {p95:.1f} ms")
+                names = []
+                if settings.cleanup_enabled:
+                    names.append(f"{settings.cleanup_effect} v{settings.denoiser_version}")
+                if settings.studio_voice:
+                    names.append(f"Studio Voice profile {settings.mic_profile}")
+                print(f"{' → '.join(names)} vs direct: median {median(delays):.1f} ms, "
+                      f"p95 {p95:.1f} ms, windows {delays}")
             live.set_enabled(False)
             with _consumer(SOURCE_NAME) as virtual:
                 _assert_silent(virtual)
