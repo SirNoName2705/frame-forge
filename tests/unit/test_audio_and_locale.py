@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -126,6 +127,35 @@ def test_mic_monitor_targets_selected_pipewire_source(monkeypatch: pytest.Monkey
         ]
         assert monitor._build_commands("Terra") == []
         assert monitor._build_commands("")[0][1] == "--device=@DEFAULT_SOURCE@"
+
+
+def test_mic_monitor_logs_each_missing_source_episode(monkeypatch, caplog):
+    source = Microphone("usb-mono", "USB Composite Device Mono", 14)
+    discoveries = Mock(side_effect=[[], [], [source], [], [], []])
+    process = Mock(stdout=io.BytesIO(b"\x00\x00"), poll=Mock(return_value=0))
+    capture = Mock(return_value=process)
+    on_level = Mock()
+    monitor = MicMonitor(on_level, target_source=source.name)
+    monkeypatch.setattr(mic_monitor.shutil, "which", lambda name: name)
+    monkeypatch.setattr(mic_monitor, "list_sample_microphones", discoveries)
+    monkeypatch.setattr(mic_monitor.subprocess, "Popen", capture)
+
+    def wait(_delay):
+        if discoveries.call_count == 5:
+            monitor.set_target_source("other-mic")
+        elif discoveries.call_count == 6:
+            monitor._stop.set()
+
+    monkeypatch.setattr(monitor._stop, "wait", wait)
+    with caplog.at_level(logging.DEBUG, logger=mic_monitor.log.name):
+        monitor._run()
+
+    capture.assert_called_once()
+    assert f"--device={source.name}" in capture.call_args.args[0]
+    on_level.assert_called_once()
+    assert [
+        record.args[0] for record in caplog.records if "not currently present in PipeWire" in record.message
+    ] == [source.name, source.name, "other-mic"]
 
 
 def test_recording_uses_virtual_default_but_rejects_missing_explicit_source(monkeypatch):

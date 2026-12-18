@@ -51,6 +51,7 @@ class MicMonitor:
         self.callback = callback
         self._target_lock = threading.Lock()
         self._target_source = target_source.strip()
+        self._missing_source: str | None = None
         self._stop = threading.Event()
         self._reload_target = threading.Event()
         self._thread: threading.Thread | None = None
@@ -109,7 +110,9 @@ class MicMonitor:
                 log.debug("Cannot query Mic Gate sources: %s", exc)
                 return []
             if not available:
-                log.debug("Selected Mic Gate source '%s' not currently present in PipeWire", target_spec)
+                if self._missing_source != target_spec:
+                    log.debug("Selected Mic Gate source '%s' not currently present in PipeWire", target_spec)
+                    self._missing_source = target_spec
                 return []
             target_args = [
                 f"--device={target_spec}",
@@ -117,6 +120,7 @@ class MicMonitor:
                 "--property=node.dont-reconnect=true",
                 "--property=node.dont-move=true",
             ]
+        self._missing_source = None
         return [[parec, *target_args, "--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=100"]]
 
     def _run(self) -> None:
