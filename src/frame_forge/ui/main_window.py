@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (
 
 from frame_forge.afx_demo import AfxDemoController, AfxDemoState
 from frame_forge.afx_settings import AFX_SAMPLE_RATES
-from frame_forge.afx_status import AfxDenoiserState, detect_afx_denoiser
+from frame_forge.afx_status import AfxDenoiserState, detect_afx_cleanup, detect_afx_denoiser
 from frame_forge.app_settings import (
     DEFAULT_WINDOW_SIZE,
     MIN_WINDOW_SIZE,
@@ -937,7 +937,7 @@ class MainWindow(QMainWindow):
         self.live_monitor = QCheckBox(tr("Monitor live microphone locally"))
         self.live_monitor.toggled.connect(self._set_live_monitoring)
         microphone_form.addRow(self.live_monitor)
-        self.live_raw_fallback = QCheckBox(tr("Allow raw microphone audio if Noise Removal fails"))
+        self.live_raw_fallback = QCheckBox(tr("Allow raw microphone audio if audio effects fail"))
         self.live_raw_fallback.toggled.connect(self._configure_live_processing)
         microphone_form.addRow(self.live_raw_fallback)
         self.live_microphone_device_status = QLabel()
@@ -1088,7 +1088,7 @@ class MainWindow(QMainWindow):
 
     def _build_audio_effects_tab(self) -> None:
         self._afx_demo = AfxDemoController(self.config)
-        self._afx_denoiser_ready = False
+        self._afx_cleanup_ready = False
         self._afx_uses_sample = False
         self._afx_show_result = False
         self._preview_audio = AfxDemoController(self.config)
@@ -1116,13 +1116,18 @@ class MainWindow(QMainWindow):
             setup = QPushButton(tr("Open Models && Setup"))
             setup.clicked.connect(self._open_afx_setup)
             card.add_widget(setup)
-        self._afx_mode = QComboBox()
-        self._afx_mode.addItem(tr("Noise Removal"), False)
-        self._afx_mode.addItem(tr("Bypass"), True)
-        self._afx_mode.setCurrentIndex(self._afx_mode.findData(self._settings.afx.bypass))
-        self._afx_mode.currentIndexChanged.connect(self._change_afx_mode)
-        cleanup_form = self._add_card_form(card)
-        cleanup_form.addRow(tr("Live and sample mode"), self._afx_mode)
+        self._afx_noise_removal = QCheckBox(tr("Noise Removal"))
+        self._afx_noise_removal.setChecked(self._settings.afx.noise_removal)
+        self._afx_noise_removal.toggled.connect(self._change_afx_mode)
+        self._afx_room_echo_removal = QCheckBox(tr("Room Echo Removal"))
+        self._afx_room_echo_removal.setToolTip(tr("Remove room reverberation"))
+        self._afx_room_echo_removal.setChecked(self._settings.afx.room_echo_removal)
+        self._afx_room_echo_removal.toggled.connect(self._change_afx_mode)
+        self._afx_cleanup_form = cleanup_form = self._add_card_form(card)
+        cleanup_form.addRow(self._afx_noise_removal)
+        cleanup_form.addRow(self._afx_room_echo_removal)
+        self._afx_cleanup_model = QLabel()
+        cleanup_form.addRow(tr("Model"), self._afx_cleanup_model)
         self._afx_version = QComboBox()
         self._afx_version.addItem(tr("Denoiser v1"), 1)
         self._afx_version.addItem(tr("BNR 2.0 (Experimental)"), 2)
@@ -1185,8 +1190,12 @@ class MainWindow(QMainWindow):
     def _refresh_audio_effects_status(self) -> None:
         settings = self._settings.afx
         rate = settings.sample_rate
-        state = detect_afx_denoiser(self.config, rate, settings.denoiser_version).state
-        self._afx_denoiser_ready = state is AfxDenoiserState.READY_ON_DISK
+        effect = settings.cleanup_effect
+        if effect == "denoiser":
+            state = detect_afx_denoiser(self.config, rate, settings.denoiser_version).state
+        else:
+            state = detect_afx_cleanup(self.config, rate, effect).state
+        self._afx_cleanup_ready = state is AfxDenoiserState.READY_ON_DISK
         match state:
             case AfxDenoiserState.GPU_UNAVAILABLE:
                 status = tr("CUDA GPU unavailable")
@@ -1198,6 +1207,15 @@ class MainWindow(QMainWindow):
                 status = tr("{rate} kHz denoiser model or feature files missing").format(rate=rate // 1000)
             case AfxDenoiserState.READY_ON_DISK:
                 status = tr("{rate} kHz denoiser package ready on disk for the demo").format(rate=rate // 1000)
+        if effect != "denoiser" and state in (
+            AfxDenoiserState.DENOISER_MISSING, AfxDenoiserState.READY_ON_DISK,
+        ):
+            model = tr("Combined") if settings.noise_removal else tr("Dereverb")
+            status = (
+                tr("{model} at {rate} kHz is ready on disk")
+                if state is AfxDenoiserState.READY_ON_DISK
+                else tr("{model} at {rate} kHz requires model files from Models & Setup")
+            ).format(model=model, rate=rate // 1000)
         self._afx_status_label.setText(status)
         self._refresh_afx_demo()
 
@@ -1235,10 +1253,10 @@ class MainWindow(QMainWindow):
         path = self._afx_source_path.text()
         if not path:
             return
-        bypass = bool(self._afx_mode.currentData())
+        bypass = self._settings.afx.bypass
         if not bypass:
             self._refresh_audio_effects_status()
-            if not self._afx_denoiser_ready:
+            if not self._afx_cleanup_ready:
                 return
         self.live_monitor.setChecked(False)
         self._set_live_microphone_permission(False)
@@ -1257,14 +1275,22 @@ class MainWindow(QMainWindow):
         can_configure = not status.active and not self._close_pending
         self._afx_choose_button.setEnabled(can_configure)
         self._afx_sample_button.setEnabled(can_configure)
-        self._afx_mode.setEnabled(can_configure)
+        settings = self._settings.afx
+        self._afx_noise_removal.setEnabled(can_configure)
+        self._afx_room_echo_removal.setEnabled(can_configure)
         self._afx_rate.setEnabled(can_configure)
-        noise_removal = not self._settings.afx.bypass
-        self._afx_version.setEnabled(can_configure and noise_removal)
-        self._afx_strength.setEnabled(noise_removal and self._afx_denoiser_ready and not self._close_pending)
+        self._afx_cleanup_form.setRowVisible(self._afx_version, settings.noise_removal and not settings.room_echo_removal)
+        self._afx_version.setEnabled(can_configure)
+        self._afx_cleanup_form.setRowVisible(self._afx_cleanup_model, settings.room_echo_removal or settings.bypass)
+        if settings.room_echo_removal:
+            self._afx_cleanup_model.setText(tr("Combined") if settings.noise_removal else tr("Dereverb"))
+        elif settings.bypass:
+            self._afx_cleanup_model.setText(tr("Bypass"))
+        self._afx_cleanup_form.setRowVisible(self._afx_strength, settings.noise_removal)
+        self._afx_strength.setEnabled(settings.noise_removal and self._afx_cleanup_ready and not self._close_pending)
         self._afx_start_button.setEnabled(
             can_configure and bool(self._afx_source_path.text())
-            and (bool(self._afx_mode.currentData()) or self._afx_denoiser_ready)
+            and (settings.bypass or self._afx_cleanup_ready)
         )
         self._afx_stop_button.setEnabled(
             status.state is AfxDemoState.RUNNING and not self._close_pending
@@ -1316,7 +1342,9 @@ class MainWindow(QMainWindow):
 
     def _change_afx_mode(self) -> None:
         settings = replace(
-            self._settings.afx, bypass=bool(self._afx_mode.currentData()), sample_rate=self._afx_rate.currentData(),
+            self._settings.afx, sample_rate=self._afx_rate.currentData(),
+            noise_removal=self._afx_noise_removal.isChecked(),
+            room_echo_removal=self._afx_room_echo_removal.isChecked(),
             denoiser_version=self._afx_version.currentData(),
         )
         self._settings = replace(self._settings, afx=settings)

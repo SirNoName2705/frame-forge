@@ -37,7 +37,8 @@ class AfxPipelineSession(AfxDenoiserSession):
         self._upsample = _LowPass()
         super().__init__(
             config, bypass=settings.bypass, sample_rate=settings.sample_rate,
-            denoiser_version=settings.denoiser_version, strength=settings.strength,
+            denoiser_version=settings.denoiser_version if settings.cleanup_effect == "denoiser" else 1,
+            strength=settings.strength, effect=settings.cleanup_effect,
         )
 
     @property

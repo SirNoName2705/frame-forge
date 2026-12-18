@@ -1,4 +1,4 @@
-"""On-demand session for the optional NVIDIA Audio Effects denoiser."""
+"""On-demand session for an optional NVIDIA Audio Effects Cleanup model."""
 
 import json
 import os
@@ -13,7 +13,7 @@ from typing import Self
 import numpy as np
 from numpy.typing import NDArray
 
-from frame_forge.afx_status import AfxDenoiserState, detect_afx_denoiser
+from frame_forge.afx_status import AfxDenoiserState, detect_afx_cleanup, detect_afx_denoiser
 from frame_forge.config import RuntimeConfig
 from frame_forge.logger import get_logger
 
@@ -24,7 +24,7 @@ _DISK_ERRORS = {
     AfxDenoiserState.GPU_UNAVAILABLE: "CUDA device or driver unavailable",
     AfxDenoiserState.GPU_UNSUPPORTED: "CUDA device unsupported by AFX",
     AfxDenoiserState.CORE_MISSING: "AFX core SDK or shared runtime missing",
-    AfxDenoiserState.DENOISER_MISSING: "AFX denoiser library or selected model missing",
+    AfxDenoiserState.DENOISER_MISSING: "AFX feature library or selected model missing",
 }
 
 
@@ -41,9 +41,10 @@ class AfxDenoiserSession:
 
     def __init__(
         self, config: RuntimeConfig, *, bypass: bool = False, sample_rate: int = 48_000,
-        denoiser_version: int = 1, strength: int = 100,
+        denoiser_version: int = 1, strength: int = 100, effect: str = "denoiser",
     ) -> None:
         self._closed = False
+        self._strength_supported = effect != "dereverb"
         self.set_strength(strength)
         self._applied_strength = strength
         self.strength_provider: Callable[[], int] | None = None
@@ -54,11 +55,14 @@ class AfxDenoiserSession:
         if bypass:
             return
 
-        status = detect_afx_denoiser(config, sample_rate, denoiser_version)
+        status = (
+            detect_afx_denoiser(config, sample_rate, denoiser_version)
+            if effect == "denoiser" else detect_afx_cleanup(config, sample_rate, effect)
+        )
         paths = status.paths
         if status.state != AfxDenoiserState.READY_ON_DISK or paths is None:
-            message = _DISK_ERRORS.get(status.state, "AFX denoiser paths unavailable")
-            raise AfxDenoiserError(f"{message} (CUDA device {config.gpu_id})", state=status.state)
+            message = _DISK_ERRORS.get(status.state, "AFX Cleanup paths unavailable")
+            raise AfxDenoiserError(f"{message} ({effect}, CUDA device {config.gpu_id})", state=status.state)
 
         # The core opens the unversioned feature name. glibc reads its search path at
         # process startup, and this keeps the AFX SDK separate from the video SDKs.
@@ -91,7 +95,8 @@ class AfxDenoiserSession:
                             str(paths.model.absolute()),
                             str(sample_rate),
                             str(denoiser_version),
-                            str(strength),
+                            str(strength if self._strength_supported else 100),
+                            effect,
                         ],
                         env=env,
                         pass_fds=(worker_fd,),
@@ -158,7 +163,7 @@ class AfxDenoiserSession:
         self._require_open()
         try:
             strength = self.strength_provider() if self.strength_provider else self._strength
-            if strength != self._applied_strength:
+            if self._strength_supported and strength != self._applied_strength:
                 self._connection.sendall(f"strength {strength}\n".encode())
                 self._read_response("intensity update")
                 self._applied_strength = strength

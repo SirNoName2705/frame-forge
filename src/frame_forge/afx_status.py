@@ -1,4 +1,4 @@
-"""Disk readiness for the optional AFX denoiser."""
+"""Disk readiness for optional AFX Cleanup models."""
 
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -10,8 +10,7 @@ from frame_forge.config import RuntimeConfig
 from frame_forge.devices.cuda import cuda_device
 from frame_forge.models_catalog import SDK_CORES, format_sm, is_core_installed
 
-_DENOISER = "denoiser"
-_DENOISER_LIBRARY = "lib/libnv_audiofx_denoiser.so"
+_CLEANUP_EFFECTS = ("denoiser", "dereverb", "dereverb_denoiser")
 
 
 class AfxDenoiserState(Enum):
@@ -41,10 +40,18 @@ class AfxDenoiserStatus:
 def detect_afx_denoiser(
     config: RuntimeConfig, sample_rate: int = 48_000, denoiser_version: int = 1,
 ) -> AfxDenoiserStatus:
+    return detect_afx_cleanup(config, sample_rate, "denoiser", denoiser_version)
+
+
+def detect_afx_cleanup(
+    config: RuntimeConfig, sample_rate: int, effect: str, denoiser_version: int = 1,
+) -> AfxDenoiserStatus:
     """Recheck the selected GPU and local SDK files without loading AFX or downloading models."""
     if sample_rate not in AFX_SAMPLE_RATES:
         raise ValueError(f"Unsupported AFX sample rate: {sample_rate}")
-    if denoiser_version not in (1, 2):
+    if effect not in _CLEANUP_EFFECTS:
+        raise ValueError(f'Unsupported AFX Cleanup effect: {effect}')
+    if denoiser_version not in (1, 2) or (effect != 'denoiser' and denoiser_version != 1):
         raise ValueError(f'Unsupported Denoiser version: {denoiser_version}')
     gpu_name, capability = cuda_device(config.gpu_id)
     if capability is None:
@@ -56,12 +63,13 @@ def detect_afx_denoiser(
         return AfxDenoiserStatus(AfxDenoiserState.CORE_MISSING, gpu_name, sm)
 
     sdk = config.paths.afxsdk_dir
-    folder = Path("features") / _DENOISER
-    model_family = "denoiser_v2" if denoiser_version == 2 else "denoiser"
+    folder = Path("features") / effect
+    library_name = f"lib/libnv_audiofx_{effect}.so"
+    model_family = "denoiser_v2" if denoiser_version == 2 else effect
     model_name = f"models/sm_{sm}/{model_family}_{sample_rate // 1000}k.trtpkg"
     model = sdk / folder / model_name
     missing = AfxDenoiserStatus(AfxDenoiserState.DENOISER_MISSING, gpu_name, sm)
-    if not afx_packages.feature_ready(sdk, _DENOISER, sm, required=(_DENOISER_LIBRARY, model_name)):
+    if not afx_packages.feature_ready(sdk, effect, sm, required=(library_name, model_name)):
         return missing
     try:
         # The installer records a model alias alongside its target in the same SM folder.
@@ -77,7 +85,7 @@ def detect_afx_denoiser(
         sm,
         AfxDenoiserPaths(
             core_library=sdk / afx_packages.CORE_LIBRARY,
-            feature_library=sdk / folder / _DENOISER_LIBRARY,
+            feature_library=sdk / folder / library_name,
             runtime_lib_dir=sdk / afx_packages.RUNTIME_LIB_DIR,
             model=model,
         ),

@@ -124,7 +124,7 @@ def test_live_outputs_and_private_sample_transitions(tmp_path, monkeypatch):
         window.live_monitor.click()
         live.set_monitoring.assert_called_once_with(True)
         live.set_enabled.assert_not_called()
-        window._afx_mode.setCurrentIndex(window._afx_mode.findData(False))
+        window._afx_noise_removal.setChecked(True)
         live.configure_processing.assert_called_with(settings=window._settings.afx, raw_fallback=False)
         window.live_raw_fallback.click()
         live.configure_processing.assert_called_with(settings=window._settings.afx, raw_fallback=True)
@@ -1902,7 +1902,7 @@ def test_afx_demo_from_setup_to_bypass_without_cuda(tmp_path, monkeypatch) -> No
     start = window._afx_start_button
     stop = window._afx_stop_button
     choose = window._afx_choose_button
-    mode = window._afx_mode
+    noise_removal = window._afx_noise_removal
     status = window._afx_run_label
 
     def wait_for_status(expected):
@@ -1923,31 +1923,31 @@ def test_afx_demo_from_setup_to_bypass_without_cuda(tmp_path, monkeypatch) -> No
         assert not denoiser.action_button.isEnabled()
         window.tabs.setCurrentWidget(audio_effects)
 
-        assert mode.currentData() is True
+        assert not noise_removal.isChecked()
         assert status.text() == "Demo idle"
         assert not start.isEnabled() and not stop.isEnabled()
-        mode.setCurrentIndex(mode.findData(True))
+        noise_removal.setChecked(False)
         assert not start.isEnabled()
-        mode.setCurrentIndex(mode.findData(False))
+        noise_removal.setChecked(True)
         choose.click()
         assert window._afx_source_path.text() == str(clip)
         assert not start.isEnabled()
 
-        mode.setCurrentIndex(mode.findData(True))
+        noise_removal.setChecked(False)
         assert start.isEnabled()
         gpu.reset_mock()
         start.click()
         assert playback_ready.wait(5)
         assert status.text() == "Demo running…"
         assert stop.isEnabled()
-        assert not (start.isEnabled() or choose.isEnabled() or mode.isEnabled())
+        assert not (start.isEnabled() or choose.isEnabled() or noise_removal.isEnabled())
 
         stop.click()
         assert status.text() == "Stopping demo…"
         assert not start.isEnabled() and not stop.isEnabled()
         release_playback.set()
         wait_for_status("Demo stopped")
-        assert start.isEnabled() and choose.isEnabled() and mode.isEnabled()
+        assert start.isEnabled() and choose.isEnabled() and noise_removal.isEnabled()
 
         start.click()
         wait_for_status("Demo completed")
@@ -2078,6 +2078,12 @@ def test_afx_setup_refreshes_denoiser_readiness_from_disk(tmp_path, monkeypatch)
         assert afx_status.text() == "48 kHz denoiser package ready on disk for the demo"
         assert denoiser.status_label.text() == "Ready on disk"
         assert denoiser.action_button.text() == "Verify Feature"
+        window._afx_room_echo_removal.setChecked(True)
+        assert afx_status.text() == "Dereverb at 48 kHz requires model files from Models & Setup"
+        window._afx_noise_removal.setChecked(True)
+        assert afx_status.text() == "Combined at 48 kHz requires model files from Models & Setup"
+        window._afx_noise_removal.setChecked(False)
+        window._afx_room_echo_removal.setChecked(False)
         window._afx_rate.setCurrentIndex(window._afx_rate.findData(16_000))
         assert afx_status.text() == "16 kHz denoiser model or feature files missing"
         window._afx_rate.setCurrentIndex(window._afx_rate.findData(48_000))

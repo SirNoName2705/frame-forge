@@ -214,7 +214,8 @@ def test_local_afx_session_recovers_and_can_be_reopened(tmp_path, monkeypatch):
     os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1", reason="requires local AFX SDK and CUDA GPU",
 )
 @pytest.mark.parametrize("rate", [16_000, 48_000])
-def test_local_denoiser_processes_synthetic_pcm_with_partial_final_block(rate):
+@pytest.mark.parametrize(("noise", "room_echo"), [(True, False), (False, True), (True, True)])
+def test_local_cleanup_processes_synthetic_pcm_with_partial_final_block(rate, noise, room_echo):
     time = np.arange(48_013) / 48_000
     rng = np.random.default_rng(42)
     pcm = 0.25 * np.sin(2 * np.pi * 220 * time) + rng.normal(0.0, 0.12, time.size)
@@ -225,7 +226,7 @@ def test_local_denoiser_processes_synthetic_pcm_with_partial_final_block(rate):
 
     with AfxPipelineSession(config, AfxSettings(sample_rate=rate)) as session:
         bypass = np.concatenate(list(session.process_blocks(chunks)))
-    settings = AfxSettings(sample_rate=rate, bypass=False)
+    settings = AfxSettings(sample_rate=rate, noise_removal=noise, room_echo_removal=room_echo)
     with AfxPipelineSession(config, settings) as session:
         assert session.input_samples == rate // 100
         blocks = list(session.process_blocks(chunks))
@@ -255,8 +256,8 @@ def test_local_denoiser_processes_synthetic_pcm_with_partial_final_block(rate):
     os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1", reason="requires local AFX SDK and CUDA GPU",
 )
 @pytest.mark.parametrize("rate", [16_000, 48_000])
-@pytest.mark.parametrize("version", [1, 2])
-def test_local_denoiser_strength_changes_pcm_in_running_session(rate, version):
+@pytest.mark.parametrize(("version", "room_echo"), [(1, False), (2, False), (2, True)])
+def test_local_cleanup_strength_changes_pcm_in_running_session(rate, version, room_echo):
     config = load_runtime_config()
     status = detect_afx_denoiser(config, rate, version)
     assert status.paths is not None
@@ -265,7 +266,9 @@ def test_local_denoiser_strength_changes_pcm_in_running_session(rate, version):
 
     pcm = np.random.default_rng(42).uniform(-0.3, 0.3, 48_000).astype(np.float32)
     outputs = []
-    settings = AfxSettings(sample_rate=rate, bypass=False, denoiser_version=version)
+    settings = AfxSettings(
+        sample_rate=rate, noise_removal=True, room_echo_removal=room_echo, denoiser_version=version,
+    )
     for strength in (0, 100):
         with AfxPipelineSession(config, settings) as session:
             stream = session.process_blocks((pcm,))
@@ -277,4 +280,5 @@ def test_local_denoiser_strength_changes_pcm_in_running_session(rate, version):
 
     delta = np.max(np.abs(outputs[0] - outputs[1]))
     assert np.isfinite(delta) and delta > 0.01
-    print(f"Denoiser v{version}, {rate // 1000} kHz, peak PCM strength difference: {delta:.4f}")
+    label = "Combined" if room_echo else f"Denoiser v{version}"
+    print(f"{label}, {rate // 1000} kHz, peak PCM strength difference: {delta:.4f}")

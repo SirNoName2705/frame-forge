@@ -139,7 +139,7 @@ class LiveMicrophone:
     def configure_processing(
         self, *, bypass: bool = True, raw_fallback: bool = False, settings: AfxSettings | None = None,
     ) -> None:
-        processing = settings if settings is not None else AfxSettings(bypass=bypass)
+        processing = settings if settings is not None else AfxSettings(noise_removal=not bypass)
         with self._state:
             reload = (
                 replace(self._processing, strength=processing.strength) != processing

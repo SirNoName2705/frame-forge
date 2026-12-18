@@ -91,7 +91,7 @@ class AfxDemoController:
         Return False if a demo is active or the thread could not be started.
         For an accepted start, observe status for the eventual result.
         """
-        processing = settings if settings is not None else AfxSettings(bypass=bypass)
+        processing = settings if settings is not None else AfxSettings(noise_removal=not bypass)
         with self._lock:
             if self._status.active:
                 return False

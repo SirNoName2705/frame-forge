@@ -342,7 +342,7 @@ def _measure_voiced_delay(direct, virtual, live):
     or os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1",
     reason="requires isolated PipeWire, local AFX SDK and a CUDA GPU",
 )
-def test_live_native_denoiser_transition_and_delay(tmp_path):
+def test_live_native_cleanup_transition_and_delay(tmp_path):
     _assert_isolated_runtime()
     config = load_runtime_config()
     name = "ff_synthetic_afx"
@@ -356,25 +356,32 @@ def test_live_native_denoiser_transition_and_delay(tmp_path):
             with _consumer(SOURCE_NAME) as virtual:
                 _assert_silent(virtual)
             results = {}
-            for version, rate, bypass in (
-                (1, 48_000, True), (1, 48_000, False), (1, 16_000, False),
-                (2, 48_000, False), (2, 16_000, False),
+            for version, noise, room_echo in (
+                (1, False, False), (1, True, False), (2, True, False),
+                (2, False, True), (2, True, True),
             ):
-                label = "Bypass" if bypass else f"Denoiser v{version} {rate // 1000} kHz"
-                settings = AfxSettings(sample_rate=rate, bypass=bypass, denoiser_version=version)
-                live.configure_processing(settings=settings)
-                live.set_enabled(True)
-                _until(lambda: live.status.sending, timeout=30)
-                assert not live.status.reason
-                with _consumer(name) as direct, _consumer(SOURCE_NAME) as virtual:
-                    results[label] = _measure_voiced_delay(direct, virtual, live)
-                    if not bypass:
-                        revision = live._revision
-                        live.configure_processing(settings=replace(settings, strength=45))
-                        assert live._revision == revision
-                        _read(virtual, 24 * BLOCK_BYTES)
-                assert live.status.sending and not live.status.reason
-                assert _virtual_source_index() == source_index
+                for rate in (48_000, 16_000):
+                    label = f"{rate // 1000} kHz"
+                    settings = AfxSettings(
+                        sample_rate=rate, noise_removal=noise, room_echo_removal=room_echo, denoiser_version=version,
+                    )
+                    effect = "Bypass" if settings.bypass else settings.cleanup_effect
+                    if effect == "denoiser":
+                        effect = f"Denoiser v{version}"
+                    label = f"{effect} {label}"
+                    live.configure_processing(settings=settings)
+                    live.set_enabled(True)
+                    _until(lambda: live.status.sending, timeout=30)
+                    assert not live.status.reason
+                    with _consumer(name) as direct, _consumer(SOURCE_NAME) as virtual:
+                        results[label] = _measure_voiced_delay(direct, virtual, live)
+                        if noise:
+                            revision = live._revision
+                            live.configure_processing(settings=replace(settings, strength=45))
+                            assert live._revision == revision
+                            _read(virtual, 24 * BLOCK_BYTES)
+                    assert live.status.sending and not live.status.reason
+                    assert _virtual_source_index() == source_index
             live.set_enabled(False)
             with _consumer(SOURCE_NAME) as virtual:
                 _assert_silent(virtual)

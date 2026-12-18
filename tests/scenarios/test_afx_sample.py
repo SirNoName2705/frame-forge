@@ -1,17 +1,21 @@
 """Play the same synthetic MKV from the video library and AFX audio demo."""
 
+import os
 from fractions import Fraction
 from time import monotonic
 from unittest.mock import Mock
 
 import av
 import numpy as np
+import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog, QListWidget
 
+from frame_forge.afx_demo import AfxDemoController, AfxDemoState
+from frame_forge.afx_settings import AfxSettings
 from frame_forge.afx_status import AfxDenoiserState, AfxDenoiserStatus
-from frame_forge.config import RuntimeConfig, resolve_paths
+from frame_forge.config import RuntimeConfig, load_runtime_config, resolve_paths
 from frame_forge.effects.afx_denoiser import AfxDenoiserSession
 from frame_forge.pipeline import PipelineController
 from frame_forge.pipeline.sources import SampleLoopSource
@@ -54,6 +58,7 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
     monkeypatch.setattr("frame_forge.ui.models_setup.cuda_device", lambda *_: ("", None))
     readiness = AfxDenoiserStatus(AfxDenoiserState.READY_ON_DISK, "Synthetic GPU")
     monkeypatch.setattr("frame_forge.ui.main_window.detect_afx_denoiser", Mock(return_value=readiness))
+    monkeypatch.setattr("frame_forge.ui.main_window.detect_afx_cleanup", Mock(return_value=readiness))
     monkeypatch.setattr(PipelineController, "start_preview", Mock())
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(tmp_path)
@@ -139,22 +144,29 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
 
         select_audio(sample.name)
         assert window._afx_run_label.text() == "Demo idle"
-        window._afx_rate.setCurrentIndex(window._afx_rate.findData(16_000))
-        for bypass in (True, False):
-            window._afx_mode.setCurrentIndex(window._afx_mode.findData(bypass))
-            if not bypass:
-                window._afx_version.setCurrentIndex(window._afx_version.findData(2))
-                window._afx_strength.setValue(60)
-            window._afx_start_button.click()
-            wait_for_status("Demo completed")
-
+        window.show()
+        window._afx_version.setCurrentIndex(window._afx_version.findData(2))
+        window._afx_strength.setValue(60)
         expected = pcm.astype(np.float32) / np.float32(32_768)
-        assert [settings.sample_rate for settings in modes] == [16_000, 16_000]
-        assert [settings.bypass for settings in modes] == [True, False]
-        assert [settings.denoiser_version for settings in modes] == [1, 2]
-        assert [settings.strength for settings in modes] == [100, 60]
-        np.testing.assert_array_equal(played[0], expected)
-        np.testing.assert_array_equal(played[1], expected * np.float32(0.5))
+        for rate in (16_000, 48_000):
+            window._afx_rate.setCurrentIndex(window._afx_rate.findData(rate))
+            for noise, room_echo in ((False, False), (True, True), (False, True), (True, False)):
+                window._afx_noise_removal.setChecked(noise)
+                window._afx_room_echo_removal.setChecked(room_echo)
+                assert window._afx_version.isVisible() == (noise and not room_echo)
+                assert window._afx_strength.isVisible() == noise
+                if room_echo:
+                    assert window._afx_cleanup_model.text() == ("Combined" if noise else "Dereverb")
+                window._afx_start_button.click()
+                wait_for_status("Demo completed")
+                settings = modes[-1]
+                assert (settings.sample_rate, settings.noise_removal, settings.room_echo_removal) == (
+                    rate, noise, room_echo,
+                )
+                assert (settings.denoiser_version, settings.strength) == (2, 60)
+                np.testing.assert_array_equal(
+                    played[-1], expected if settings.bypass else expected * np.float32(0.5),
+                )
         assert window.controller._sample_path == (sample,)
         assert not window.controller.is_active
         assert {path: path.read_bytes() for path in paths.samples_dir.iterdir()} == originals
@@ -163,3 +175,39 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
         assert window._afx_demo.wait(5)
         window.close()
         app.processEvents()
+
+
+@pytest.mark.skipif(
+    os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1", reason="requires local AFX SDK and CUDA GPU",
+)
+def test_native_cleanup_demo_keeps_library_sample_unchanged(tmp_path, monkeypatch):
+    sample = tmp_path / "synthetic.mkv"
+    rng = np.random.default_rng(42)
+    time = np.arange(10_093) / 48_000
+    pcm = (8_000 * np.sin(2 * np.pi * 220 * time) + rng.normal(0, 3_800, time.size)).astype(np.int16)
+    _write_sample(sample, pcm)
+    original = sample.read_bytes()
+    reference = pcm.astype(np.float32) / np.float32(32_768)
+    played = []
+
+    def play(chunks, *, stop_event):
+        played.append(np.concatenate(list(chunks)))
+        return not stop_event.is_set()
+
+    monkeypatch.setattr("frame_forge.afx_demo.play_afx_blocks", play)
+    demo = AfxDemoController(load_runtime_config())
+    try:
+        for rate in (16_000, 48_000):
+            for noise, room_echo in ((False, False), (True, False), (False, True), (True, True)):
+                settings = AfxSettings(sample_rate=rate, noise_removal=noise, room_echo_removal=room_echo)
+                assert demo.start(sample, settings=settings, library_sample=True)
+                assert demo.wait(30)
+                assert demo.status.state is AfxDemoState.COMPLETED, demo.status.error
+                processed = played[-1]
+                assert processed.shape == reference.shape
+                assert np.isfinite(processed).all() and np.any(processed)
+                assert np.array_equal(processed, reference) == settings.bypass
+        assert sample.read_bytes() == original
+    finally:
+        demo.stop()
+        assert demo.wait(30)

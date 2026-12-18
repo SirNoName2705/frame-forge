@@ -210,7 +210,7 @@ def test_preview_sample_audio_transport(tmp_path, monkeypatch):
         window._timer.stop()
         assert window.sample_pause_button.isEnabled() and window.sample_mute.isEnabled()
         assert not window.sample_mute.isChecked()
-        assert window._afx_mode.currentData() is True
+        assert not window._afx_noise_removal.isChecked()
         wait_until(lambda: any(written))
         link = window._preview_audio_link
         assert link is not None
@@ -240,7 +240,7 @@ def test_preview_sample_audio_transport(tmp_path, monkeypatch):
         wait_until(lambda: written[-1] > before_mute and link.clock.position(monotonic()) > paused + 0.015)
         assert window._preview_audio_link is link and modes == [True]
 
-        window._afx_mode.setCurrentIndex(window._afx_mode.findData(False))
+        window._afx_noise_removal.setChecked(True)
         wait_until(lambda: modes == [True, False] and written[-1] > 0)
         assert window._preview_audio_link is not link
         window._sample_paths = (silent, legacy)

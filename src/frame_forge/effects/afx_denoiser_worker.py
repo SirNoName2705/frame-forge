@@ -35,10 +35,11 @@ def _check_afx(status: int, operation: str) -> None:
 class _NativeDenoiser:
     def __init__(
         self, gpu_id: int, core_library: Path, feature_library: Path, runtime_lib_dir: Path,
-        sample_rate: int = 48_000, denoiser_version: int = 1,
+        sample_rate: int = 48_000, denoiser_version: int = 1, effect: str = "denoiser",
     ) -> None:
         self._sample_rate = sample_rate
         self._version = denoiser_version
+        self._effect = effect
         self._handle = ctypes.c_void_p()
         cuda = ctypes.CDLL(str(runtime_lib_dir / "libcudart.so.12"))
         cuda.cudaSetDevice.argtypes = [ctypes.c_int]
@@ -72,7 +73,7 @@ class _NativeDenoiser:
 
     def load(self, model: Path) -> tuple[int, int]:
         _check_afx(
-            self._core.NvAFX_CreateEffect(b"denoiser", ctypes.byref(self._handle)),
+            self._core.NvAFX_CreateEffect(self._effect.encode(), ctypes.byref(self._handle)),
             "NvAFX_CreateEffect",
         )
         if not self._handle:
@@ -99,7 +100,7 @@ class _NativeDenoiser:
         output_rate = self._get_u32(b"output_sample_rate")
         if (input_channels, output_channels, output_rate) != (1, 1, self._sample_rate):
             raise RuntimeError(
-                f"Expected a {self._sample_rate} Hz mono denoiser; SDK reported {input_channels} input channels, "
+                f"Expected a {self._sample_rate} Hz mono {self._effect}; SDK reported {input_channels} input channels, "
                 f"{output_channels} output channels and {output_rate} Hz output"
             )
         input_samples = self._get_u32(b"num_samples_per_input_frame")
@@ -157,12 +158,12 @@ def _serve(
     feature_library: Path,
     runtime_lib_dir: Path,
     model: Path,
-    sample_rate: int = 48_000, denoiser_version: int = 1, strength: int = 100,
+    sample_rate: int = 48_000, denoiser_version: int = 1, strength: int = 100, effect_name: str = "denoiser",
 ) -> None:
     with connection.makefile("rb") as commands:
         try:
             with closing(_NativeDenoiser(
-                gpu_id, core_library, feature_library, runtime_lib_dir, sample_rate, denoiser_version,
+                gpu_id, core_library, feature_library, runtime_lib_dir, sample_rate, denoiser_version, effect_name,
             )) as effect:
                 input_samples, output_samples = effect.load(model)
                 if strength != 100:
@@ -193,6 +194,6 @@ def _serve(
 
 
 if __name__ == "__main__":
-    fd, gpu, core, feature, runtime, model_path, rate, version, intensity = sys.argv[1:]
+    fd, gpu, core, feature, runtime, model_path, rate, version, intensity, effect_name = sys.argv[1:]
     with socket.socket(fileno=int(fd)) as channel:
-        _serve(channel, int(gpu), Path(core), Path(feature), Path(runtime), Path(model_path), int(rate), int(version), int(intensity))
+        _serve(channel, int(gpu), Path(core), Path(feature), Path(runtime), Path(model_path), int(rate), int(version), int(intensity), effect_name)
