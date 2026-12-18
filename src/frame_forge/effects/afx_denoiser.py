@@ -13,7 +13,13 @@ from typing import Self
 import numpy as np
 from numpy.typing import NDArray
 
-from frame_forge.afx_status import AfxDenoiserState, detect_afx_cleanup, detect_afx_denoiser
+from frame_forge.afx_settings import STUDIO_VOICE_EFFECT
+from frame_forge.afx_status import (
+    AfxDenoiserState,
+    detect_afx_cleanup,
+    detect_afx_denoiser,
+    detect_studio_voice,
+)
 from frame_forge.config import RuntimeConfig
 from frame_forge.logger import get_logger
 
@@ -42,9 +48,10 @@ class AfxDenoiserSession:
     def __init__(
         self, config: RuntimeConfig, *, bypass: bool = False, sample_rate: int = 48_000,
         denoiser_version: int = 1, strength: int = 100, effect: str = "denoiser",
+        mic_profile: int = -1,
     ) -> None:
         self._closed = False
-        self._strength_supported = effect != "dereverb"
+        self._strength_supported = effect not in ("dereverb", STUDIO_VOICE_EFFECT)
         self.set_strength(strength)
         self._applied_strength = strength
         self.strength_provider: Callable[[], int] | None = None
@@ -55,14 +62,19 @@ class AfxDenoiserSession:
         if bypass:
             return
 
-        status = (
-            detect_afx_denoiser(config, sample_rate, denoiser_version)
-            if effect == "denoiser" else detect_afx_cleanup(config, sample_rate, effect)
-        )
+        if effect == STUDIO_VOICE_EFFECT:
+            status = detect_studio_voice(config)
+        elif effect == "denoiser":
+            status = detect_afx_denoiser(config, sample_rate, denoiser_version)
+        else:
+            status = detect_afx_cleanup(config, sample_rate, effect)
         paths = status.paths
         if status.state != AfxDenoiserState.READY_ON_DISK or paths is None:
-            message = _DISK_ERRORS.get(status.state, "AFX Cleanup paths unavailable")
+            message = _DISK_ERRORS.get(status.state, "AFX model paths unavailable")
             raise AfxDenoiserError(f"{message} ({effect}, CUDA device {config.gpu_id})", state=status.state)
+
+        if mic_profile != -1 and paths.profile_model is None:
+            raise AfxDenoiserError("Studio Voice microphone profile model missing. Open Models & Setup.")
 
         # The core opens the unversioned feature name. glibc reads its search path at
         # process startup, and this keeps the AFX SDK separate from the video SDKs.
@@ -97,6 +109,8 @@ class AfxDenoiserSession:
                             str(denoiser_version),
                             str(strength if self._strength_supported else 100),
                             effect,
+                            str(mic_profile),
+                            str(paths.profile_model.absolute()) if paths.profile_model else "",
                         ],
                         env=env,
                         pass_fds=(worker_fd,),

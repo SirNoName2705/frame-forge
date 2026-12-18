@@ -153,7 +153,7 @@ def test_native_run_error_is_reported_and_effect_destroyed(tmp_path, monkeypatch
             self._core.NvAFX_Run.side_effect = fail_run
             self._core.NvAFX_DestroyEffect.return_value = 0
 
-        def load(self, _model):
+        def load(self, _model, _mic_profile, _profile_model):
             return 4, 4
 
     def fail_run(_effect, inputs, outputs, num_samples, num_channels):

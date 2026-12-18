@@ -26,14 +26,15 @@ CORE_FILES = (
 )
 
 
-def feature_ready(sdk: Path, effect: str, sm: str, *, required: tuple[str, ...] = ()) -> bool:
+def feature_ready(sdk: Path, effect: str, sm: str, *, required: tuple[str, ...] = (),
+    verify_all: bool = True,) -> bool:
     """Check all libraries and models recorded after both variants passed verification."""
     folder = sdk / "features" / effect
     try:
         files = (folder / f".installed-sm{sm}").read_text().splitlines()
         return bool(files) and all(name in files for name in required) and all(
             (folder / name).is_file() and (folder / name).stat().st_size > 0
-            for name in files
+            for name in (files if verify_all else required)
         )
     except (OSError, UnicodeError):
         return False

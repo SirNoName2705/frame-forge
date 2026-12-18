@@ -392,3 +392,41 @@ def test_live_native_cleanup_transition_and_delay(tmp_path):
     finally:
         live.close()
         output.close()
+
+
+@pytest.mark.skipif(
+    os.environ.get("FRAME_FORGE_TEST_PIPEWIRE_ISOLATED") != "1"
+    or os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1",
+    reason="requires isolated PipeWire, local AFX SDK and a CUDA GPU",
+)
+def test_live_native_studio_voice_profile_switch(tmp_path):
+    _assert_isolated_runtime()
+    name = "ff_synthetic_studio"
+    output = VirtualMicrophone()
+    live = LiveMicrophone(output, name, load_runtime_config())
+    try:
+        output.start()
+        _until(_virtual_source_index)
+        source_index = _virtual_source_index()
+        with _voiced_pulses(tmp_path / "voiced.raw", name):
+            with _consumer(SOURCE_NAME) as virtual:
+                _assert_silent(virtual)
+            for profile in (-1, 5):
+                revision = live._revision
+                live.configure_processing(settings=AfxSettings(studio_voice=True, mic_profile=profile))
+                assert live._revision > revision
+                live.set_enabled(True)
+                _until(lambda: live.status.sending, timeout=30)
+                assert not live.status.reason
+                with _consumer(name) as direct, _consumer(SOURCE_NAME) as virtual:
+                    delays = _measure_voiced_delay(direct, virtual, live)
+                assert live.status.sending and not live.status.reason
+                assert _virtual_source_index() == source_index
+                p95 = quantiles(delays, n=20, method="inclusive")[-1]
+                print(f"Studio Voice profile {profile} vs direct: median {median(delays):.1f} ms, p95 {p95:.1f} ms")
+            live.set_enabled(False)
+            with _consumer(SOURCE_NAME) as virtual:
+                _assert_silent(virtual)
+    finally:
+        live.close()
+        output.close()

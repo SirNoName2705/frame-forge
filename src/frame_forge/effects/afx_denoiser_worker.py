@@ -71,7 +71,7 @@ class _NativeDenoiser:
         # Resolve feature dependencies now so missing symbols surface as loader errors.
         self._feature = ctypes.CDLL(str(feature_library))
 
-    def load(self, model: Path) -> tuple[int, int]:
+    def load(self, model: Path, mic_profile: int = -1, profile_model: Path | None = None) -> tuple[int, int]:
         _check_afx(
             self._core.NvAFX_CreateEffect(self._effect.encode(), ctypes.byref(self._handle)),
             "NvAFX_CreateEffect",
@@ -93,7 +93,19 @@ class _NativeDenoiser:
                 self._core.NvAFX_SetU32(self._handle, b"effect_version", 2),
                 "NvAFX_SetU32(effect_version=2)",
             )
+        if mic_profile != -1:
+            if profile_model is None:
+                raise RuntimeError("Studio Voice microphone profile model missing")
+            _check_afx(
+                self._core.NvAFX_SetString(self._handle, b"mic_profile_model", os.fsencode(profile_model)),
+                "NvAFX_SetString(mic_profile_model)",
+            )
         _check_afx(self._core.NvAFX_Load(self._handle), f"NvAFX_Load({model})")
+        if mic_profile != -1:
+            _check_afx(
+                self._core.NvAFX_SetU32(self._handle, b"mic_profile_id", mic_profile),
+                f"NvAFX_SetU32(mic_profile_id={mic_profile})",
+            )
 
         input_channels = self._get_u32(b"num_input_channels")
         output_channels = self._get_u32(b"num_output_channels")
@@ -159,13 +171,14 @@ def _serve(
     runtime_lib_dir: Path,
     model: Path,
     sample_rate: int = 48_000, denoiser_version: int = 1, strength: int = 100, effect_name: str = "denoiser",
+    mic_profile: int = -1, profile_model: Path | None = None,
 ) -> None:
     with connection.makefile("rb") as commands:
         try:
             with closing(_NativeDenoiser(
                 gpu_id, core_library, feature_library, runtime_lib_dir, sample_rate, denoiser_version, effect_name,
             )) as effect:
-                input_samples, output_samples = effect.load(model)
+                input_samples, output_samples = effect.load(model, mic_profile, profile_model)
                 if strength != 100:
                     effect.set_strength(strength)
                 _send_response(connection, input_samples=input_samples, output_samples=output_samples)
@@ -194,6 +207,10 @@ def _serve(
 
 
 if __name__ == "__main__":
-    fd, gpu, core, feature, runtime, model_path, rate, version, intensity, effect_name = sys.argv[1:]
+    fd, gpu, core, feature, runtime, model_path, rate, version, intensity, effect_name, profile, profile_path = sys.argv[1:]
     with socket.socket(fileno=int(fd)) as channel:
-        _serve(channel, int(gpu), Path(core), Path(feature), Path(runtime), Path(model_path), int(rate), int(version), int(intensity), effect_name)
+        _serve(
+            channel, int(gpu), Path(core), Path(feature), Path(runtime), Path(model_path),
+            int(rate), int(version), int(intensity), effect_name, int(profile),
+            Path(profile_path) if profile_path else None,
+        )

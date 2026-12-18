@@ -6,9 +6,9 @@ from contextlib import closing
 import numpy as np
 from numpy.typing import NDArray
 
-from frame_forge.afx_settings import AfxSettings
+from frame_forge.afx_settings import STUDIO_VOICE_EFFECT, AfxSettings
 from frame_forge.config import RuntimeConfig
-from frame_forge.effects.afx_denoiser import AfxDenoiserSession, _validate_pcm
+from frame_forge.effects.afx_denoiser import AfxDenoiserError, AfxDenoiserSession, _validate_pcm
 
 # Windowed sinc at the Nyquist frequency of the 16 kHz model. The same
 # low-pass filter prevents aliasing on decimation and images on interpolation.
@@ -32,13 +32,17 @@ class AfxPipelineSession(AfxDenoiserSession):
     """Own the model and rate conversion state for one source stream."""
 
     def __init__(self, config: RuntimeConfig, settings: AfxSettings) -> None:
+        if settings.studio_voice and settings.cleanup_enabled:
+            raise AfxDenoiserError("Studio Voice and Audio Cleanup currently require separate use")
+        effect = STUDIO_VOICE_EFFECT if settings.studio_voice else settings.cleanup_effect
         self._rate_ratio = 3 if not settings.bypass and settings.sample_rate == 16_000 else 1
         self._downsample = _LowPass()
         self._upsample = _LowPass()
         super().__init__(
             config, bypass=settings.bypass, sample_rate=settings.sample_rate,
-            denoiser_version=settings.denoiser_version if settings.cleanup_effect == "denoiser" else 1,
-            strength=settings.strength, effect=settings.cleanup_effect,
+            denoiser_version=settings.denoiser_version if effect == "denoiser" else 1,
+            strength=settings.strength, effect=effect,
+            mic_profile=settings.mic_profile if settings.studio_voice else -1,
         )
 
     @property

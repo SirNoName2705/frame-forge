@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QListWidget
 
 from frame_forge.afx_demo import AfxDemoController, AfxDemoState
 from frame_forge.afx_settings import AfxSettings
-from frame_forge.afx_status import AfxDenoiserState, AfxDenoiserStatus
+from frame_forge.afx_status import AfxDenoiserPaths, AfxDenoiserState, AfxDenoiserStatus
 from frame_forge.config import RuntimeConfig, load_runtime_config, resolve_paths
 from frame_forge.effects.afx_denoiser import AfxDenoiserSession
 from frame_forge.pipeline import PipelineController
@@ -59,6 +59,11 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
     readiness = AfxDenoiserStatus(AfxDenoiserState.READY_ON_DISK, "Synthetic GPU")
     monkeypatch.setattr("frame_forge.ui.main_window.detect_afx_denoiser", Mock(return_value=readiness))
     monkeypatch.setattr("frame_forge.ui.main_window.detect_afx_cleanup", Mock(return_value=readiness))
+    studio_paths = AfxDenoiserPaths(tmp_path, tmp_path, tmp_path, tmp_path, tmp_path)
+    studio_status = Mock(return_value=AfxDenoiserStatus(
+        AfxDenoiserState.READY_ON_DISK, "Synthetic GPU", paths=studio_paths,
+    ))
+    monkeypatch.setattr("frame_forge.ui.main_window.detect_studio_voice", studio_status)
     monkeypatch.setattr(PipelineController, "start_preview", Mock())
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(tmp_path)
@@ -167,6 +172,33 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
                 np.testing.assert_array_equal(
                     played[-1], expected if settings.bypass else expected * np.float32(0.5),
                 )
+        assert not window._afx_studio_voice.isEnabled()
+        assert "Turn off Audio Cleanup" in window._afx_studio_status.text()
+        window._afx_noise_removal.click()
+        window._afx_studio_voice.click()
+        assert not window._afx_noise_removal.isEnabled()
+        assert not window._afx_room_echo_removal.isEnabled()
+        window._afx_mic_profile.setCurrentIndex(window._afx_mic_profile.findData(5))
+        window._afx_start_button.click()
+        wait_for_status("Demo completed")
+        assert modes[-1].studio_voice and modes[-1].mic_profile == 5
+        assert window.settings_store.load().afx == modes[-1]
+        window._afx_rate.setCurrentIndex(window._afx_rate.findData(16_000))
+        assert window._afx_studio_card.isHidden()
+        assert not window._settings.afx.studio_voice
+        window._afx_rate.setCurrentIndex(window._afx_rate.findData(48_000))
+        assert window._afx_studio_card.isVisible()
+        assert not window._afx_studio_voice.isChecked()
+        studio_status.return_value = AfxDenoiserStatus(
+            AfxDenoiserState.READY_ON_DISK, "Synthetic GPU",
+            paths=AfxDenoiserPaths(tmp_path, tmp_path, tmp_path, tmp_path),
+        )
+        window._refresh_audio_effects_status()
+        assert not window._afx_mic_profile.model().item(6).isEnabled()
+        window._afx_studio_voice.click()
+        assert not window._afx_start_button.isEnabled()
+        window._afx_mic_profile.setCurrentIndex(window._afx_mic_profile.findData(-1))
+        assert window._afx_start_button.isEnabled()
         assert window.controller._sample_path == (sample,)
         assert not window.controller.is_active
         assert {path: path.read_bytes() for path in paths.samples_dir.iterdir()} == originals
@@ -207,6 +239,18 @@ def test_native_cleanup_demo_keeps_library_sample_unchanged(tmp_path, monkeypatc
                 assert processed.shape == reference.shape
                 assert np.isfinite(processed).all() and np.any(processed)
                 assert np.array_equal(processed, reference) == settings.bypass
+        studio_outputs = []
+        for profile in (-1, 0, 1, 2, 3, 4, 5):
+            settings = AfxSettings(studio_voice=True, mic_profile=profile)
+            assert demo.start(sample, settings=settings, library_sample=True)
+            assert demo.wait(30)
+            assert demo.status.state is AfxDemoState.COMPLETED, demo.status.error
+            processed = played[-1]
+            assert processed.shape == reference.shape
+            assert np.isfinite(processed).all() and np.any(processed)
+            studio_outputs.append(processed)
+        assert not np.array_equal(studio_outputs[0], reference)
+        assert all(np.max(np.abs(output - studio_outputs[0])) > 1e-4 for output in studio_outputs[1:])
         assert sample.read_bytes() == original
     finally:
         demo.stop()

@@ -50,8 +50,13 @@ from PySide6.QtWidgets import (
 )
 
 from frame_forge.afx_demo import AfxDemoController, AfxDemoState
-from frame_forge.afx_settings import AFX_SAMPLE_RATES
-from frame_forge.afx_status import AfxDenoiserState, detect_afx_cleanup, detect_afx_denoiser
+from frame_forge.afx_settings import AFX_SAMPLE_RATES, MIC_PROFILES
+from frame_forge.afx_status import (
+    AfxDenoiserState,
+    detect_afx_cleanup,
+    detect_afx_denoiser,
+    detect_studio_voice,
+)
 from frame_forge.app_settings import (
     DEFAULT_WINDOW_SIZE,
     MIN_WINDOW_SIZE,
@@ -1089,6 +1094,8 @@ class MainWindow(QMainWindow):
     def _build_audio_effects_tab(self) -> None:
         self._afx_demo = AfxDemoController(self.config)
         self._afx_cleanup_ready = False
+        self._afx_studio_ready = False
+        self._afx_profiles_ready = False
         self._afx_uses_sample = False
         self._afx_show_result = False
         self._preview_audio = AfxDemoController(self.config)
@@ -1142,6 +1149,26 @@ class MainWindow(QMainWindow):
         cleanup_form.addRow(tr("Strength"), self._afx_strength)
         self._configure_live_processing()
         layout.addWidget(card)
+
+        self._afx_studio_card = ForgeCard("afx_studio_voice", tr("Studio Voice"), toggleable=False)
+        studio_form = self._add_card_form(self._afx_studio_card)
+        self._afx_studio_voice = QCheckBox(tr("Low Latency"))
+        self._afx_studio_voice.setChecked(self._settings.afx.studio_voice)
+        self._afx_studio_voice.toggled.connect(self._change_afx_mode)
+        studio_form.addRow(self._afx_studio_voice)
+        hq = QCheckBox(tr("High Quality"))
+        hq.setEnabled(False)
+        studio_form.addRow(hq, QLabel(tr("Requires a future Recording Mode")))
+        self._afx_mic_profile = QComboBox()
+        for profile_id, label in enumerate(MIC_PROFILES, start=-1):
+            self._afx_mic_profile.addItem(tr(label), profile_id)
+        self._afx_mic_profile.setCurrentIndex(self._afx_mic_profile.findData(self._settings.afx.mic_profile))
+        self._afx_mic_profile.currentIndexChanged.connect(self._change_afx_mode)
+        studio_form.addRow(tr("Mic Profile"), self._afx_mic_profile)
+        self._afx_studio_status = QLabel()
+        self._afx_studio_status.setWordWrap(True)
+        studio_form.addRow(self._afx_studio_status)
+        layout.addWidget(self._afx_studio_card)
 
         demo = ForgeCard("afx_demo", tr("Audio Demo"), toggleable=False)
         form = self._add_card_form(demo)
@@ -1217,7 +1244,19 @@ class MainWindow(QMainWindow):
                 else tr("{model} at {rate} kHz requires model files from Models & Setup")
             ).format(model=model, rate=rate // 1000)
         self._afx_status_label.setText(status)
+        studio = detect_studio_voice(self.config) if rate == 48_000 else None
+        self._afx_studio_ready = studio is not None and studio.paths is not None
+        self._afx_profiles_ready = self._afx_studio_ready and studio.paths.profile_model is not None
         self._refresh_afx_demo()
+
+    def _afx_selected_models_ready(self) -> bool:
+        settings = self._settings.afx
+        if settings.studio_voice:
+            return (
+                not settings.cleanup_enabled and self._afx_studio_ready
+                and (settings.mic_profile == -1 or self._afx_profiles_ready)
+            )
+        return not settings.cleanup_enabled or self._afx_cleanup_ready
 
     def _choose_afx_wav(self) -> None:
         current = self._afx_source_path.text()
@@ -1256,7 +1295,7 @@ class MainWindow(QMainWindow):
         bypass = self._settings.afx.bypass
         if not bypass:
             self._refresh_audio_effects_status()
-            if not self._afx_cleanup_ready:
+            if not self._afx_selected_models_ready():
                 return
         self.live_monitor.setChecked(False)
         self._set_live_microphone_permission(False)
@@ -1276,21 +1315,39 @@ class MainWindow(QMainWindow):
         self._afx_choose_button.setEnabled(can_configure)
         self._afx_sample_button.setEnabled(can_configure)
         settings = self._settings.afx
-        self._afx_noise_removal.setEnabled(can_configure)
-        self._afx_room_echo_removal.setEnabled(can_configure)
+        self._afx_noise_removal.setEnabled(can_configure and (not settings.studio_voice or settings.noise_removal))
+        self._afx_room_echo_removal.setEnabled(
+            can_configure and (not settings.studio_voice or settings.room_echo_removal)
+        )
         self._afx_rate.setEnabled(can_configure)
         self._afx_cleanup_form.setRowVisible(self._afx_version, settings.noise_removal and not settings.room_echo_removal)
         self._afx_version.setEnabled(can_configure)
-        self._afx_cleanup_form.setRowVisible(self._afx_cleanup_model, settings.room_echo_removal or settings.bypass)
+        self._afx_cleanup_form.setRowVisible(self._afx_cleanup_model, settings.room_echo_removal or not settings.cleanup_enabled)
         if settings.room_echo_removal:
             self._afx_cleanup_model.setText(tr("Combined") if settings.noise_removal else tr("Dereverb"))
-        elif settings.bypass:
+        elif not settings.cleanup_enabled:
             self._afx_cleanup_model.setText(tr("Bypass"))
         self._afx_cleanup_form.setRowVisible(self._afx_strength, settings.noise_removal)
         self._afx_strength.setEnabled(settings.noise_removal and self._afx_cleanup_ready and not self._close_pending)
+        self._afx_studio_card.setVisible(settings.sample_rate == 48_000)
+        self._afx_studio_voice.setEnabled(
+            can_configure and (settings.studio_voice or (self._afx_studio_ready and not settings.cleanup_enabled))
+        )
+        self._afx_mic_profile.setEnabled(can_configure and settings.studio_voice and self._afx_studio_ready)
+        for index in range(1, self._afx_mic_profile.count()):
+            self._afx_mic_profile.model().item(index).setEnabled(self._afx_profiles_ready)
+        studio_messages = []
+        if settings.cleanup_enabled:
+            studio_messages.append(tr("Turn off Audio Cleanup to use Studio Voice."))
+        elif settings.studio_voice:
+            studio_messages.append(tr("Turn off Studio Voice to use Audio Cleanup."))
+        if not self._afx_studio_ready:
+            studio_messages.append(tr("Studio Voice Low Latency requires model files from Models & Setup."))
+        elif not self._afx_profiles_ready:
+            studio_messages.append(tr("Additional microphone profiles require model files from Models & Setup."))
+        self._afx_studio_status.setText(" ".join(studio_messages))
         self._afx_start_button.setEnabled(
-            can_configure and bool(self._afx_source_path.text())
-            and (settings.bypass or self._afx_cleanup_ready)
+            can_configure and bool(self._afx_source_path.text()) and self._afx_selected_models_ready()
         )
         self._afx_stop_button.setEnabled(
             status.state is AfxDemoState.RUNNING and not self._close_pending
@@ -1341,11 +1398,17 @@ class MainWindow(QMainWindow):
             self.controller.sample_transport.muted.clear()
 
     def _change_afx_mode(self) -> None:
+        rate = self._afx_rate.currentData()
+        if rate != 48_000:
+            with QSignalBlocker(self._afx_studio_voice):
+                self._afx_studio_voice.setChecked(False)
         settings = replace(
-            self._settings.afx, sample_rate=self._afx_rate.currentData(),
+            self._settings.afx, sample_rate=rate,
             noise_removal=self._afx_noise_removal.isChecked(),
             room_echo_removal=self._afx_room_echo_removal.isChecked(),
             denoiser_version=self._afx_version.currentData(),
+            studio_voice=self._afx_studio_voice.isChecked(),
+            mic_profile=self._afx_mic_profile.currentData(),
         )
         self._settings = replace(self._settings, afx=settings)
         self.settings_store.update(afx=settings)

@@ -1,11 +1,11 @@
-"""Disk readiness for optional AFX Cleanup models."""
+"""Disk readiness for optional AFX models."""
 
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
 
 from frame_forge import afx_packages
-from frame_forge.afx_settings import AFX_SAMPLE_RATES
+from frame_forge.afx_settings import AFX_SAMPLE_RATES, STUDIO_VOICE_EFFECT
 from frame_forge.config import RuntimeConfig
 from frame_forge.devices.cuda import cuda_device
 from frame_forge.models_catalog import SDK_CORES, format_sm, is_core_installed
@@ -27,6 +27,7 @@ class AfxDenoiserPaths:
     feature_library: Path
     runtime_lib_dir: Path
     model: Path
+    profile_model: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,15 @@ def detect_afx_cleanup(
         raise ValueError(f'Unsupported AFX Cleanup effect: {effect}')
     if denoiser_version not in (1, 2) or (effect != 'denoiser' and denoiser_version != 1):
         raise ValueError(f'Unsupported Denoiser version: {denoiser_version}')
+    model_family = "denoiser_v2" if denoiser_version == 2 else effect
+    return _detect(config, effect, effect, f"{model_family}_{sample_rate // 1000}k.trtpkg")
+
+
+def detect_studio_voice(config: RuntimeConfig) -> AfxDenoiserStatus:
+    return _detect(config, "studio_voice", STUDIO_VOICE_EFFECT, f"{STUDIO_VOICE_EFFECT}_48k.trtpkg")
+
+
+def _detect(config: RuntimeConfig, package: str, effect: str, model_file: str) -> AfxDenoiserStatus:
     gpu_name, capability = cuda_device(config.gpu_id)
     if capability is None:
         return AfxDenoiserStatus(AfxDenoiserState.GPU_UNAVAILABLE, gpu_name)
@@ -63,21 +73,26 @@ def detect_afx_cleanup(
         return AfxDenoiserStatus(AfxDenoiserState.CORE_MISSING, gpu_name, sm)
 
     sdk = config.paths.afxsdk_dir
-    folder = Path("features") / effect
+    folder = Path("features") / package
     library_name = f"lib/libnv_audiofx_{effect}.so"
-    model_family = "denoiser_v2" if denoiser_version == 2 else effect
-    model_name = f"models/sm_{sm}/{model_family}_{sample_rate // 1000}k.trtpkg"
+    model_name = f"models/sm_{sm}/{model_file}"
     model = sdk / folder / model_name
     missing = AfxDenoiserStatus(AfxDenoiserState.DENOISER_MISSING, gpu_name, sm)
-    if not afx_packages.feature_ready(sdk, effect, sm, required=(library_name, model_name)):
+    studio = effect == STUDIO_VOICE_EFFECT
+    if not afx_packages.feature_ready(sdk, package, sm, required=(library_name, model_name), verify_all=not studio):
         return missing
-    try:
-        # The installer records a model alias alongside its target in the same SM folder.
-        model_dir = sdk.resolve() / folder / Path(model_name).parent
-        if model.resolve(strict=True).parent != model_dir:
-            return missing
-    except (OSError, RuntimeError):
+    if not _in_model_dir(model, sdk):
         return missing
+
+    profile_model = None
+    if studio:
+        profile_name = f"models/sm_{sm}/studio_voice_mic_profile_48k.trtpkg"
+        candidate = sdk / folder / profile_name
+        if (
+            afx_packages.feature_ready(sdk, package, sm, required=(profile_name,), verify_all=False)
+            and _in_model_dir(candidate, sdk)
+        ):
+            profile_model = candidate
 
     return AfxDenoiserStatus(
         AfxDenoiserState.READY_ON_DISK,
@@ -88,5 +103,14 @@ def detect_afx_cleanup(
             feature_library=sdk / folder / library_name,
             runtime_lib_dir=sdk / afx_packages.RUNTIME_LIB_DIR,
             model=model,
+            profile_model=profile_model,
         ),
     )
+
+
+def _in_model_dir(model: Path, sdk: Path) -> bool:
+    # The installer records a model alias and its target in the same SM folder.
+    try:
+        return model.resolve(strict=True).parent == sdk.resolve() / model.parent.relative_to(sdk)
+    except (OSError, RuntimeError):
+        return False
