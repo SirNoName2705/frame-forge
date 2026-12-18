@@ -9,8 +9,10 @@ from pathlib import Path
 from select import select
 from statistics import median, quantiles
 
+import numpy as np
 import pytest
 
+from frame_forge.config import load_runtime_config
 from frame_forge.devices.live_microphone import LiveMicrophone
 from frame_forge.devices.virtual_microphone import BLOCK_BYTES, SOURCE_NAME, VirtualMicrophone
 
@@ -27,8 +29,11 @@ def _until(predicate, timeout=4):
 
 
 @contextmanager
-def _signal(path, name, sample, *, pulsed=False):
-    second = bytes(76_800) + sample * 9600 if pulsed else sample * 48_000
+def _signal(path, name, sample, *, pulsed=False, prebuilt=False):
+    if prebuilt:
+        second = sample
+    else:
+        second = bytes(76_800) + sample * 9600 if pulsed else sample * 48_000
     path.write_bytes(second * 60)
     with path.open("rb") as stream, subprocess.Popen(
         [
@@ -89,15 +94,26 @@ def _live_streams():
     ]
 
 
+def _virtual_source_index():
+    return next((
+        line.split()[0] for line in _pactl("list", "sources", "short").splitlines()
+        if line.split()[1] == SOURCE_NAME.encode()
+    ), None)
+
+
+def _assert_isolated_runtime():
+    # Default changes in these tests must only reach the isolated test server.
+    runtime = Path(os.environ["PIPEWIRE_RUNTIME_DIR"]).resolve()
+    assert runtime != Path(f"/run/user/{os.getuid()}")
+    assert os.environ["PULSE_SERVER"] == f"unix:{runtime}/pulse/native"
+
+
 @pytest.mark.skipif(
     os.environ.get("FRAME_FORGE_TEST_PIPEWIRE_ISOLATED") != "1",
     reason="requires an isolated PipeWire session with an isolated Pulse default",
 )
 def test_live_bypass_routes_and_rechecks(tmp_path):
-    # The test changes defaults only on a server explicitly isolated from the desktop.
-    runtime = Path(os.environ["PIPEWIRE_RUNTIME_DIR"])
-    assert runtime != Path(f"/run/user/{os.getuid()}")
-    assert os.environ["PULSE_SERVER"] == f"unix:{runtime}/pulse/native"
+    _assert_isolated_runtime()
     first, second = "ff_synthetic_one", "ff_synthetic_two"
     sample1, sample2 = b"\x00\x16", b"\x00\xe5"
     output = VirtualMicrophone()
@@ -200,6 +216,160 @@ def test_measure_bypass_delay(tmp_path):
             assert max(map(abs, delays)) < 300
             p95 = quantiles(delays, n=20, method="inclusive")[-1]
             print(f"PipeWire-Pulse bypass vs direct onset (ms): {delays}, median {median(delays):.1f}, p95 {p95:.1f}")
+    finally:
+        live.close()
+        output.close()
+
+
+@pytest.mark.skipif(
+    os.environ.get("FRAME_FORGE_TEST_PIPEWIRE_ISOLATED") != "1",
+    reason="requires an isolated session with synthetic signal sources",
+)
+def test_live_afx_error_fallback_and_local_monitor(tmp_path):
+    _assert_isolated_runtime()
+    name, sample = "ff_synthetic_monitor", b"\x00\x16"
+    sink = _pactl("load-module", "module-null-sink", "sink_name=ff_test_monitor").strip()
+    output = VirtualMicrophone()
+    live = LiveMicrophone(output, name)
+    try:
+        _pactl("set-default-sink", "ff_test_monitor")
+        output.start()
+        _until(lambda: SOURCE_NAME.encode() in _pactl("list", "sources", "short"))
+        with (
+            _signal(tmp_path / "monitor.raw", name, sample),
+            _consumer(SOURCE_NAME) as virtual,
+            _consumer("ff_test_monitor.monitor") as local,
+        ):
+            live.set_monitoring(True)
+            _receive(local, sample)
+            assert live.status.monitoring and not live.status.sending
+            _assert_silent(virtual)
+
+            # No AFX runtime configuration injects a startup error.
+            live.configure_processing(bypass=False)
+            live.set_enabled(True)
+            _until(lambda: "AFX error (muted)" in live.status.reason)
+            _assert_silent(virtual)
+            _assert_silent(local)
+            live.set_enabled(False)
+            live.configure_processing(bypass=False, raw_fallback=True)
+            _receive(local, sample)
+            _assert_silent(virtual)
+            live.set_enabled(True)
+            _receive(virtual, sample)
+            assert live.status.sending and "raw fallback" in live.status.reason
+
+            live.set_source("missing-test-source")
+            _until(lambda: "unavailable" in live.status.reason)
+            _assert_silent(virtual)
+            _assert_silent(local)
+            live.set_source(name)
+            _receive(virtual, sample)
+
+            live.set_enabled(False)
+            _receive(local, sample)
+            _assert_silent(virtual)
+            live.set_monitoring(False)
+            _assert_silent(local)
+            _until(lambda: not _live_streams())
+    finally:
+        live.close()
+        output.close()
+        _pactl("unload-module", sink.decode())
+
+
+@contextmanager
+def _voiced_pulses(path, name):
+    """Emit short synthesized utterances with gaps for a voice denoiser."""
+    words = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+    utterances = []
+    for word in words:
+        pcm = subprocess.check_output(
+            [
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"flite=text={word}:voice=slt",
+                "-ar", "48000", "-ac", "1", "-f", "s16le", "-",
+            ],
+            timeout=5,
+        )
+        assert len(pcm) <= 144_000
+        utterances.append(pcm.ljust(144_000, b"\0"))
+    with _signal(path, name, b"".join(utterances), prebuilt=True):
+        yield
+
+
+def _measure_voiced_delay(direct, virtual, live):
+    # Compare energy envelopes in consecutive windows. AFX can attenuate
+    # individual syllables enough to move or remove an amplitude crossing.
+    block_count = 900
+    pcm = {direct: bytearray(), virtual: bytearray()}
+    first_byte_time = {}
+    deadline = time.monotonic() + 13
+    while min(map(len, pcm.values())) < block_count * BLOCK_BYTES:
+        assert time.monotonic() < deadline
+        readable, _, _ = select([direct, virtual], [], [], 0.1)
+        for fd in readable:
+            chunk = os.read(fd, BLOCK_BYTES)
+            assert chunk
+            first_byte_time.setdefault(fd, time.monotonic())
+            pcm[fd].extend(chunk)
+        assert not live.status.reason
+    envelopes = {}
+    for fd, payload in pcm.items():
+        samples = np.frombuffer(payload[:block_count * BLOCK_BYTES], dtype="<i2").astype(np.float32)
+        envelopes[fd] = np.sqrt(np.mean(samples.reshape(block_count, -1) ** 2, axis=1))
+    delays = []
+    time_offset = 1000 * (first_byte_time[virtual] - first_byte_time[direct])
+    for begin in range(0, block_count, 180):
+        reference = envelopes[direct][begin:begin + 180]
+        observed = envelopes[virtual][begin:begin + 180]
+        reference = reference - reference.mean()
+        observed = observed - observed.mean()
+        scale = np.linalg.norm(reference) * np.linalg.norm(observed)
+        assert scale > 0
+        correlation = np.correlate(observed, reference, mode="full") / scale
+        center = len(reference) - 1
+        nearby = correlation[center - 30:center + 31]
+        assert nearby.max() > 0.35
+        delays.append(time_offset + (int(nearby.argmax()) - 30) * 10)
+    assert max(map(abs, delays)) < 350
+    return delays
+
+
+@pytest.mark.skipif(
+    os.environ.get("FRAME_FORGE_TEST_PIPEWIRE_ISOLATED") != "1"
+    or os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1",
+    reason="requires isolated PipeWire, local AFX SDK and a CUDA GPU",
+)
+def test_live_native_denoiser_transition_and_delay(tmp_path):
+    _assert_isolated_runtime()
+    config = load_runtime_config()
+    name = "ff_synthetic_afx"
+    output = VirtualMicrophone()
+    live = LiveMicrophone(output, name, config)
+    try:
+        output.start()
+        _until(_virtual_source_index)
+        source_index = _virtual_source_index()
+        with _voiced_pulses(tmp_path / "voiced.raw", name):
+            with _consumer(SOURCE_NAME) as virtual:
+                _assert_silent(virtual)
+            results = {}
+            for bypass in (True, False):
+                live.configure_processing(bypass=bypass)
+                live.set_enabled(True)
+                _until(lambda: live.status.sending, timeout=30)
+                assert not live.status.reason
+                with _consumer(name) as direct, _consumer(SOURCE_NAME) as virtual:
+                    results[bypass] = _measure_voiced_delay(direct, virtual, live)
+                assert live.status.sending and not live.status.reason
+                assert _virtual_source_index() == source_index
+            live.set_enabled(False)
+            with _consumer(SOURCE_NAME) as virtual:
+                _assert_silent(virtual)
+            for bypass, delays in results.items():
+                p95 = quantiles(delays, n=20, method="inclusive")[-1]
+                print(f"{'Bypass' if bypass else 'Denoiser'} relative to direct (ms): "
+                      f"{delays}, median {median(delays):.1f}, p95 {p95:.1f}")
     finally:
         live.close()
         output.close()

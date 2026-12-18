@@ -119,6 +119,15 @@ def test_live_outputs_and_private_sample_transitions(tmp_path, monkeypatch):
     try:
         assert window.live_microphone_device_status.text() == "Frame Forge Mic is available"
         assert window.live_microphone_status.text() == "Frame Forge Mic is muted"
+        assert not window.live_monitor.isChecked()
+        assert not window.live_raw_fallback.isChecked()
+        window.live_monitor.click()
+        live.set_monitoring.assert_called_once_with(True)
+        live.set_enabled.assert_not_called()
+        window._afx_mode.setCurrentIndex(window._afx_mode.findData(False))
+        live.configure_processing.assert_called_with(bypass=False, raw_fallback=False)
+        window.live_raw_fallback.click()
+        live.configure_processing.assert_called_with(bypass=False, raw_fallback=True)
         window.activate_microphone_button.click()
         live.set_enabled.assert_called_once_with(True)
         activate.assert_not_called()
@@ -153,6 +162,8 @@ def test_live_outputs_and_private_sample_transitions(tmp_path, monkeypatch):
                 live.set_enabled.assert_called_with(False)
                 assert not window.live_microphone_button.isChecked()
                 assert not window.activate_microphone_button.isEnabled()
+                live.set_monitoring.assert_called_with(False)
+                assert not window.live_monitor.isChecked()
 
         switch = Mock(side_effect=verify_private_switch)
         monkeypatch.setattr(camera, "set_source", switch)

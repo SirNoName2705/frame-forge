@@ -1,6 +1,10 @@
 """German translations for the desktop interface."""
 
 MESSAGES: dict[str, str] = {
+    "Monitor live microphone locally": "Live-Mikrofon lokal abhören",
+    "Allow raw microphone audio if Noise Removal fails": "Bei Fehler der Rauschunterdrückung Rohsignal erlauben",
+    "Local monitor failed: {error}": "Lokales Abhören fehlgeschlagen: {error}",
+    "Live and sample mode": "Modus für Live-Mikrofon und Samples",
     "Frame Forge microphone": "Frame-Forge-Mikrofon",
     "{device} (unavailable)": "{device} (nicht verfügbar)",
     "Record with microphone": "Mit Mikrofon aufnehmen",

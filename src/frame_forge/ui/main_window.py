@@ -163,7 +163,7 @@ class MainWindow(QMainWindow):
         self.store = preset_store
         self.preset = initial_preset.sanitized()
         self._virtual_microphone = VirtualMicrophone()
-        self._live_microphone = LiveMicrophone(self._virtual_microphone, self._settings.microphone_source)
+        self._live_microphone = LiveMicrophone(self._virtual_microphone, self._settings.microphone_source, config)
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
         self.controller.set_microphone_source(self._settings.microphone_source)
         self.controller.set_drop_late_generated_frames(self._settings.drop_late_generated_frames)
@@ -933,10 +933,17 @@ class MainWindow(QMainWindow):
         self.live_microphone_button = QCheckBox(tr("Send live microphone"))
         self.live_microphone_button.toggled.connect(self._set_live_microphone_permission)
         microphone_form.addRow(self.live_microphone_button)
+        self.live_monitor = QCheckBox(tr("Monitor live microphone locally"))
+        self.live_monitor.toggled.connect(self._set_live_monitoring)
+        microphone_form.addRow(self.live_monitor)
+        self.live_raw_fallback = QCheckBox(tr("Allow raw microphone audio if Noise Removal fails"))
+        self.live_raw_fallback.toggled.connect(self._configure_live_processing)
+        microphone_form.addRow(self.live_raw_fallback)
         self.live_microphone_device_status = QLabel()
         self.live_microphone_device_status.setWordWrap(True)
         microphone_form.addRow(self.live_microphone_device_status)
         self.live_microphone_status = QLabel()
+        self.live_microphone_status.setTextFormat(Qt.TextFormat.PlainText)
         self.live_microphone_status.setWordWrap(True)
         microphone_form.addRow(self.live_microphone_status)
         layout.addWidget(microphone)
@@ -1013,6 +1020,17 @@ class MainWindow(QMainWindow):
         self._live_microphone.set_enabled(enabled)
         self._refresh_live_microphone_status()
 
+    def _set_live_monitoring(self, enabled: bool) -> None:
+        self._live_microphone.set_monitoring(enabled and self._can_send_live_microphone())
+        self._refresh_live_microphone_status()
+
+    def _configure_live_processing(self) -> None:
+        bypass = bool(self._afx_mode.currentData())
+        self.live_raw_fallback.setEnabled(not bypass)
+        self._live_microphone.configure_processing(
+            bypass=bypass, raw_fallback=self.live_raw_fallback.isChecked(),
+        )
+
     def _toggle_all_outputs(self) -> None:
         if self.controller.is_active and self.live_microphone_button.isChecked():
             self._set_live_microphone_permission(False)
@@ -1028,6 +1046,13 @@ class MainWindow(QMainWindow):
         allowed = self._can_send_live_microphone()
         permitted = self.live_microphone_button.isChecked()
         self.live_microphone_button.setEnabled(allowed)
+        self.live_monitor.setVisible(internal)
+        self.live_monitor.setEnabled(allowed)
+        self.live_raw_fallback.setVisible(internal)
+        if not allowed and self.live_monitor.isChecked():
+            with QSignalBlocker(self.live_monitor):
+                self.live_monitor.setChecked(False)
+            self._live_microphone.set_monitoring(False)
         status = self._live_microphone.status
         if status.reason:
             label = tr(status.reason)
@@ -1037,7 +1062,10 @@ class MainWindow(QMainWindow):
             label = tr("Waiting for microphone")
         else:
             label = tr("Frame Forge Mic is muted") if internal else ""
-        self.live_microphone_status.setText(label)
+        self.live_microphone_status.setText(
+            f"{label}\n{tr('Local monitor failed: {error}').format(error=status.monitor_error)}"
+            if status.monitor_error else label
+        )
         self.live_microphone_device_status.setVisible(internal)
         self.live_microphone_device_status.setText(
             tr("Frame Forge Mic is available") if self._virtual_microphone.running
@@ -1079,6 +1107,13 @@ class MainWindow(QMainWindow):
             setup = QPushButton(tr("Open Models && Setup"))
             setup.clicked.connect(self._open_afx_setup)
             card.add_widget(setup)
+        self._afx_mode = QComboBox()
+        self._afx_mode.addItem(tr("Noise Removal"), False)
+        self._afx_mode.addItem(tr("Bypass"), True)
+        self._afx_mode.setCurrentIndex(self._afx_mode.findData(True))
+        self._afx_mode.currentIndexChanged.connect(self._change_afx_mode)
+        self._add_card_form(card).addRow(tr("Live and sample mode"), self._afx_mode)
+        self._configure_live_processing()
         layout.addWidget(card)
 
         demo = ForgeCard("afx_demo", tr("Audio Demo"), toggleable=False)
@@ -1096,13 +1131,6 @@ class MainWindow(QMainWindow):
         sources.addWidget(self._afx_choose_button)
         sources.addStretch()
         form.addRow(sources)
-
-        self._afx_mode = QComboBox()
-        self._afx_mode.addItem(tr("Noise Removal"), False)
-        self._afx_mode.addItem(tr("Bypass"), True)
-        self._afx_mode.setCurrentIndex(self._afx_mode.findData(True))
-        self._afx_mode.currentIndexChanged.connect(self._change_afx_mode)
-        form.addRow(tr("Mode"), self._afx_mode)
 
         actions = QHBoxLayout()
         self._afx_start_button = QPushButton(tr("Start"))
@@ -1188,6 +1216,7 @@ class MainWindow(QMainWindow):
             self._refresh_audio_effects_status()
             if not self._afx_denoiser_ready:
                 return
+        self.live_monitor.setChecked(False)
         self._set_live_microphone_permission(False)
         self._afx_show_result = True
         self._afx_demo.start(path, bypass=bypass, library_sample=self._afx_uses_sample)
@@ -1242,7 +1271,10 @@ class MainWindow(QMainWindow):
                 self._afx_demo_timer.stop()
 
     def _audio_workers_stopped(self) -> bool:
-        return self._afx_demo.wait(timeout=0) and self._preview_audio.wait(timeout=0)
+        return (
+            self._live_microphone.stopped and self._afx_demo.wait(timeout=0)
+            and self._preview_audio.wait(timeout=0)
+        )
 
     def _set_sample_paused(self, paused: bool) -> None:
         self.controller.sample_transport.set_paused(paused)
@@ -1255,6 +1287,7 @@ class MainWindow(QMainWindow):
             self.controller.sample_transport.muted.clear()
 
     def _change_afx_mode(self) -> None:
+        self._configure_live_processing()
         self._refresh_afx_demo()
         if self.source_combo.currentData() == "sample_loop":
             self._set_preview_audio_link(self.controller.link_sample_audio())
@@ -1975,7 +2008,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if not self._close_pending:
             self._close_pending = True
-            self._live_microphone.close()
+            self._live_microphone.close(wait=False)
             self._virtual_microphone.close()
             self._stop_afx_demo()
             self._preview_audio.stop()
