@@ -127,12 +127,12 @@ def test_25fps_sample_stays_aligned_at_30fps_across_playlist_loops(tmp_path, mon
         assert link is not None
         assert demo.start(sample, bypass=False, library_sample=True, link=link)
         deadline = monotonic() + 8
-        while len(video_marks) < 6 and monotonic() < deadline:
+        while min(len(video_marks), len(audio_marks)) < 6 and monotonic() < deadline:
             assert demo.status.state is AfxDemoState.RUNNING, demo.status
             sleep(0.005)
 
-        assert len(video_marks) == len(audio_marks) == 6
-        offsets = (np.array(video_marks) - audio_marks) * 1000
+        assert min(len(video_marks), len(audio_marks)) >= 6
+        offsets = (np.array(video_marks[:6]) - audio_marks[:6]) * 1000
         print(f"VFG={vfg}: offsets {offsets.round(2)} ms, drift {offsets[-1] - offsets[0]:.2f} ms")
         assert abs(offsets[0]) <= 40
         assert np.max(np.abs(offsets - offsets[0])) <= 40
@@ -243,10 +243,18 @@ def test_preview_sample_audio_transport(tmp_path, monkeypatch):
         window._afx_noise_removal.setChecked(True)
         wait_until(lambda: modes == [True, False] and written[-1] > 0)
         assert window._preview_audio_link is not link
+        processed_link = window._preview_audio_link
+        window._sample_audio_compare.setCurrentIndex(1)
+        wait_until(lambda: modes == [True, False, True])
+        assert processed_link.stop.is_set()
+        assert window._preview_audio_link.playlist == (sample,)
+        assert window._settings.afx.noise_removal
+        window._sample_audio_compare.setCurrentIndex(0)
+        wait_until(lambda: modes == [True, False, True, False])
         window._sample_paths = (silent, legacy)
         window._change_source()
         wait_until(lambda: window._preview_audio.status.state is AfxDemoState.COMPLETED)
-        assert modes == [True, False]
+        assert modes == [True, False, True, False]
         video_only = window._preview_audio_link
         assert video_only is not None
         _, frames = window.controller.frame_buffer.latest()

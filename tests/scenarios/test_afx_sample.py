@@ -172,6 +172,19 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
                 np.testing.assert_array_equal(
                     played[-1], expected if settings.bypass else expected * np.float32(0.5),
                 )
+            configured = window.settings_store.load().afx
+            window._afx_demo_compare.setCurrentIndex(1)
+            window._afx_start_button.click()
+            wait_for_status("Demo completed")
+            assert modes[-1].bypass and modes[-1].sample_rate == 48_000
+            np.testing.assert_array_equal(played[-1], expected)
+            assert window.settings_store.load().afx == configured
+            assert window._afx_source_path.text() == str(sample)
+            window._afx_demo_compare.setCurrentIndex(0)
+            window._afx_start_button.click()
+            wait_for_status("Demo completed")
+            assert modes[-1] == configured
+            np.testing.assert_array_equal(played[-1], expected * np.float32(0.5))
         assert not window._afx_studio_voice.isEnabled()
         assert "Turn off Audio Cleanup" in window._afx_studio_status.text()
         window._afx_noise_removal.click()

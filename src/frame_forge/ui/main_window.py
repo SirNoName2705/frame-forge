@@ -432,6 +432,8 @@ class MainWindow(QMainWindow):
         self.sample_mute = QCheckBox(tr("Mute sample audio"))
         self.sample_mute.toggled.connect(self._set_sample_muted)
         transport_row.addWidget(self.sample_mute)
+        self._sample_audio_compare = self._make_sample_audio_compare()
+        self._sample_audio_compare.currentIndexChanged.connect(self._restart_preview_audio)
         transport_row.addStretch(1)
         self._sample_audio_status = QLabel()
         self._sample_audio_status.setTextFormat(Qt.TextFormat.PlainText)
@@ -451,6 +453,7 @@ class MainWindow(QMainWindow):
         preview_controls.addRow(source_controls, recording_row)
         preview_controls.addRow(self.record_with_mic)
         preview_controls.addRow(transport_row)
+        preview_controls.addRow(self._sample_audio_compare)
         preview_controls.addRow(tools_row)
         self.edit_crop_button = QPushButton(tr("Edit crop"))
         self.edit_crop_button.setCheckable(True)
@@ -1185,6 +1188,9 @@ class MainWindow(QMainWindow):
         sources.addWidget(self._afx_choose_button)
         sources.addStretch()
         form.addRow(sources)
+        self._afx_demo_compare = self._make_sample_audio_compare()
+        self._afx_demo_compare.currentIndexChanged.connect(self._refresh_afx_demo)
+        form.addRow(tr("Listen to"), self._afx_demo_compare)
 
         actions = QHBoxLayout()
         self._afx_start_button = QPushButton(tr("Start"))
@@ -1292,15 +1298,17 @@ class MainWindow(QMainWindow):
         path = self._afx_source_path.text()
         if not path:
             return
-        bypass = self._settings.afx.bypass
-        if not bypass:
+        original = self._afx_demo_compare.currentData()
+        if not original and not self._settings.afx.bypass:
             self._refresh_audio_effects_status()
             if not self._afx_selected_models_ready():
                 return
         self.live_monitor.setChecked(False)
         self._set_live_microphone_permission(False)
         self._afx_show_result = True
-        self._afx_demo.start(path, settings=self._settings.afx, library_sample=self._afx_uses_sample)
+        self._afx_demo.start(
+            path, settings=None if original else self._settings.afx, library_sample=self._afx_uses_sample,
+        )
         if self._refresh_afx_demo():
             self._afx_demo_timer.start()
         self._refresh_live_microphone_status()
@@ -1314,6 +1322,7 @@ class MainWindow(QMainWindow):
         can_configure = not status.active and not self._close_pending
         self._afx_choose_button.setEnabled(can_configure)
         self._afx_sample_button.setEnabled(can_configure)
+        self._afx_demo_compare.setEnabled(can_configure and bool(self._afx_source_path.text()))
         settings = self._settings.afx
         self._afx_noise_removal.setEnabled(can_configure and (not settings.studio_voice or settings.noise_removal))
         self._afx_room_echo_removal.setEnabled(
@@ -1347,7 +1356,8 @@ class MainWindow(QMainWindow):
             studio_messages.append(tr("Additional microphone profiles require model files from Models & Setup."))
         self._afx_studio_status.setText(" ".join(studio_messages))
         self._afx_start_button.setEnabled(
-            can_configure and bool(self._afx_source_path.text()) and self._afx_selected_models_ready()
+            can_configure and bool(self._afx_source_path.text())
+            and (self._afx_demo_compare.currentData() or self._afx_selected_models_ready())
         )
         self._afx_stop_button.setEnabled(
             status.state is AfxDemoState.RUNNING and not self._close_pending
@@ -1397,6 +1407,14 @@ class MainWindow(QMainWindow):
         else:
             self.controller.sample_transport.muted.clear()
 
+    @staticmethod
+    def _make_sample_audio_compare() -> QComboBox:
+        combo = QComboBox()
+        combo.setAccessibleName(tr("Sample audio comparison"))
+        combo.addItem(tr("Processed audio"), False)
+        combo.addItem(tr("Original audio"), True)
+        return combo
+
     def _change_afx_mode(self) -> None:
         rate = self._afx_rate.currentData()
         if rate != 48_000:
@@ -1414,8 +1432,8 @@ class MainWindow(QMainWindow):
         self.settings_store.update(afx=settings)
         self._configure_live_processing()
         self._refresh_audio_effects_status()
-        if self.source_combo.currentData() == "sample_loop":
-            self._set_preview_audio_link(self.controller.link_sample_audio())
+        if not self._sample_audio_compare.currentData():
+            self._restart_preview_audio()
 
     def _change_afx_strength(self, strength: int) -> None:
         settings = replace(self._settings.afx, strength=strength)
@@ -1425,6 +1443,10 @@ class MainWindow(QMainWindow):
         self._afx_demo.set_strength(strength)
         self._preview_audio.set_strength(strength)
 
+    def _restart_preview_audio(self) -> None:
+        if self.source_combo.currentData() == "sample_loop":
+            self._set_preview_audio_link(self.controller.link_sample_audio())
+
     def _set_preview_audio_link(self, link: SampleAudioLink | None) -> None:
         self._preview_audio_link = link
         self._preview_audio_started = False
@@ -1432,6 +1454,10 @@ class MainWindow(QMainWindow):
         sample_selected = self.source_combo.currentData() == "sample_loop"
         self.sample_pause_button.setEnabled(sample_selected)
         self.sample_mute.setEnabled(sample_selected)
+        self._sample_audio_compare.setEnabled(sample_selected)
+        if not sample_selected:
+            with QSignalBlocker(self._sample_audio_compare):
+                self._sample_audio_compare.setCurrentIndex(0)
         if self._poll_preview_audio():
             self._afx_demo_timer.start()
 
@@ -1444,7 +1470,8 @@ class MainWindow(QMainWindow):
             return False
         if not self._preview_audio_started:
             self._preview_audio_started = True
-            if self._preview_audio.start(link.playlist[0], settings=self._settings.afx, link=link):
+            settings = None if self._sample_audio_compare.currentData() else self._settings.afx
+            if self._preview_audio.start(link.playlist[0], settings=settings, link=link):
                 return True
             link.clock.use_video_clock()
             status = self._preview_audio.status

@@ -178,13 +178,24 @@ def test_live_outputs_and_private_sample_transitions(tmp_path, monkeypatch):
         window._change_source()
         assert switch.call_count == 2
         assert not window.activate_all_button.isEnabled()
+        configured = window._settings.afx
+        live.configure_processing.reset_mock()
+        live.set_enabled.reset_mock()
+        monkeypatch.setattr(camera, "link_sample_audio", Mock(return_value=None))
+        window._sample_audio_compare.setCurrentIndex(1)
+        live.configure_processing.assert_not_called()
+        live.set_enabled.assert_not_called()
+        assert window.settings_store.load().afx == configured
         with monkeypatch.context() as sample_playback:
             playback = Mock(status=AfxDemoStatus(AfxDemoState.FAILED))
             sample_playback.setattr(window, "_preview_audio", playback)
             source.setCurrentIndex(source.findData("camera"))
             assert window.activate_microphone_button.isEnabled()
             assert not window.activate_microphone_button.isChecked()
-            live.set_enabled.assert_called_with(False)
+            live.set_enabled.assert_not_called()
+            assert not window._sample_audio_compare.isEnabled()
+            assert window._sample_audio_compare.currentIndex() == 0
+            assert window._settings.afx == configured
         assert window.activate_microphone_button.isEnabled()
 
         window.activate_microphone_button.click()
