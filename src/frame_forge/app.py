@@ -245,7 +245,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
 
+    from frame_forge.app_settings import AppSettingsStore
+
     controller = PipelineController(config=cfg, initial_preset=selected_preset)
+    controller.set_microphone_source(AppSettingsStore(cfg.paths.config_dir / "app.yaml").load().microphone_source)
     stop_event = threading.Event()
 
     def _on_signal(_signum: int, _frame: object) -> None:

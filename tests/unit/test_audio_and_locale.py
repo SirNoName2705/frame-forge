@@ -9,9 +9,8 @@ from unittest.mock import Mock, patch
 import pytest
 
 from frame_forge.config import resolve_paths
-from frame_forge.devices import audio_hooks, mic_monitor
+from frame_forge.devices import audio_hooks, mic_monitor, sample_microphone
 from frame_forge.devices.audio_hooks import (
-    AudioNode,
     clean_easyeffects_preset_name,
     parse_easyeffects_presets_output,
     parse_wpctl_status_output,
@@ -19,6 +18,7 @@ from frame_forge.devices.audio_hooks import (
     utf8_subprocess_env,
 )
 from frame_forge.devices.mic_monitor import MicMonitor
+from frame_forge.devices.sample_microphone import Microphone, PulseSampleMicrophone
 from frame_forge.presets import AudioHookSettings
 from frame_forge.runtime_env import compute_required_env_updates
 
@@ -113,18 +113,33 @@ def test_mic_monitor_targets_selected_pipewire_source(monkeypatch: pytest.Monkey
     env = utf8_subprocess_env()
     assert env["LC_ALL"] == "C.UTF-8"
 
-    sources = [
-        AudioNode(node_id=47, name="USB Composite Device Mono", is_default=True),
-        AudioNode(node_id=226, name="Terra HD1080PC Camera Analog Stereo", is_default=False, target_name="alsa_input.terra"),
-    ]
+    sources = [Microphone("alsa_input.terra", "Terra", 226)]
     with (
-        patch("frame_forge.devices.mic_monitor.shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-        patch("frame_forge.devices.mic_monitor.list_pipewire_devices", return_value=([], sources)),
+        patch("frame_forge.devices.mic_monitor.shutil.which", return_value="/usr/bin/parec"),
+        patch("frame_forge.devices.mic_monitor.list_sample_microphones", return_value=sources),
     ):
-        mon = MicMonitor(lambda _db: None, target_source="Terra HD1080PC Camera Analog Stereo")
-        cmds = mon._build_commands(mon.target_source)
-        assert len(cmds) == 1
-        assert cmds[0][:4] == ["/usr/bin/pw-cat", "--record", "--target", "alsa_input.terra"]
+        monitor = MicMonitor(lambda _db: None, target_source="alsa_input.terra")
+        assert monitor._build_commands(monitor.target_source)[0][:4] == [
+            "/usr/bin/parec", "--device=alsa_input.terra",
+            "--property=node.dont-fallback=true", "--property=node.dont-reconnect=true",
+        ]
+        assert monitor._build_commands("Terra") == []
+        assert monitor._build_commands("")[0][1] == "--device=@DEFAULT_SOURCE@"
+
+
+def test_recording_uses_virtual_default_but_rejects_missing_explicit_source(monkeypatch):
+    virtual_source = {"name": "virtual-input", "description": "Virtual input", "index": 50}
+    monkeypatch.setattr(sample_microphone, "_pulse_list", lambda kind: [virtual_source])
+    query = Mock(return_value=Mock(stdout="virtual-input\n"))
+    monkeypatch.setattr(sample_microphone.subprocess, "run", query)
+
+    microphone = PulseSampleMicrophone("")
+    assert microphone.source == Microphone("virtual-input", "Virtual input", 50)
+    command = microphone._command()
+    assert command[command.index("-i") + 1] == "virtual-input"
+    with pytest.raises(RuntimeError, match="selected recording microphone is unavailable"):
+        PulseSampleMicrophone("missing")
+    query.assert_called_once()
 
 
 @pytest.mark.parametrize("current,loads", [
@@ -155,7 +170,7 @@ def test_mic_monitor_warns_once_and_backs_off_until_first_pcm(monkeypatch):
     levels, waits = [], []
     monitor = MicMonitor(levels.append)
     streams = iter([b"", b"\x00", b"\x00\x00" * 10])
-    monkeypatch.setattr(mic_monitor.shutil, "which", lambda name: name if name == "pw-cat" else None)
+    monkeypatch.setattr(mic_monitor.shutil, "which", lambda name: name if name == "parec" else None)
     monkeypatch.setattr(mic_monitor.subprocess, "Popen", lambda *a, **kw: Mock(stdout=io.BytesIO(next(streams))))
     logger = Mock()
     monkeypatch.setattr(mic_monitor, "log", logger)

@@ -1,4 +1,4 @@
-"""Timestamped, unfiltered PCM from an explicitly selected PipeWire-Pulse source."""
+"""Timestamped, unfiltered PCM from the current or explicitly selected PipeWire-Pulse source."""
 
 from __future__ import annotations
 
@@ -58,13 +58,31 @@ def list_sample_microphones() -> list[Microphone]:
     return microphones
 
 
+def resolve_recording_microphone(source_name: str) -> Microphone:
+    if source_name:
+        for microphone in list_sample_microphones():
+            if microphone.name == source_name:
+                return microphone
+        raise RuntimeError(f"The selected recording microphone is unavailable: {source_name}")
+
+    try:
+        result = subprocess.run(
+            ["pactl", "get-default-source"], capture_output=True, text=True, timeout=2, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Cannot query the PipeWire-Pulse default source: {exc}") from exc
+    # The system default may be a virtual source, including EasyEffects.
+    for source in _pulse_list("sources"):
+        if source["name"] == result.stdout.strip():
+            return Microphone(source["name"], source["description"], source["index"])
+    raise RuntimeError("The PipeWire-Pulse default microphone is unavailable")
+
+
 class PulseSampleMicrophone:
     """Expose the Pulse capture timestamps on the host's monotonic clock."""
 
     def __init__(self, source_name: str) -> None:
-        self.source = next((mic for mic in list_sample_microphones() if mic.name == source_name), None)
-        if self.source is None:
-            raise RuntimeError("The selected recording microphone is unavailable")
+        self.source = resolve_recording_microphone(source_name)
         self.blocks: queue.Queue[AudioBlock] = queue.Queue(maxsize=128)
         self._stop = threading.Event()
         self._error: Exception | None = None

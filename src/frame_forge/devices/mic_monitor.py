@@ -9,11 +9,8 @@ import subprocess
 import threading
 from collections.abc import Callable
 
-from frame_forge.devices.audio_hooks import (
-    list_pipewire_devices,
-    resolve_pipewire_node_id,
-    utf8_subprocess_env,
-)
+from frame_forge.devices.audio_hooks import utf8_subprocess_env
+from frame_forge.devices.sample_microphone import list_sample_microphones
 from frame_forge.logger import get_logger
 
 log = get_logger("devices.mic_monitor")
@@ -101,47 +98,29 @@ class MicMonitor:
         self._thread = None
 
     def _build_commands(self, target_spec: str) -> list[list[str]]:
-        commands: list[list[str]] = []
-        pw_cat = shutil.which("pw-cat")
         parec = shutil.which("parec")
-
-        target_args_pw: list[str] = []
+        if not parec:
+            return []
+        target_args = ["--device=@DEFAULT_SOURCE@"]
         if target_spec:
-            _, sources = list_pipewire_devices()
-            node_id = resolve_pipewire_node_id(target_spec, kind="source", candidates=sources)
-            if node_id is None:
+            try:
+                available = any(microphone.name == target_spec for microphone in list_sample_microphones())
+            except RuntimeError as exc:
+                log.debug("Cannot query Mic Gate sources: %s", exc)
+                return []
+            if not available:
                 log.debug("Selected Mic Gate source '%s' not currently present in PipeWire", target_spec)
                 return []
-            # pw-cat targets a node name or object serial. wpctl IDs can refer
-            # to a different object, silently routing capture to the default.
-            target = next(node.target_name for node in sources if node.node_id == node_id)
-            if not target:
-                log.debug("PipeWire target name unavailable for '%s'", target_spec)
-                return []
-            target_args_pw = ["--target", target]
-
-        if pw_cat:
-            commands.append(
-                [
-                    pw_cat,
-                    "--record",
-                    *target_args_pw,
-                    "--rate",
-                    "16000",
-                    "--channels",
-                    "1",
-                    "--format",
-                    "s16",
-                    "-",
-                ]
-            )
-        if parec and not target_spec:
-            commands.append([parec, "--raw", "--rate=16000", "--channels=1", "--format=s16le"])
-        return commands
+            target_args = [
+                f"--device={target_spec}",
+                "--property=node.dont-fallback=true",
+                "--property=node.dont-reconnect=true",
+            ]
+        return [[parec, *target_args, "--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=100"]]
 
     def _run(self) -> None:
-        if not shutil.which("pw-cat") and not shutil.which("parec"):
-            log.warning("Neither pw-cat nor parec is available; microphone gate remains silent")
+        if not shutil.which("parec"):
+            log.warning("parec is unavailable; microphone gate remains silent")
             return
 
         warned = False

@@ -1,18 +1,13 @@
 """Eye Contact settings including the live microphone gate."""
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QLabel
 
-from frame_forge.devices.audio_hooks import clean_pipewire_device_label
-from frame_forge.presets import EffectsSettings
 from frame_forge.ui.cards.base import EffectCard
-from frame_forge.ui.i18n import UiText, tr
-from frame_forge.ui.widgets import ForgeChoiceRow, apply_feature_availability
+from frame_forge.ui.i18n import tr
+from frame_forge.ui.widgets import apply_feature_availability
 
 
 class EyeContactCard(EffectCard):
-    mic_refresh_requested = Signal()
-
     def __init__(self) -> None:
         super().__init__(
             "eye_contact",
@@ -33,15 +28,6 @@ class EyeContactCard(EffectCard):
         gate = self.toggle(
             "eye_contact_mic_gate", tr("Only while I am speaking (Mic Gate)"), advanced=True
         )
-        self.mic_source = ForgeChoiceRow(tr("Mic Gate device"))
-        self.mic_source.value_changed.connect(
-            lambda value: self.changed.emit({"eye_contact_mic_source": str(value or "")})
-        )
-        refresh = QPushButton("↻")
-        refresh.setToolTip(tr("Refresh PipeWire microphones"))
-        refresh.clicked.connect(self.mic_refresh_requested)
-        self.mic_source.add_button(refresh)
-        self.add_advanced_widget(self.mic_source)
         self.mic_level = QLabel(tr("Mic: —"))
         self.add_advanced_widget(self.mic_level)
         threshold = self.slider(
@@ -64,34 +50,11 @@ class EyeContactCard(EffectCard):
             self.multi_person,
             self.sensitivity,
             gate,
-            self.mic_source,
             self.mic_level,
             threshold,
             hold,
             ramp,
         )
-        self._mic_choices: list[tuple[UiText, str]] = [(tr("System Default Microphone"), "")]
-
-    def sync(self, settings: EffectsSettings) -> None:
-        super().sync(settings)
-        self._sync_mics(settings.eye_contact_mic_source)
-
-    def set_mic_sources(self, sources) -> None:
-        self._mic_choices = [(tr("System Default Microphone"), "")]
-        for node in sources:
-            suffix = tr(" (default)") if node.is_default else ""
-            self._mic_choices.append((UiText(f"{node.name}{suffix}"), node.name))
-        self._sync_mics(self._settings.eye_contact_mic_source)
-
-    def _sync_mics(self, selected: str) -> None:
-        target = clean_pipewire_device_label(selected)
-        choices = self._mic_choices.copy()
-        match = next((name for _, name in choices if name.casefold() == target.casefold()), None)
-        if match is None:
-            match = target
-            choices.append((UiText(target), target))
-        self.mic_source.set_choices(choices)
-        self.mic_source.set_value(match)
 
     def set_runtime(self, available: bool, debug: bool) -> None:
         self.set_toggle_available(available, debug=debug)

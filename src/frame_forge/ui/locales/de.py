@@ -1,6 +1,8 @@
 """German translations for the desktop interface."""
 
 MESSAGES: dict[str, str] = {
+    "Frame Forge microphone": "Frame-Forge-Mikrofon",
+    "{device} (unavailable)": "{device} (nicht verfügbar)",
     "Record with microphone": "Mit Mikrofon aufnehmen",
     "Recording microphone": "Aufnahmemikrofon",
     "Select a recording microphone…": "Aufnahmemikrofon auswählen …",

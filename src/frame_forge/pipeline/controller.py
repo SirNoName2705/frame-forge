@@ -157,10 +157,7 @@ class PipelineController:
         self._crop: CropRect = self._preset.crop
         self._v4l2_settings: V4L2Settings = self._preset.v4l2
         self._usb_watchdog_enabled: bool = config.usb_watchdog_enabled
-        self._mic_monitor = MicMonitor(
-            self._set_mic_level,
-            target_source=self._preset.effects.eye_contact_mic_source,
-        )
+        self._mic_monitor = MicMonitor(self._set_mic_level)
         self._mic_gate = SpeakingGate()
         self._mic_lock = threading.Lock()
         self._mic_level_db = -100.0
@@ -425,7 +422,14 @@ class PipelineController:
             or (clean != previous and self._output_pacer.sample_clock is not None)
         ):
             self._output_pacer.reset()
-        self._mic_monitor.set_target_source(effects.eye_contact_mic_source)
+        gate_enabled = clean.eye_contact_enabled and clean.eye_contact_mic_gate
+        if gate_enabled:
+            self._mic_monitor.start()
+        else:
+            self._mic_monitor.stop()
+
+    def set_microphone_source(self, source: str) -> None:
+        self._mic_monitor.set_target_source(source)
 
     def set_drop_late_generated_frames(self, enabled: bool) -> None:
         self._output_pacer.set_drop_late(enabled)
@@ -467,11 +471,6 @@ class PipelineController:
         self._preset = clean
         effective_watchdog = clean.usb_auto_reconnect or self.config.usb_watchdog_enabled
         self.set_usb_watchdog(effective_watchdog, reason=f"preset:{clean.name}")
-        self._mic_monitor.set_target_source(clean.effects.eye_contact_mic_source)
-        if clean.effects.eye_contact_enabled and clean.effects.eye_contact_mic_gate:
-            self._mic_monitor.start(clean.effects.eye_contact_mic_source)
-        else:
-            self._mic_monitor.stop()
         self.update_crop(clean.crop)
         self.update_effects(clean.effects)
         if self._source_mode == "camera":

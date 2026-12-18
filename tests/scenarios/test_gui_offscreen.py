@@ -1066,11 +1066,17 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         src_items = [window.audio_source.itemText(i) for i in range(window.audio_source.count())]
         assert "Terra HD1080PC Camera Analog Stereo" in src_items
 
-        # Select Terra camera mic specifically for the Eye Contact Mic Gate
-        controller.apply_preset.reset_mock()
-        window.eye_contact_card.mic_source.set_value("Terra HD1080PC Camera Analog Stereo", emit=True)
-        assert window.preset.effects.eye_contact_mic_source == "Terra HD1080PC Camera Analog Stereo"
-        controller.apply_preset.assert_called_once_with(window.preset, run_audio_hooks=False)
+        # The shared microphone is outside the preset and independent of the system hook.
+        assert window.microphone_source.currentData() == ""
+        controller.set_microphone_source.assert_called_once_with("")
+        window.eye_contact_card.set_active(True, emit=True)
+        gate = next(
+            toggle for toggle in window.eye_contact_card.findChildren(ForgeToggle)
+            if toggle.text() == tr("Only while I am speaking (Mic Gate)")
+        )
+        gate.setChecked(True)
+        assert window.preset.effects.eye_contact_mic_gate
+        assert not hasattr(window.eye_contact_card, "mic_source")
 
         # Configure Studio Dim + AI Video Relighting + Image Tune
         background, relight = window.background_card, window.relight_card
@@ -1120,7 +1126,7 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         _find_button(window, "Save").click()
         reloaded = store.load("Fancy Eyes")
         fx = reloaded.effects
-        assert fx.eye_contact_mic_source == "Terra HD1080PC Camera Analog Stereo"
+        assert fx.eye_contact_mic_source == preset.effects.eye_contact_mic_source
         assert fx.blur_mode == "studio_dim"
         assert fx.studio_dim_darkness == pytest.approx(0.55)
         assert fx.relight_enabled is True

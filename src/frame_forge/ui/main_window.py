@@ -159,6 +159,7 @@ class MainWindow(QMainWindow):
         self.store = preset_store
         self.preset = initial_preset.sanitized()
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
+        self.controller.set_microphone_source(self._settings.microphone_source)
         self.controller.set_drop_late_generated_frames(self._settings.drop_late_generated_frames)
         self._sample_paths: tuple[Path, ...] = ()
         self._editing_crop = False
@@ -399,9 +400,6 @@ class MainWindow(QMainWindow):
         self.record_button.clicked.connect(self._record_sample)
         recording_row.addWidget(self.record_button)
         self.record_with_mic = QCheckBox(tr("Record with microphone"))
-        self.record_mic_source = QComboBox()
-        mic_label = QLabel(tr("Recording microphone"))
-        mic_label.setBuddy(self.record_mic_source)
         self.record_cancel_button = QPushButton(tr("Cancel recording"))
         self.record_cancel_button.clicked.connect(self.record_cancel.set)
         self.record_cancel_button.hide()
@@ -420,11 +418,6 @@ class MainWindow(QMainWindow):
         tools_row = QHBoxLayout()
         preview_controls.addRow(source_controls, recording_row)
         preview_controls.addRow(self.record_with_mic)
-        preview_controls.addRow(mic_label, self.record_mic_source)
-        preview_controls.setRowVisible(self.record_mic_source, False)
-        self.record_with_mic.toggled.connect(
-            lambda checked: self._toggle_recording_microphone(preview_controls, checked)
-        )
         preview_controls.addRow(tools_row)
         self.edit_crop_button = QPushButton(tr("Edit crop"))
         self.edit_crop_button.setCheckable(True)
@@ -757,7 +750,6 @@ class MainWindow(QMainWindow):
         self.denoise_card = DenoiseCard()
         self.deblur_card = LensDeblurCard()
         self.eye_contact_card = EyeContactCard()
-        self.eye_contact_card.mic_refresh_requested.connect(self._refresh_audio_choices)
         self.background_card = BackgroundStudioCard(self.config.paths)
         self.relight_card = RelightingCard(self.config.paths)
         self.frame_generation_card = FrameGenerationCard()
@@ -883,6 +875,15 @@ class MainWindow(QMainWindow):
     def _build_audio_tab(self) -> None:
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        microphone = ForgeCard("frame_forge_microphone", tr("Frame Forge microphone"), toggleable=False)
+        microphone_form = self._add_card_form(microphone)
+        self.microphone_source = QComboBox()
+        self.microphone_source.setAccessibleName(tr("Frame Forge microphone"))
+        self.microphone_source.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.microphone_source.setMinimumContentsLength(12)
+        self.microphone_source.currentIndexChanged.connect(self._on_microphone_source_changed)
+        microphone_form.addRow(self.microphone_source)
+        layout.addWidget(microphone)
         devices = ForgeCard("default_audio_devices", tr("System Default Audio Devices"), toggleable=False)
         device_form = self._add_card_form(devices)
         self.ee_card = ForgeCard("easyeffects_presets", tr("EasyEffects Presets"), toggleable=False)
@@ -1162,7 +1163,31 @@ class MainWindow(QMainWindow):
             cur_source if cur_source in source_names else "",
             allow_empty=True,
         )
-        self.eye_contact_card.set_mic_sources(sources)
+        self._refresh_microphone_choices()
+
+    def _refresh_microphone_choices(self) -> None:
+        selected = self._settings.microphone_source
+        try:
+            microphones = list_sample_microphones()
+        except RuntimeError as exc:
+            log.warning("Could not list Frame Forge microphones: %s", exc)
+            microphones = []
+        with QSignalBlocker(self.microphone_source):
+            self.microphone_source.clear()
+            self.microphone_source.addItem(tr("System default"), "")
+            for microphone in microphones:
+                self.microphone_source.addItem(microphone.label, microphone.name)
+            index = self.microphone_source.findData(selected)
+            if index < 0:
+                self.microphone_source.addItem(tr("{device} (unavailable)").format(device=selected), selected)
+                index = self.microphone_source.count() - 1
+            self.microphone_source.setCurrentIndex(index)
+
+    def _on_microphone_source_changed(self) -> None:
+        source = self.microphone_source.currentData()
+        self._settings = replace(self._settings, microphone_source=source)
+        self.settings_store.update(microphone_source=source)
+        self.controller.set_microphone_source(source)
 
     @staticmethod
     def _fill_combo(combo: QComboBox, values: list[str], current: str = "", allow_empty: bool = False) -> None:
@@ -1297,8 +1322,6 @@ class MainWindow(QMainWindow):
     def _update_effect(self, **changes) -> None:
         self.preset.effects = replace(self.preset.effects, **changes).sanitized()
         self.controller.update_effects(self.preset.effects)
-        if "eye_contact_mic_gate" in changes or "eye_contact_mic_source" in changes:
-            self.controller.apply_preset(self.preset, run_audio_hooks=False)
 
     def _on_models_hdri_installed(self, choice_slug: str) -> None:
         self.relight_card.refresh_assets()
@@ -1491,40 +1514,15 @@ class MainWindow(QMainWindow):
                 self._afx_restart_after_video_change = True
                 self._afx_demo.stop()
 
-    def _toggle_recording_microphone(self, layout: QFormLayout, checked: bool) -> None:
-        layout.setRowVisible(self.record_mic_source, checked)
-        if not checked:
-            return
-        previous = self.record_mic_source.currentData()
-        self.record_mic_source.clear()
-        self.record_mic_source.addItem(tr("Select a recording microphone…"))
-        try:
-            microphones = list_sample_microphones()
-        except RuntimeError as exc:
-            self.record_status.setText(tr("Recording failed: {error}").format(error=exc))
-            return
-        for microphone in microphones:
-            self.record_mic_source.addItem(microphone.label, microphone.name)
-        if self.record_mic_source.findData(previous) > 0:
-            self.record_mic_source.setCurrentIndex(self.record_mic_source.findData(previous))
-        elif len(microphones) == 1:
-            self.record_mic_source.setCurrentIndex(1)
-        elif not microphones:
-            self.record_status.setText(tr("No recording microphone is available."))
-
     def _record_sample(self) -> None:
         if not self.record_button.isEnabled():
             return
         self.record_cancel.clear()
         duration_seconds = self.record_duration_combo.currentData()
         with_microphone = self.record_with_mic.isChecked()
-        microphone = self.record_mic_source.currentData() if with_microphone else None
-        if with_microphone and microphone is None:
-            self.record_status.setText(tr("Select a recording microphone…"))
-            return
+        microphone = self._settings.microphone_source if with_microphone else None
         self.record_duration_combo.setEnabled(False)
         self.record_with_mic.setEnabled(False)
-        self.record_mic_source.setEnabled(False)
         self.record_cancel_button.setVisible(with_microphone)
         self.record_button.setEnabled(False)
         self.samples_button.setEnabled(False)
@@ -1551,7 +1549,6 @@ class MainWindow(QMainWindow):
         self.record_status.setText(message)
         self.record_duration_combo.setEnabled(True)
         self.record_with_mic.setEnabled(True)
-        self.record_mic_source.setEnabled(True)
         self.record_cancel_button.hide()
         self.record_button.setEnabled(True)
         self.samples_button.setEnabled(True)

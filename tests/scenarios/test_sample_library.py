@@ -157,15 +157,28 @@ def test_gui_sample_controls(tmp_path, monkeypatch):
         await_result()
         assert "Recording failed: Camera unavailable" == window.record_status.text()
 
-        monkeypatch.setattr("frame_forge.ui.main_window.list_sample_microphones", lambda: [
-            Microphone("mic-a", "Microphone A", 1), Microphone("mic-b", "Microphone B", 2),
-        ])
+        microphones = [Microphone("mic-a", "Microphone A", 1), Microphone("mic-b", "Microphone B", 2)]
+        monkeypatch.setattr("frame_forge.ui.main_window.list_sample_microphones", lambda: microphones)
+        window._refresh_audio_choices()
         capture = Mock(side_effect=RuntimeError("Microphone disappeared"))
         monkeypatch.setattr(window.controller, "record_sample", capture)
         window.record_with_mic.setChecked(True)
         window.record_button.click()
-        capture.assert_not_called()
-        window.record_mic_source.setCurrentIndex(window.record_mic_source.findData("mic-b"))
+        await_result()
+        assert capture.call_args.kwargs["microphone"] == ""
+        capture.reset_mock()
+
+        window.microphone_source.setCurrentIndex(window.microphone_source.findData("mic-b"))
+        assert window.settings_store.load().microphone_source == "mic-b"
+        assert window.controller._mic_monitor.target_source == "mic-b"
+
+        microphones[:] = [Microphone("mic-pro", "Microphone Pro", 3)]
+        window._refresh_audio_choices()
+        assert window.microphone_source.findData("mic-pro") >= 0
+        assert window.microphone_source.currentData() == "mic-b"
+        assert window.microphone_source.currentText() == "mic-b (unavailable)"
+        assert window.settings_store.load().microphone_source == "mic-b"
+
         window.record_button.click()
         assert window.record_cancel_button.isVisibleTo(window)
         await_result()
