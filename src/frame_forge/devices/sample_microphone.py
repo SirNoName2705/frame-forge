@@ -83,6 +83,7 @@ class PulseSampleMicrophone:
 
     def __init__(self, source_name: str) -> None:
         self.source = resolve_recording_microphone(source_name)
+        self._explicit_source = bool(source_name)
         self.blocks: queue.Queue[AudioBlock] = queue.Queue(maxsize=128)
         self._stop = threading.Event()
         self._error: Exception | None = None
@@ -102,11 +103,15 @@ class PulseSampleMicrophone:
         # Keep the Pulse wall clock mapping fixed for the duration of the recording.
         before = time.monotonic_ns()
         self._wall_offset_ns = time.time_ns() - (before + time.monotonic_ns()) // 2
+        properties = "node.dont-fallback=true node.dont-reconnect=true"
+        if self._explicit_source:
+            # Prevent session policy from moving a fixed hardware choice to a virtual source.
+            properties += " node.dont-move=true"
         self._stderr = tempfile.TemporaryFile()
         try:
             self._process = subprocess.Popen(
                 self._command(), stdout=subprocess.PIPE, stderr=self._stderr,
-                env={**os.environ, "PULSE_PROP": "node.dont-fallback=true node.dont-reconnect=true"},
+                env={**os.environ, "PULSE_PROP": properties},
             )
         except OSError as exc:
             self._stderr.close()

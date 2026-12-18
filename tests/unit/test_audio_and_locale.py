@@ -119,9 +119,10 @@ def test_mic_monitor_targets_selected_pipewire_source(monkeypatch: pytest.Monkey
         patch("frame_forge.devices.mic_monitor.list_sample_microphones", return_value=sources),
     ):
         monitor = MicMonitor(lambda _db: None, target_source="alsa_input.terra")
-        assert monitor._build_commands(monitor.target_source)[0][:4] == [
+        assert monitor._build_commands(monitor.target_source)[0][:5] == [
             "/usr/bin/parec", "--device=alsa_input.terra",
             "--property=node.dont-fallback=true", "--property=node.dont-reconnect=true",
+            "--property=node.dont-move=true",
         ]
         assert monitor._build_commands("Terra") == []
         assert monitor._build_commands("")[0][1] == "--device=@DEFAULT_SOURCE@"
@@ -140,6 +141,31 @@ def test_recording_uses_virtual_default_but_rejects_missing_explicit_source(monk
     with pytest.raises(RuntimeError, match="selected recording microphone is unavailable"):
         PulseSampleMicrophone("missing")
     query.assert_called_once()
+
+
+@pytest.mark.parametrize("selection", ["", "usb-mono"])
+def test_recording_pins_only_explicit_stream_and_checks_route(monkeypatch, selection):
+    microphone = Microphone("usb-mono", "USB Composite Device Mono", 14)
+    monkeypatch.setattr(sample_microphone, "resolve_recording_microphone", lambda name: microphone)
+    process = Mock(poll=Mock(return_value=None))
+    spawn = Mock(return_value=process)
+    monkeypatch.setattr(sample_microphone.subprocess, "Popen", spawn)
+    monkeypatch.setattr(sample_microphone.threading, "Thread", Mock())
+
+    with PulseSampleMicrophone(selection) as capture:
+        properties = spawn.call_args.kwargs["env"]["PULSE_PROP"].split()
+        assert ("node.dont-move=true" in properties) is bool(selection)
+
+        stream = {"source": microphone.index, "properties": {"media.name": capture._name}}
+        streams = [stream]
+        monkeypatch.setattr(sample_microphone, "_pulse_list", lambda kind: streams)
+        capture.check(check_route=True)
+        stream["source"] = 15
+        with pytest.raises(RuntimeError, match="disconnected or changed"):
+            capture.check(check_route=True)
+        streams.clear()
+        with pytest.raises(RuntimeError, match="disconnected or changed"):
+            capture.check(check_route=True)
 
 
 @pytest.mark.parametrize("current,loads", [

@@ -115,6 +115,7 @@ class MicMonitor:
                 f"--device={target_spec}",
                 "--property=node.dont-fallback=true",
                 "--property=node.dont-reconnect=true",
+                "--property=node.dont-move=true",
             ]
         return [[parec, *target_args, "--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=100"]]
 
