@@ -5,7 +5,7 @@ import os
 import socket
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
 from types import TracebackType
 from typing import Self
@@ -39,8 +39,14 @@ class AfxDenoiserError(RuntimeError):
 class AfxDenoiserSession:
     """Synchronous session for one PCM stream. Use as a context manager or close explicitly."""
 
-    def __init__(self, config: RuntimeConfig, *, bypass: bool = False, sample_rate: int = 48_000) -> None:
+    def __init__(
+        self, config: RuntimeConfig, *, bypass: bool = False, sample_rate: int = 48_000,
+        denoiser_version: int = 1, strength: int = 100,
+    ) -> None:
         self._closed = False
+        self.set_strength(strength)
+        self._applied_strength = strength
+        self.strength_provider: Callable[[], int] | None = None
         self._resources: ExitStack | None = None
         self._worker = None
         self.input_samples: int | None = None
@@ -48,7 +54,7 @@ class AfxDenoiserSession:
         if bypass:
             return
 
-        status = detect_afx_denoiser(config, sample_rate)
+        status = detect_afx_denoiser(config, sample_rate, denoiser_version)
         paths = status.paths
         if status.state != AfxDenoiserState.READY_ON_DISK or paths is None:
             message = _DISK_ERRORS.get(status.state, "AFX denoiser paths unavailable")
@@ -84,6 +90,8 @@ class AfxDenoiserSession:
                             str(paths.runtime_lib_dir.absolute()),
                             str(paths.model.absolute()),
                             str(sample_rate),
+                            str(denoiser_version),
+                            str(strength),
                         ],
                         env=env,
                         pass_fds=(worker_fd,),
@@ -140,9 +148,20 @@ class AfxDenoiserSession:
         if self._closed:
             raise AfxDenoiserError("AFX session is closed")
 
+    def set_strength(self, strength: int) -> None:
+        """Apply the intensity at the next block boundary."""
+        if type(strength) is not int or not 0 <= strength <= 100:
+            raise ValueError("AFX strength must be an integer from 0 to 100")
+        self._strength = strength
+
     def _run_block(self, block: NDArray[np.float32]) -> NDArray[np.float32]:
         self._require_open()
         try:
+            strength = self.strength_provider() if self.strength_provider else self._strength
+            if strength != self._applied_strength:
+                self._connection.sendall(f"strength {strength}\n".encode())
+                self._read_response("intensity update")
+                self._applied_strength = strength
             self._connection.sendall(b"run\n" + block.tobytes())
             self._read_response("NvAFX_Run")
             output = self._channel.read(block.nbytes)

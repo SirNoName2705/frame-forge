@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from select import select
 from statistics import median, quantiles
@@ -355,14 +356,23 @@ def test_live_native_denoiser_transition_and_delay(tmp_path):
             with _consumer(SOURCE_NAME) as virtual:
                 _assert_silent(virtual)
             results = {}
-            for label, rate, bypass in (("Bypass", 48_000, True), ("Denoiser 48 kHz", 48_000, False),
-                                        ("Denoiser 16 kHz", 16_000, False)):
-                live.configure_processing(settings=AfxSettings(sample_rate=rate, bypass=bypass))
+            for version, rate, bypass in (
+                (1, 48_000, True), (1, 48_000, False), (1, 16_000, False),
+                (2, 48_000, False), (2, 16_000, False),
+            ):
+                label = "Bypass" if bypass else f"Denoiser v{version} {rate // 1000} kHz"
+                settings = AfxSettings(sample_rate=rate, bypass=bypass, denoiser_version=version)
+                live.configure_processing(settings=settings)
                 live.set_enabled(True)
                 _until(lambda: live.status.sending, timeout=30)
                 assert not live.status.reason
                 with _consumer(name) as direct, _consumer(SOURCE_NAME) as virtual:
                     results[label] = _measure_voiced_delay(direct, virtual, live)
+                    if not bypass:
+                        revision = live._revision
+                        live.configure_processing(settings=replace(settings, strength=45))
+                        assert live._revision == revision
+                        _read(virtual, 24 * BLOCK_BYTES)
                 assert live.status.sending and not live.status.reason
                 assert _virtual_source_index() == source_index
             live.set_enabled(False)

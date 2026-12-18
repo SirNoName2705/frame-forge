@@ -35,7 +35,10 @@ class AfxPipelineSession(AfxDenoiserSession):
         self._rate_ratio = 3 if not settings.bypass and settings.sample_rate == 16_000 else 1
         self._downsample = _LowPass()
         self._upsample = _LowPass()
-        super().__init__(config, bypass=settings.bypass, sample_rate=settings.sample_rate)
+        super().__init__(
+            config, bypass=settings.bypass, sample_rate=settings.sample_rate,
+            denoiser_version=settings.denoiser_version, strength=settings.strength,
+        )
 
     @property
     def transport_block_samples(self) -> tuple[int | None, int | None]:

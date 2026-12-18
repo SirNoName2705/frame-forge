@@ -38,10 +38,14 @@ class AfxDenoiserStatus:
     paths: AfxDenoiserPaths | None = None
 
 
-def detect_afx_denoiser(config: RuntimeConfig, sample_rate: int = 48_000) -> AfxDenoiserStatus:
+def detect_afx_denoiser(
+    config: RuntimeConfig, sample_rate: int = 48_000, denoiser_version: int = 1,
+) -> AfxDenoiserStatus:
     """Recheck the selected GPU and local SDK files without loading AFX or downloading models."""
     if sample_rate not in AFX_SAMPLE_RATES:
         raise ValueError(f"Unsupported AFX sample rate: {sample_rate}")
+    if denoiser_version not in (1, 2):
+        raise ValueError(f'Unsupported Denoiser version: {denoiser_version}')
     gpu_name, capability = cuda_device(config.gpu_id)
     if capability is None:
         return AfxDenoiserStatus(AfxDenoiserState.GPU_UNAVAILABLE, gpu_name)
@@ -53,7 +57,8 @@ def detect_afx_denoiser(config: RuntimeConfig, sample_rate: int = 48_000) -> Afx
 
     sdk = config.paths.afxsdk_dir
     folder = Path("features") / _DENOISER
-    model_name = f"models/sm_{sm}/denoiser_{sample_rate // 1000}k.trtpkg"
+    model_family = "denoiser_v2" if denoiser_version == 2 else "denoiser"
+    model_name = f"models/sm_{sm}/{model_family}_{sample_rate // 1000}k.trtpkg"
     model = sdk / folder / model_name
     missing = AfxDenoiserStatus(AfxDenoiserState.DENOISER_MISSING, gpu_name, sm)
     if not afx_packages.feature_ready(sdk, _DENOISER, sm, required=(_DENOISER_LIBRARY, model_name)):

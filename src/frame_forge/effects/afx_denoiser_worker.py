@@ -35,9 +35,10 @@ def _check_afx(status: int, operation: str) -> None:
 class _NativeDenoiser:
     def __init__(
         self, gpu_id: int, core_library: Path, feature_library: Path, runtime_lib_dir: Path,
-        sample_rate: int = 48_000,
+        sample_rate: int = 48_000, denoiser_version: int = 1,
     ) -> None:
         self._sample_rate = sample_rate
+        self._version = denoiser_version
         self._handle = ctypes.c_void_p()
         cuda = ctypes.CDLL(str(runtime_lib_dir / "libcudart.so.12"))
         cuda.cudaSetDevice.argtypes = [ctypes.c_int]
@@ -56,6 +57,8 @@ class _NativeDenoiser:
             ("NvAFX_CreateEffect", [selector, ctypes.POINTER(handle)]),
             ("NvAFX_DestroyEffect", [handle]),
             ("NvAFX_SetU32", [handle, selector, u32]),
+            ("NvAFX_SetFloat", [handle, selector, ctypes.c_float]),
+            ("NvAFX_SetFloatList", [handle, selector, ctypes.POINTER(ctypes.c_float), u32]),
             ("NvAFX_SetString", [handle, selector, ctypes.c_char_p]),
             ("NvAFX_Load", [handle]),
             ("NvAFX_GetU32", [handle, selector, ctypes.POINTER(u32)]),
@@ -84,6 +87,11 @@ class _NativeDenoiser:
                 self._core.NvAFX_SetU32(self._handle, selector, value),
                 f"NvAFX_SetU32({selector.decode()}={value})",
             )
+        if self._version == 2:
+            _check_afx(
+                self._core.NvAFX_SetU32(self._handle, b"effect_version", 2),
+                "NvAFX_SetU32(effect_version=2)",
+            )
         _check_afx(self._core.NvAFX_Load(self._handle), f"NvAFX_Load({model})")
 
         input_channels = self._get_u32(b"num_input_channels")
@@ -101,6 +109,14 @@ class _NativeDenoiser:
                 f"Expected matching non-empty AFX blocks, got {input_samples} in, {output_samples} out"
             )
         return input_samples, output_samples
+
+    def set_strength(self, strength: int) -> None:
+        ratio = ctypes.c_float(strength / 100)
+        if self._version == 2:
+            status = self._core.NvAFX_SetFloatList(self._handle, b"intensity_ratio", ctypes.byref(ratio), 1)
+        else:
+            status = self._core.NvAFX_SetFloat(self._handle, b"intensity_ratio", ratio)
+        _check_afx(status, "Set intensity_ratio")
 
     def run(self, pcm: bytes, sample_count: int) -> ctypes.Array:
         buffer_type = ctypes.c_float * sample_count
@@ -141,23 +157,31 @@ def _serve(
     feature_library: Path,
     runtime_lib_dir: Path,
     model: Path,
-    sample_rate: int = 48_000,
+    sample_rate: int = 48_000, denoiser_version: int = 1, strength: int = 100,
 ) -> None:
     with connection.makefile("rb") as commands:
         try:
-            with closing(_NativeDenoiser(gpu_id, core_library, feature_library, runtime_lib_dir, sample_rate)) as effect:
+            with closing(_NativeDenoiser(
+                gpu_id, core_library, feature_library, runtime_lib_dir, sample_rate, denoiser_version,
+            )) as effect:
                 input_samples, output_samples = effect.load(model)
+                if strength != 100:
+                    effect.set_strength(strength)
                 _send_response(connection, input_samples=input_samples, output_samples=output_samples)
                 block_bytes = input_samples * ctypes.sizeof(ctypes.c_float)
-                while (command := commands.readline()) == b"run\n":
+                while (command := commands.readline()) and command != b"close\n":
+                    if command.startswith(b"strength "):
+                        effect.set_strength(int(command.split()[1]))
+                        _send_response(connection)
+                        continue
+                    if command != b"run\n":
+                        raise RuntimeError("Unrecognized AFX worker command")
                     pcm = commands.read(block_bytes)
                     if len(pcm) != block_bytes:
                         raise RuntimeError("Incomplete PCM input from caller during NvAFX_Run")
                     output = effect.run(pcm, input_samples)
                     _send_response(connection)
                     connection.sendall(output)
-                if command and command != b"close\n":
-                    raise RuntimeError("Unrecognized AFX worker command")
             if command:
                 _send_response(connection)
         except (AttributeError, OSError, RuntimeError) as exc:
@@ -169,6 +193,6 @@ def _serve(
 
 
 if __name__ == "__main__":
-    fd, gpu, core, feature, runtime, model_path, rate = sys.argv[1:]
+    fd, gpu, core, feature, runtime, model_path, rate, version, intensity = sys.argv[1:]
     with socket.socket(fileno=int(fd)) as channel:
-        _serve(channel, int(gpu), Path(core), Path(feature), Path(runtime), Path(model_path), int(rate))
+        _serve(channel, int(gpu), Path(core), Path(feature), Path(runtime), Path(model_path), int(rate), int(version), int(intensity))

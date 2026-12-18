@@ -6,7 +6,7 @@ import os
 import subprocess
 import time
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from select import select
 from threading import Condition, Thread
 from uuid import uuid4
@@ -141,9 +141,13 @@ class LiveMicrophone:
     ) -> None:
         processing = settings if settings is not None else AfxSettings(bypass=bypass)
         with self._state:
-            if (self._processing, self._raw_fallback) != (processing, raw_fallback):
-                self._processing = processing
-                self._raw_fallback = raw_fallback
+            reload = (
+                replace(self._processing, strength=processing.strength) != processing
+                or self._raw_fallback != raw_fallback
+            )
+            self._processing = processing
+            self._raw_fallback = raw_fallback
+            if reload:
                 self._invalidate()
 
     def _start_worker(self) -> None:
@@ -216,6 +220,7 @@ class LiveMicrophone:
             with self._state:
                 if not self._current(revision):
                     return
+            strength = request.processing.strength
             monitor_fd = None
             monitor_error = ""
             if request.monitor:
@@ -261,6 +266,13 @@ class LiveMicrophone:
                 pending.clear()
                 if processor is not None:
                     try:
+                        with self._state:
+                            if not self._current(revision):
+                                return
+                            updated_strength = self._processing.strength
+                        if updated_strength != strength:
+                            processor.set_strength(updated_strength)
+                            strength = updated_strength
                         pcm = processor.process(pcm)
                     except (AfxDenoiserError, OSError, ValueError) as exc:
                         failure = str(exc)

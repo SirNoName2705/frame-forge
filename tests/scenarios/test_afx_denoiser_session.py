@@ -249,3 +249,32 @@ def test_local_denoiser_processes_synthetic_pcm_with_partial_final_block(rate):
         assert np.any(np.frombuffer(b"".join(live_blocks), dtype="<i2"))
     finally:
         live.close()
+
+
+@pytest.mark.skipif(
+    os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1", reason="requires local AFX SDK and CUDA GPU",
+)
+@pytest.mark.parametrize("rate", [16_000, 48_000])
+@pytest.mark.parametrize("version", [1, 2])
+def test_local_denoiser_strength_changes_pcm_in_running_session(rate, version):
+    config = load_runtime_config()
+    status = detect_afx_denoiser(config, rate, version)
+    assert status.paths is not None
+    family = "denoiser" if version == 1 else "denoiser_v2"
+    assert status.paths.model.name == f"{family}_{rate // 1000}k.trtpkg"
+
+    pcm = np.random.default_rng(42).uniform(-0.3, 0.3, 48_000).astype(np.float32)
+    outputs = []
+    settings = AfxSettings(sample_rate=rate, bypass=False, denoiser_version=version)
+    for strength in (0, 100):
+        with AfxPipelineSession(config, settings) as session:
+            stream = session.process_blocks((pcm,))
+            next(stream)
+            worker = session._worker
+            session.set_strength(strength)
+            outputs.append(np.concatenate(list(stream)))
+            assert session._worker is worker and worker.poll() is None
+
+    delta = np.max(np.abs(outputs[0] - outputs[1]))
+    assert np.isfinite(delta) and delta > 0.01
+    print(f"Denoiser v{version}, {rate // 1000} kHz, peak PCM strength difference: {delta:.4f}")

@@ -1108,7 +1108,7 @@ class MainWindow(QMainWindow):
         rate_form.addRow(tr("Processing Sample Rate"), self._afx_rate)
         layout.addLayout(rate_form)
         self._afx_rate.currentIndexChanged.connect(self._change_afx_mode)
-        card = ForgeCard("afx_denoiser", tr("Audio Noise Removal"), toggleable=False)
+        card = ForgeCard("afx_denoiser", tr("Audio Cleanup"), toggleable=False)
         self._afx_status_label = QLabel()
         self._afx_status_label.setWordWrap(True)
         card.add_widget(self._afx_status_label)
@@ -1121,7 +1121,20 @@ class MainWindow(QMainWindow):
         self._afx_mode.addItem(tr("Bypass"), True)
         self._afx_mode.setCurrentIndex(self._afx_mode.findData(self._settings.afx.bypass))
         self._afx_mode.currentIndexChanged.connect(self._change_afx_mode)
-        self._add_card_form(card).addRow(tr("Live and sample mode"), self._afx_mode)
+        cleanup_form = self._add_card_form(card)
+        cleanup_form.addRow(tr("Live and sample mode"), self._afx_mode)
+        self._afx_version = QComboBox()
+        self._afx_version.addItem(tr("Denoiser v1"), 1)
+        self._afx_version.addItem(tr("BNR 2.0 (Experimental)"), 2)
+        self._afx_version.setCurrentIndex(self._afx_version.findData(self._settings.afx.denoiser_version))
+        self._afx_version.currentIndexChanged.connect(self._change_afx_mode)
+        cleanup_form.addRow(tr("Noise Removal Model"), self._afx_version)
+        self._afx_strength = QSpinBox()
+        self._afx_strength.setRange(0, 100)
+        self._afx_strength.setSuffix(" %")
+        self._afx_strength.setValue(self._settings.afx.strength)
+        self._afx_strength.valueChanged.connect(self._change_afx_strength)
+        cleanup_form.addRow(tr("Strength"), self._afx_strength)
         self._configure_live_processing()
         layout.addWidget(card)
 
@@ -1170,8 +1183,9 @@ class MainWindow(QMainWindow):
             self._refresh_audio_effects_status()
 
     def _refresh_audio_effects_status(self) -> None:
-        rate = self._settings.afx.sample_rate
-        state = detect_afx_denoiser(self.config, rate).state
+        settings = self._settings.afx
+        rate = settings.sample_rate
+        state = detect_afx_denoiser(self.config, rate, settings.denoiser_version).state
         self._afx_denoiser_ready = state is AfxDenoiserState.READY_ON_DISK
         match state:
             case AfxDenoiserState.GPU_UNAVAILABLE:
@@ -1245,6 +1259,9 @@ class MainWindow(QMainWindow):
         self._afx_sample_button.setEnabled(can_configure)
         self._afx_mode.setEnabled(can_configure)
         self._afx_rate.setEnabled(can_configure)
+        noise_removal = not self._settings.afx.bypass
+        self._afx_version.setEnabled(can_configure and noise_removal)
+        self._afx_strength.setEnabled(noise_removal and self._afx_denoiser_ready and not self._close_pending)
         self._afx_start_button.setEnabled(
             can_configure and bool(self._afx_source_path.text())
             and (bool(self._afx_mode.currentData()) or self._afx_denoiser_ready)
@@ -1300,6 +1317,7 @@ class MainWindow(QMainWindow):
     def _change_afx_mode(self) -> None:
         settings = replace(
             self._settings.afx, bypass=bool(self._afx_mode.currentData()), sample_rate=self._afx_rate.currentData(),
+            denoiser_version=self._afx_version.currentData(),
         )
         self._settings = replace(self._settings, afx=settings)
         self.settings_store.update(afx=settings)
@@ -1307,6 +1325,14 @@ class MainWindow(QMainWindow):
         self._refresh_audio_effects_status()
         if self.source_combo.currentData() == "sample_loop":
             self._set_preview_audio_link(self.controller.link_sample_audio())
+
+    def _change_afx_strength(self, strength: int) -> None:
+        settings = replace(self._settings.afx, strength=strength)
+        self._settings = replace(self._settings, afx=settings)
+        self.settings_store.update(afx=settings)
+        self._configure_live_processing()
+        self._afx_demo.set_strength(strength)
+        self._preview_audio.set_strength(strength)
 
     def _set_preview_audio_link(self, link: SampleAudioLink | None) -> None:
         self._preview_audio_link = link

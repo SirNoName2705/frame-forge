@@ -142,12 +142,17 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
         window._afx_rate.setCurrentIndex(window._afx_rate.findData(16_000))
         for bypass in (True, False):
             window._afx_mode.setCurrentIndex(window._afx_mode.findData(bypass))
+            if not bypass:
+                window._afx_version.setCurrentIndex(window._afx_version.findData(2))
+                window._afx_strength.setValue(60)
             window._afx_start_button.click()
             wait_for_status("Demo completed")
 
         expected = pcm.astype(np.float32) / np.float32(32_768)
         assert [settings.sample_rate for settings in modes] == [16_000, 16_000]
         assert [settings.bypass for settings in modes] == [True, False]
+        assert [settings.denoiser_version for settings in modes] == [1, 2]
+        assert [settings.strength for settings in modes] == [100, 60]
         np.testing.assert_array_equal(played[0], expected)
         np.testing.assert_array_equal(played[1], expected * np.float32(0.5))
         assert window.controller._sample_path == (sample,)

@@ -30,6 +30,9 @@ class LiveDenoiser:
         processed, = self._session.process_blocks((samples,))
         return np.clip(np.rint(processed * 32768.0), -32768, 32767).astype("<i2").tobytes()
 
+    def set_strength(self, strength: int) -> None:
+        self._session.set_strength(strength)
+
     def close(self) -> None:
         self._session.close()
 

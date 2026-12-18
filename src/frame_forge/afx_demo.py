@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
@@ -59,12 +59,27 @@ class AfxDemoController:
         self._status = AfxDemoStatus(AfxDemoState.IDLE)
         self._worker: Thread | None = None
         self._stop_event = Event()
+        self._strength = 100
 
     @property
     def status(self) -> AfxDemoStatus:
         """Return a consistent snapshot, including the diagnostic on failure."""
         with self._lock:
             return self._status
+
+    def set_strength(self, strength: int) -> None:
+        with self._lock:
+            self._strength = strength
+
+    def _current_strength(self) -> int:
+        with self._lock:
+            return self._strength
+
+    @contextmanager
+    def _processing_session(self, settings: AfxSettings) -> Iterator[AfxPipelineSession]:
+        with AfxPipelineSession(self._config, settings) as session:
+            session.strength_provider = self._current_strength
+            yield session
 
     def start(
         self, path: str | os.PathLike[str], *, bypass: bool = True, library_sample: bool = False,
@@ -80,6 +95,7 @@ class AfxDemoController:
         with self._lock:
             if self._status.active:
                 return False
+            self._strength = processing.strength
             stop_event = link.stop if link is not None else Event()
             worker = Thread(
                 target=self._run, args=(path, processing, library_sample, stop_event, link),
@@ -138,8 +154,8 @@ class AfxDemoController:
             self._status = status
 
     def _play_linked(self, link: SampleAudioLink, *, processing: AfxSettings) -> bool:
-        # Prepare fresh PCM at each start, including AFX startup and block-processing latency.
-        # The cached waveform restarts at exactly the same sample when the video wraps.
+        # Cache decoded source samples so repeat playback keeps the media timeline.
+        # Process while playing so strength changes take effect in the open session.
         lengths = []
         audio_paths = set()
         for path in link.playlist:
@@ -171,32 +187,32 @@ class AfxDemoController:
                     raise AfxSampleError(f"Sample has no video timeline: {path.name}")
                 if path in audio_paths and path not in offsets:
                     offsets[path] = pcm.tell()
-                    self._prepare_track(path, length, pcm, stop_event=link.stop, processing=processing)
+                    self._prepare_track(path, length, pcm, stop_event=link.stop)
                 if link.stop.is_set():
                     return False
-            play_synchronized_blocks(
-                _loop_pcm(link, lengths, pcm, offsets), clock=link.clock, stop_event=link.stop,
-            )
+            if link.stop.is_set():
+                return False
+            with (
+                self._processing_session(processing) as session,
+                closing(session.process_blocks(_loop_pcm(link, lengths, pcm, offsets))) as processed,
+            ):
+                play_synchronized_blocks(processed, clock=link.clock, stop_event=link.stop)
         return False
 
     def _prepare_track(
-        self, path: Path, length: int, pcm: BinaryIO, *, stop_event: Event, processing: AfxSettings,
+        self, path: Path, length: int, pcm: BinaryIO, *, stop_event: Event,
     ) -> None:
         end = pcm.tell() + length * np.dtype(np.float32).itemsize
         with open_afx_sample(path, stop_event=stop_event, align_pts=True) as chunks:
             if stop_event.is_set():
                 return
-            with (
-                AfxPipelineSession(self._config, processing) as session,
-                closing(session.process_blocks(chunks)) as processed,
-            ):
-                remaining = length
-                for block in processed:
-                    count = min(remaining, block.size)
-                    pcm.write(block[:count].tobytes())
-                    remaining -= count
-                    if stop_event.is_set() or not remaining:
-                        break
+            remaining = length
+            for block in chunks:
+                count = min(remaining, block.size)
+                pcm.write(block[:count].tobytes())
+                remaining -= count
+                if stop_event.is_set() or not remaining:
+                    break
         if not stop_event.is_set() and pcm.tell() < end:
             pcm.seek(end - 1)
             pcm.write(b"\0")
@@ -213,7 +229,7 @@ class AfxDemoController:
             if stop_event.is_set():
                 return False
             with (
-                AfxPipelineSession(self._config, processing) as session,
+                self._processing_session(processing) as session,
                 closing(session.process_blocks(chunks)) as processed,
             ):
                 return play_afx_blocks(processed, stop_event=stop_event)
