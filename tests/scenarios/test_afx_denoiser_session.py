@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 
+from frame_forge.afx_settings import AfxSettings
 from frame_forge.afx_status import (
     AfxDenoiserPaths,
     AfxDenoiserState,
@@ -15,8 +16,10 @@ from frame_forge.afx_status import (
     detect_afx_denoiser,
 )
 from frame_forge.config import RuntimeConfig, load_runtime_config, resolve_paths
+from frame_forge.devices.live_audio_processing import LiveDenoiser
 from frame_forge.effects import afx_denoiser, afx_denoiser_worker
 from frame_forge.effects.afx_denoiser import AfxDenoiserError, AfxDenoiserSession
+from frame_forge.effects.afx_pipeline import AfxPipelineSession
 
 
 @pytest.mark.parametrize(
@@ -72,7 +75,7 @@ def test_failed_worker_is_reaped(tmp_path, monkeypatch, program, message, exit_s
     config = RuntimeConfig(resolve_paths(tmp_path))
     paths = AfxDenoiserPaths(tmp_path / "core.so", tmp_path / "feature.so", tmp_path, tmp_path / "model")
     status = AfxDenoiserStatus(AfxDenoiserState.READY_ON_DISK, "Test GPU", "89", paths)
-    monkeypatch.setattr(afx_denoiser, "detect_afx_denoiser", lambda _: status)
+    monkeypatch.setattr(afx_denoiser, "detect_afx_denoiser", lambda *_args: status)
     monkeypatch.setattr(afx_denoiser, "_START_TIMEOUT", 1.0)
     monkeypatch.setattr(afx_denoiser, "_CLOSE_TIMEOUT", 0.2)
     start = afx_denoiser.subprocess.Popen
@@ -210,21 +213,24 @@ def test_local_afx_session_recovers_and_can_be_reopened(tmp_path, monkeypatch):
 @pytest.mark.skipif(
     os.environ.get("FRAME_FORGE_TEST_NATIVE_AFX") != "1", reason="requires local AFX SDK and CUDA GPU",
 )
-def test_local_denoiser_processes_synthetic_pcm_with_partial_final_block():
+@pytest.mark.parametrize("rate", [16_000, 48_000])
+def test_local_denoiser_processes_synthetic_pcm_with_partial_final_block(rate):
     time = np.arange(48_013) / 48_000
     rng = np.random.default_rng(42)
     pcm = 0.25 * np.sin(2 * np.pi * 220 * time) + rng.normal(0.0, 0.12, time.size)
     pcm = np.clip(pcm, -1.0, 1.0).astype(np.float32)
     original = pcm.copy()
-    chunks = [pcm[:121], pcm[121:4097], pcm[4097:]]
+    chunks = [pcm[:478], pcm[478:479], pcm[479:4097], pcm[4097:]]
     config = load_runtime_config()
 
-    with AfxDenoiserSession(config, bypass=True) as session:
+    with AfxPipelineSession(config, AfxSettings(sample_rate=rate)) as session:
         bypass = np.concatenate(list(session.process_blocks(chunks)))
-    with AfxDenoiserSession(config) as session:
+    settings = AfxSettings(sample_rate=rate, bypass=False)
+    with AfxPipelineSession(config, settings) as session:
+        assert session.input_samples == rate // 100
         blocks = list(session.process_blocks(chunks))
-        assert len(blocks[-1]) == len(pcm) % session.input_samples == 13
-        assert all(len(block) == session.input_samples for block in blocks[:-1])
+        assert len(blocks[-1]) == 13
+        assert all(len(block) == 480 for block in blocks[:-1])
         denoised = np.concatenate(blocks)
 
     assert pcm.tobytes() == bypass.tobytes() == original.tobytes()
@@ -233,3 +239,13 @@ def test_local_denoiser_processes_synthetic_pcm_with_partial_final_block():
     assert np.isfinite(denoised).all()
     assert np.any(denoised)
     assert np.any(denoised != bypass)
+
+    live = LiveDenoiser(config, settings)
+    try:
+        transport = (pcm[:48_000] * 32768).astype("<i2").reshape(-1, 480)
+        live_blocks = [live.process(block.tobytes()) for block in transport]
+        assert all(len(block) == 960 for block in live_blocks)
+        assert any(block != original_block.tobytes() for block, original_block in zip(live_blocks, transport, strict=True))
+        assert np.any(np.frombuffer(b"".join(live_blocks), dtype="<i2"))
+    finally:
+        live.close()

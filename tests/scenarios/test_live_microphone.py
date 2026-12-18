@@ -12,6 +12,7 @@ from statistics import median, quantiles
 import numpy as np
 import pytest
 
+from frame_forge.afx_settings import AfxSettings
 from frame_forge.config import load_runtime_config
 from frame_forge.devices.live_microphone import LiveMicrophone
 from frame_forge.devices.virtual_microphone import BLOCK_BYTES, SOURCE_NAME, VirtualMicrophone
@@ -354,21 +355,22 @@ def test_live_native_denoiser_transition_and_delay(tmp_path):
             with _consumer(SOURCE_NAME) as virtual:
                 _assert_silent(virtual)
             results = {}
-            for bypass in (True, False):
-                live.configure_processing(bypass=bypass)
+            for label, rate, bypass in (("Bypass", 48_000, True), ("Denoiser 48 kHz", 48_000, False),
+                                        ("Denoiser 16 kHz", 16_000, False)):
+                live.configure_processing(settings=AfxSettings(sample_rate=rate, bypass=bypass))
                 live.set_enabled(True)
                 _until(lambda: live.status.sending, timeout=30)
                 assert not live.status.reason
                 with _consumer(name) as direct, _consumer(SOURCE_NAME) as virtual:
-                    results[bypass] = _measure_voiced_delay(direct, virtual, live)
+                    results[label] = _measure_voiced_delay(direct, virtual, live)
                 assert live.status.sending and not live.status.reason
                 assert _virtual_source_index() == source_index
             live.set_enabled(False)
             with _consumer(SOURCE_NAME) as virtual:
                 _assert_silent(virtual)
-            for bypass, delays in results.items():
+            for label, delays in results.items():
                 p95 = quantiles(delays, n=20, method="inclusive")[-1]
-                print(f"{'Bypass' if bypass else 'Denoiser'} relative to direct (ms): "
+                print(f"{label} relative to direct (ms): "
                       f"{delays}, median {median(delays):.1f}, p95 {p95:.1f}")
     finally:
         live.close()

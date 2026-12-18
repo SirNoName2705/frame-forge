@@ -16,10 +16,11 @@ from numpy.typing import NDArray
 
 from frame_forge.afx_playback import play_afx_blocks
 from frame_forge.afx_sample import AfxSampleError, open_afx_sample
+from frame_forge.afx_settings import AfxSettings
 from frame_forge.afx_sync_output import play_synchronized_blocks
 from frame_forge.afx_wav import open_afx_wav
 from frame_forge.config import RuntimeConfig
-from frame_forge.effects.afx_denoiser import AfxDenoiserSession
+from frame_forge.effects.afx_pipeline import AfxPipelineSession
 from frame_forge.sample_timing import SAMPLE_RATE, SampleAudioLink, clip_duration
 
 _PCM_CACHE_MEMORY = 16 * 1024**2
@@ -66,7 +67,8 @@ class AfxDemoController:
             return self._status
 
     def start(
-        self, path: str | os.PathLike[str], *, bypass: bool, library_sample: bool = False,
+        self, path: str | os.PathLike[str], *, bypass: bool = True, library_sample: bool = False,
+        settings: AfxSettings | None = None,
         link: SampleAudioLink | None = None,
     ) -> bool:
         """Launch processing and playback of a WAV file or a library sample on a worker.
@@ -74,12 +76,13 @@ class AfxDemoController:
         Return False if a demo is active or the thread could not be started.
         For an accepted start, observe status for the eventual result.
         """
+        processing = settings if settings is not None else AfxSettings(bypass=bypass)
         with self._lock:
             if self._status.active:
                 return False
             stop_event = link.stop if link is not None else Event()
             worker = Thread(
-                target=self._run, args=(path, bypass, library_sample, stop_event, link),
+                target=self._run, args=(path, processing, library_sample, stop_event, link),
                 name="afx-demo", daemon=False,
             )
             try:
@@ -114,16 +117,16 @@ class AfxDemoController:
         return not worker.is_alive()
 
     def _run(
-        self, path: str | os.PathLike[str], bypass: bool, library_sample: bool, stop_event: Event,
+        self, path: str | os.PathLike[str], processing: AfxSettings, library_sample: bool, stop_event: Event,
         link: SampleAudioLink | None,
     ) -> None:
         try:
             if link is None:
                 completed = self._play(
-                    path, bypass=bypass, library_sample=library_sample, stop_event=stop_event,
+                    path, processing=processing, library_sample=library_sample, stop_event=stop_event,
                 )
             else:
-                completed = self._play_linked(link, bypass=bypass)
+                completed = self._play_linked(link, processing=processing)
         # Publish a terminal state even if the worker hits an unexpected error.
         except Exception as exc:  # noqa: BLE001
             status = AfxDemoStatus(AfxDemoState.FAILED, str(exc) or type(exc).__name__)
@@ -134,7 +137,7 @@ class AfxDemoController:
         with self._lock:
             self._status = status
 
-    def _play_linked(self, link: SampleAudioLink, *, bypass: bool) -> bool:
+    def _play_linked(self, link: SampleAudioLink, *, processing: AfxSettings) -> bool:
         # Prepare fresh PCM at each start, including AFX startup and block-processing latency.
         # The cached waveform restarts at exactly the same sample when the video wraps.
         lengths = []
@@ -168,7 +171,7 @@ class AfxDemoController:
                     raise AfxSampleError(f"Sample has no video timeline: {path.name}")
                 if path in audio_paths and path not in offsets:
                     offsets[path] = pcm.tell()
-                    self._prepare_track(path, length, pcm, stop_event=link.stop, bypass=bypass)
+                    self._prepare_track(path, length, pcm, stop_event=link.stop, processing=processing)
                 if link.stop.is_set():
                     return False
             play_synchronized_blocks(
@@ -177,14 +180,14 @@ class AfxDemoController:
         return False
 
     def _prepare_track(
-        self, path: Path, length: int, pcm: BinaryIO, *, stop_event: Event, bypass: bool,
+        self, path: Path, length: int, pcm: BinaryIO, *, stop_event: Event, processing: AfxSettings,
     ) -> None:
         end = pcm.tell() + length * np.dtype(np.float32).itemsize
         with open_afx_sample(path, stop_event=stop_event, align_pts=True) as chunks:
             if stop_event.is_set():
                 return
             with (
-                AfxDenoiserSession(self._config, bypass=bypass) as session,
+                AfxPipelineSession(self._config, processing) as session,
                 closing(session.process_blocks(chunks)) as processed,
             ):
                 remaining = length
@@ -199,7 +202,7 @@ class AfxDemoController:
             pcm.write(b"\0")
 
     def _play(
-        self, path: str | os.PathLike[str], *, bypass: bool, library_sample: bool, stop_event: Event,
+        self, path: str | os.PathLike[str], *, processing: AfxSettings, library_sample: bool, stop_event: Event,
     ) -> bool:
         if stop_event.is_set():
             return False
@@ -210,7 +213,7 @@ class AfxDemoController:
             if stop_event.is_set():
                 return False
             with (
-                AfxDenoiserSession(self._config, bypass=bypass) as session,
+                AfxPipelineSession(self._config, processing) as session,
                 closing(session.process_blocks(chunks)) as processed,
             ):
                 return play_afx_blocks(processed, stop_event=stop_event)

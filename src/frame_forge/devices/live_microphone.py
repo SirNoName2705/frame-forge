@@ -11,6 +11,7 @@ from select import select
 from threading import Condition, Thread
 from uuid import uuid4
 
+from frame_forge.afx_settings import AfxSettings
 from frame_forge.config import RuntimeConfig
 from frame_forge.devices.live_audio_processing import LiveDenoiser, local_monitor
 from frame_forge.devices.sample_microphone import (
@@ -85,7 +86,7 @@ class LiveMicrophoneStatus:
 class _LiveRequest:
     send: bool
     monitor: bool
-    bypass: bool
+    processing: AfxSettings
     raw_fallback: bool
 
 
@@ -100,7 +101,7 @@ class LiveMicrophone:
         self._config = config
         self._permission = False
         self._monitor = False
-        self._bypass = True
+        self._processing = AfxSettings()
         self._raw_fallback = False
         self._revision = 0
         self._state = Condition()
@@ -135,10 +136,13 @@ class LiveMicrophone:
             self._invalidate()
             self._start_worker()
 
-    def configure_processing(self, *, bypass: bool, raw_fallback: bool = False) -> None:
+    def configure_processing(
+        self, *, bypass: bool = True, raw_fallback: bool = False, settings: AfxSettings | None = None,
+    ) -> None:
+        processing = settings if settings is not None else AfxSettings(bypass=bypass)
         with self._state:
-            if (self._bypass, self._raw_fallback) != (bypass, raw_fallback):
-                self._bypass = bypass
+            if (self._processing, self._raw_fallback) != (processing, raw_fallback):
+                self._processing = processing
                 self._raw_fallback = raw_fallback
                 self._invalidate()
 
@@ -177,7 +181,7 @@ class LiveMicrophone:
                     return
                 selection = self._selection
                 revision = self._revision
-                request = _LiveRequest(self._permission, self._monitor, self._bypass, self._raw_fallback)
+                request = _LiveRequest(self._permission, self._monitor, self._processing, self._raw_fallback)
             try:
                 self._stream(selection, revision, request)
             except (OSError, RuntimeError) as exc:
@@ -201,11 +205,11 @@ class LiveMicrophone:
         with ExitStack() as resources:
             processor = None
             failure = ""
-            if not request.bypass:
+            if not request.processing.bypass:
                 try:
                     if self._config is None:
                         raise AfxDenoiserError("AFX runtime configuration is unavailable")
-                    processor = LiveDenoiser(self._config)
+                    processor = LiveDenoiser(self._config, request.processing)
                     resources.callback(processor.close)
                 except (AfxDenoiserError, OSError) as exc:
                     failure = str(exc)

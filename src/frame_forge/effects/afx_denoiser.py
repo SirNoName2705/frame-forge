@@ -24,7 +24,7 @@ _DISK_ERRORS = {
     AfxDenoiserState.GPU_UNAVAILABLE: "CUDA device or driver unavailable",
     AfxDenoiserState.GPU_UNSUPPORTED: "CUDA device unsupported by AFX",
     AfxDenoiserState.CORE_MISSING: "AFX core SDK or shared runtime missing",
-    AfxDenoiserState.DENOISER_MISSING: "AFX denoiser library or 48 kHz model missing",
+    AfxDenoiserState.DENOISER_MISSING: "AFX denoiser library or selected model missing",
 }
 
 
@@ -39,7 +39,7 @@ class AfxDenoiserError(RuntimeError):
 class AfxDenoiserSession:
     """Synchronous session for one PCM stream. Use as a context manager or close explicitly."""
 
-    def __init__(self, config: RuntimeConfig, *, bypass: bool = False) -> None:
+    def __init__(self, config: RuntimeConfig, *, bypass: bool = False, sample_rate: int = 48_000) -> None:
         self._closed = False
         self._resources: ExitStack | None = None
         self._worker = None
@@ -48,7 +48,7 @@ class AfxDenoiserSession:
         if bypass:
             return
 
-        status = detect_afx_denoiser(config)
+        status = detect_afx_denoiser(config, sample_rate)
         paths = status.paths
         if status.state != AfxDenoiserState.READY_ON_DISK or paths is None:
             message = _DISK_ERRORS.get(status.state, "AFX denoiser paths unavailable")
@@ -83,6 +83,7 @@ class AfxDenoiserSession:
                             str(paths.feature_library.absolute()),
                             str(paths.runtime_lib_dir.absolute()),
                             str(paths.model.absolute()),
+                            str(sample_rate),
                         ],
                         env=env,
                         pass_fds=(worker_fd,),
@@ -99,7 +100,7 @@ class AfxDenoiserSession:
     def process_blocks(
         self, chunks: Iterable[NDArray[np.float32]],
     ) -> Iterator[NDArray[np.float32]]:
-        """Process one 48 kHz mono stream and yield the original number of samples.
+        """Process one mono stream at the configured model rate and yield the original number of samples.
 
         Each chunk is a one-dimensional native-endian float32 array with finite
         samples in [-1, 1]. Chunks may have any length. Only the end of the
@@ -220,6 +221,6 @@ class AfxDenoiserSession:
 
 def _validate_pcm(samples: NDArray[np.float32]) -> None:
     if not isinstance(samples, np.ndarray) or samples.ndim != 1 or samples.dtype != np.float32:
-        raise ValueError("Expected 48 kHz mono PCM as a one-dimensional float32 array")
+        raise ValueError("Expected mono PCM as a one-dimensional float32 array")
     if not np.all((samples >= -1.0) & (samples <= 1.0)):
         raise ValueError("PCM samples must be finite and in [-1, 1]")

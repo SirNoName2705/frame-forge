@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
 )
 
 from frame_forge.afx_demo import AfxDemoController, AfxDemoState
+from frame_forge.afx_settings import AFX_SAMPLE_RATES
 from frame_forge.afx_status import AfxDenoiserState, detect_afx_denoiser
 from frame_forge.app_settings import (
     DEFAULT_WINDOW_SIZE,
@@ -1025,10 +1026,10 @@ class MainWindow(QMainWindow):
         self._refresh_live_microphone_status()
 
     def _configure_live_processing(self) -> None:
-        bypass = bool(self._afx_mode.currentData())
-        self.live_raw_fallback.setEnabled(not bypass)
+        settings = self._settings.afx
+        self.live_raw_fallback.setEnabled(not settings.bypass)
         self._live_microphone.configure_processing(
-            bypass=bypass, raw_fallback=self.live_raw_fallback.isChecked(),
+            settings=settings, raw_fallback=self.live_raw_fallback.isChecked(),
         )
 
     def _toggle_all_outputs(self) -> None:
@@ -1099,6 +1100,14 @@ class MainWindow(QMainWindow):
 
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        rate_form = QFormLayout()
+        self._afx_rate = QComboBox()
+        for rate in AFX_SAMPLE_RATES:
+            self._afx_rate.addItem(f"{rate // 1000} kHz", rate)
+        self._afx_rate.setCurrentIndex(self._afx_rate.findData(self._settings.afx.sample_rate))
+        rate_form.addRow(tr("Processing Sample Rate"), self._afx_rate)
+        layout.addLayout(rate_form)
+        self._afx_rate.currentIndexChanged.connect(self._change_afx_mode)
         card = ForgeCard("afx_denoiser", tr("Audio Noise Removal"), toggleable=False)
         self._afx_status_label = QLabel()
         self._afx_status_label.setWordWrap(True)
@@ -1110,7 +1119,7 @@ class MainWindow(QMainWindow):
         self._afx_mode = QComboBox()
         self._afx_mode.addItem(tr("Noise Removal"), False)
         self._afx_mode.addItem(tr("Bypass"), True)
-        self._afx_mode.setCurrentIndex(self._afx_mode.findData(True))
+        self._afx_mode.setCurrentIndex(self._afx_mode.findData(self._settings.afx.bypass))
         self._afx_mode.currentIndexChanged.connect(self._change_afx_mode)
         self._add_card_form(card).addRow(tr("Live and sample mode"), self._afx_mode)
         self._configure_live_processing()
@@ -1161,7 +1170,8 @@ class MainWindow(QMainWindow):
             self._refresh_audio_effects_status()
 
     def _refresh_audio_effects_status(self) -> None:
-        state = detect_afx_denoiser(self.config).state
+        rate = self._settings.afx.sample_rate
+        state = detect_afx_denoiser(self.config, rate).state
         self._afx_denoiser_ready = state is AfxDenoiserState.READY_ON_DISK
         match state:
             case AfxDenoiserState.GPU_UNAVAILABLE:
@@ -1171,9 +1181,9 @@ class MainWindow(QMainWindow):
             case AfxDenoiserState.CORE_MISSING:
                 status = tr("AFX SDK Core required")
             case AfxDenoiserState.DENOISER_MISSING:
-                status = tr("48 kHz denoiser model or feature files missing")
+                status = tr("{rate} kHz denoiser model or feature files missing").format(rate=rate // 1000)
             case AfxDenoiserState.READY_ON_DISK:
-                status = tr("48 kHz denoiser package ready on disk for the demo")
+                status = tr("{rate} kHz denoiser package ready on disk for the demo").format(rate=rate // 1000)
         self._afx_status_label.setText(status)
         self._refresh_afx_demo()
 
@@ -1219,7 +1229,7 @@ class MainWindow(QMainWindow):
         self.live_monitor.setChecked(False)
         self._set_live_microphone_permission(False)
         self._afx_show_result = True
-        self._afx_demo.start(path, bypass=bypass, library_sample=self._afx_uses_sample)
+        self._afx_demo.start(path, settings=self._settings.afx, library_sample=self._afx_uses_sample)
         if self._refresh_afx_demo():
             self._afx_demo_timer.start()
         self._refresh_live_microphone_status()
@@ -1234,6 +1244,7 @@ class MainWindow(QMainWindow):
         self._afx_choose_button.setEnabled(can_configure)
         self._afx_sample_button.setEnabled(can_configure)
         self._afx_mode.setEnabled(can_configure)
+        self._afx_rate.setEnabled(can_configure)
         self._afx_start_button.setEnabled(
             can_configure and bool(self._afx_source_path.text())
             and (bool(self._afx_mode.currentData()) or self._afx_denoiser_ready)
@@ -1287,8 +1298,13 @@ class MainWindow(QMainWindow):
             self.controller.sample_transport.muted.clear()
 
     def _change_afx_mode(self) -> None:
+        settings = replace(
+            self._settings.afx, bypass=bool(self._afx_mode.currentData()), sample_rate=self._afx_rate.currentData(),
+        )
+        self._settings = replace(self._settings, afx=settings)
+        self.settings_store.update(afx=settings)
         self._configure_live_processing()
-        self._refresh_afx_demo()
+        self._refresh_audio_effects_status()
         if self.source_combo.currentData() == "sample_loop":
             self._set_preview_audio_link(self.controller.link_sample_audio())
 
@@ -1311,7 +1327,7 @@ class MainWindow(QMainWindow):
             return False
         if not self._preview_audio_started:
             self._preview_audio_started = True
-            if self._preview_audio.start(link.playlist[0], bypass=bool(self._afx_mode.currentData()), link=link):
+            if self._preview_audio.start(link.playlist[0], settings=self._settings.afx, link=link):
                 return True
             link.clock.use_video_clock()
             status = self._preview_audio.status

@@ -74,7 +74,8 @@ def test_25fps_sample_stays_aligned_at_30fps_across_playlist_loops(tmp_path, mon
     bright = False
 
     class DelayedAudio(AfxDenoiserSession):
-        def __init__(self, config, *, bypass):
+        def __init__(self, config, settings):
+            bypass = settings.bypass
             assert not bypass
             sleep(0.10)
             super().__init__(config, bypass=True)
@@ -113,7 +114,7 @@ def test_25fps_sample_stays_aligned_at_30fps_across_playlist_loops(tmp_path, mon
         sleep(0.012)
         return frame
 
-    monkeypatch.setattr("frame_forge.afx_demo.AfxDenoiserSession", DelayedAudio)
+    monkeypatch.setattr("frame_forge.afx_demo.AfxPipelineSession", DelayedAudio)
     monkeypatch.setattr("frame_forge.afx_demo.play_synchronized_blocks", play)
     monkeypatch.setattr(type(controller._frame_generation), "available", property(lambda _: True))
     monkeypatch.setattr(controller._frame_generation, "interpolate", interpolate)
@@ -161,7 +162,8 @@ def test_preview_sample_audio_transport(tmp_path, monkeypatch):
     written = []
 
     class SyntheticAfx(AfxDenoiserSession):
-        def __init__(self, config, *, bypass):
+        def __init__(self, config, settings):
+            bypass = settings.bypass
             modes.append(bypass)
             super().__init__(config, bypass=True)
             if not bypass:
@@ -179,7 +181,7 @@ def test_preview_sample_audio_transport(tmp_path, monkeypatch):
     pulse.pa_simple_new.return_value = object()
     pulse.pa_simple_write.side_effect = write
     pulse.pa_simple_get_latency.return_value = 10_000
-    monkeypatch.setattr("frame_forge.afx_demo.AfxDenoiserSession", SyntheticAfx)
+    monkeypatch.setattr("frame_forge.afx_demo.AfxPipelineSession", SyntheticAfx)
     monkeypatch.setattr("frame_forge.afx_sync_output._load_pulse", lambda: (pulse, Mock()))
 
     def wait_until(predicate):
@@ -248,8 +250,8 @@ def test_preview_sample_audio_transport(tmp_path, monkeypatch):
         video_only = window._preview_audio_link
         assert video_only is not None
         _, frames = window.controller.frame_buffer.latest()
-        wait_until(lambda: video_only.clock.position(monotonic()) > 0.5)
-        assert window.controller.frame_buffer.latest()[1] > frames + 10
+        wait_until(lambda: video_only.clock.position(monotonic()) > 0.5
+                   and window.controller.frame_buffer.latest()[1] > frames + 10)
         window.sample_pause_button.click()
         position = video_only.clock.position(monotonic())
         QTest.qWait(60)

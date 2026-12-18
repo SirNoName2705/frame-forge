@@ -61,7 +61,7 @@ def test_bypass_demo_drains_and_reopens_without_gpu_or_sdk(
     player.chmod(0o700)
     monkeypatch.setenv("PATH", str(tmp_path))
 
-    def require_bypass(config):
+    def require_bypass(*_args):
         raise AssertionError("Bypass attempted to discover AFX")
 
     monkeypatch.setattr(afx_denoiser, "detect_afx_denoiser", require_bypass)
@@ -86,7 +86,8 @@ def test_demo_stop_waits_for_cleanup_before_reopening(demo, clip, monkeypatch, w
     order = []
 
     @contextmanager
-    def session(config, *, bypass):
+    def session(config, settings):
+        bypass = settings.bypass
         assert current_thread() is not foreground
         assert not wav_files[-1].closed
         with AfxDenoiserSession(config, bypass=bypass) as effect:
@@ -105,7 +106,7 @@ def test_demo_stop_waits_for_cleanup_before_reopening(demo, clip, monkeypatch, w
         order.append("playback")
         return False
 
-    monkeypatch.setattr(afx_demo, "AfxDenoiserSession", session)
+    monkeypatch.setattr(afx_demo, "AfxPipelineSession", session)
     monkeypatch.setattr(afx_demo, "play_afx_blocks", play)
 
     try:
@@ -155,7 +156,8 @@ def test_demo_reports_failure_and_can_run_again(
     closed_sessions = []
 
     class Session(AfxDenoiserSession):
-        def __init__(self, config, *, bypass):
+        def __init__(self, config, settings):
+            bypass = settings.bypass
             if not bypass and failure == "afx_start":
                 raise AfxDenoiserError(message)
             super().__init__(config, bypass=True)
@@ -177,7 +179,7 @@ def test_demo_reports_failure_and_can_run_again(
                 raise AfxPlaybackError(message)
         return True
 
-    monkeypatch.setattr(afx_demo, "AfxDenoiserSession", Session)
+    monkeypatch.setattr(afx_demo, "AfxPipelineSession", Session)
     monkeypatch.setattr(afx_demo, "play_afx_blocks", drain)
     assert demo.start(failing_path, bypass=failure not in ("afx_start", "afx_run"))
     assert demo.wait(5)

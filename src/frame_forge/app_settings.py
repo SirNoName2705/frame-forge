@@ -2,13 +2,14 @@
 
 import os
 from contextlib import suppress
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import yaml
 from PySide6.QtCore import QSettings, QSize
 
+from frame_forge.afx_settings import AfxSettings
 from frame_forge.logger import get_logger
 from frame_forge.ui.i18n import SUPPORTED_LANGUAGES
 from frame_forge.ui.theme import DEFAULT_THEME, THEME_MODES
@@ -31,6 +32,7 @@ class AppSettings:
     drop_late_generated_frames: bool = True
     microphone_source: str = ""
     internal_live_audio: bool | None = None
+    afx: AfxSettings = field(default_factory=AfxSettings)
 
     @classmethod
     def from_mapping(cls, raw: object) -> "AppSettings":
@@ -43,6 +45,7 @@ class AppSettings:
         microphone = raw.get("microphone_source")
         internal_audio = raw.get("internal_live_audio")
         return cls(
+            afx=AfxSettings.from_mapping(raw.get("afx")),
             send_comparison_to_vcam=raw.get("send_comparison_to_vcam") is True,
             show_unavailable_features=raw.get("show_unavailable_features") is True,
             hide_image_tune=raw.get("hide_image_tune") is True,
@@ -82,7 +85,7 @@ class AppSettingsStore:
         self.save(settings)
         return settings
 
-    def update(self, **changes: str | int) -> None:
+    def update(self, **changes: str | int | AfxSettings | None) -> None:
         self.save(replace(self.load(), **changes))
 
     def save(self, settings: AppSettings) -> None:

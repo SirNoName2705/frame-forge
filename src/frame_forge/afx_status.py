@@ -1,10 +1,11 @@
-"""Disk readiness for the optional 48 kHz AFX denoiser."""
+"""Disk readiness for the optional AFX denoiser."""
 
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
 
 from frame_forge import afx_packages
+from frame_forge.afx_settings import AFX_SAMPLE_RATES
 from frame_forge.config import RuntimeConfig
 from frame_forge.devices.cuda import cuda_device
 from frame_forge.models_catalog import SDK_CORES, format_sm, is_core_installed
@@ -37,8 +38,10 @@ class AfxDenoiserStatus:
     paths: AfxDenoiserPaths | None = None
 
 
-def detect_afx_denoiser(config: RuntimeConfig) -> AfxDenoiserStatus:
+def detect_afx_denoiser(config: RuntimeConfig, sample_rate: int = 48_000) -> AfxDenoiserStatus:
     """Recheck the selected GPU and local SDK files without loading AFX or downloading models."""
+    if sample_rate not in AFX_SAMPLE_RATES:
+        raise ValueError(f"Unsupported AFX sample rate: {sample_rate}")
     gpu_name, capability = cuda_device(config.gpu_id)
     if capability is None:
         return AfxDenoiserStatus(AfxDenoiserState.GPU_UNAVAILABLE, gpu_name)
@@ -50,7 +53,7 @@ def detect_afx_denoiser(config: RuntimeConfig) -> AfxDenoiserStatus:
 
     sdk = config.paths.afxsdk_dir
     folder = Path("features") / _DENOISER
-    model_name = f"models/sm_{sm}/denoiser_48k.trtpkg"
+    model_name = f"models/sm_{sm}/denoiser_{sample_rate // 1000}k.trtpkg"
     model = sdk / folder / model_name
     missing = AfxDenoiserStatus(AfxDenoiserState.DENOISER_MISSING, gpu_name, sm)
     if not afx_packages.feature_ready(sdk, _DENOISER, sm, required=(_DENOISER_LIBRARY, model_name)):

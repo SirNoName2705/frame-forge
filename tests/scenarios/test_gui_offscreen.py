@@ -125,9 +125,15 @@ def test_live_outputs_and_private_sample_transitions(tmp_path, monkeypatch):
         live.set_monitoring.assert_called_once_with(True)
         live.set_enabled.assert_not_called()
         window._afx_mode.setCurrentIndex(window._afx_mode.findData(False))
-        live.configure_processing.assert_called_with(bypass=False, raw_fallback=False)
+        live.configure_processing.assert_called_with(settings=window._settings.afx, raw_fallback=False)
         window.live_raw_fallback.click()
-        live.configure_processing.assert_called_with(bypass=False, raw_fallback=True)
+        live.configure_processing.assert_called_with(settings=window._settings.afx, raw_fallback=True)
+        assert window._settings.afx.sample_rate == 48_000
+        window._afx_rate.setCurrentIndex(window._afx_rate.findData(16_000))
+        assert window._settings.afx.sample_rate == 16_000
+        assert window.settings_store.load().afx == window._settings.afx
+        live.configure_processing.assert_called_with(settings=window._settings.afx, raw_fallback=True)
+        live.set_enabled.assert_not_called()
         window.activate_microphone_button.click()
         live.set_enabled.assert_called_once_with(True)
         activate.assert_not_called()
@@ -2072,6 +2078,10 @@ def test_afx_setup_refreshes_denoiser_readiness_from_disk(tmp_path, monkeypatch)
         assert afx_status.text() == "48 kHz denoiser package ready on disk for the demo"
         assert denoiser.status_label.text() == "Ready on disk"
         assert denoiser.action_button.text() == "Verify Feature"
+        window._afx_rate.setCurrentIndex(window._afx_rate.findData(16_000))
+        assert afx_status.text() == "16 kHz denoiser model or feature files missing"
+        window._afx_rate.setCurrentIndex(window._afx_rate.findData(48_000))
+        assert afx_status.text() == "48 kHz denoiser package ready on disk for the demo"
 
         run_setup(f"rm {model_arg}\nexit 1\n")
         assert panel.status.text().startswith("Setup failed")

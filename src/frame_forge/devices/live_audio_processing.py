@@ -9,17 +9,19 @@ from contextlib import contextmanager
 
 import numpy as np
 
+from frame_forge.afx_settings import AfxSettings
 from frame_forge.config import RuntimeConfig
 from frame_forge.devices.virtual_microphone import BLOCK_BYTES, SAMPLE_RATE
-from frame_forge.effects.afx_denoiser import AfxDenoiserError, AfxDenoiserSession
+from frame_forge.effects.afx_denoiser import AfxDenoiserError
+from frame_forge.effects.afx_pipeline import AfxPipelineSession
 
 
 class LiveDenoiser:
     """Adapt one native 10 ms block at a time to the live PCM transport."""
 
-    def __init__(self, config: RuntimeConfig) -> None:
-        self._session = AfxDenoiserSession(config)
-        if (self._session.input_samples, self._session.output_samples) != (BLOCK_BYTES // 2,) * 2:
+    def __init__(self, config: RuntimeConfig, settings: AfxSettings) -> None:
+        self._session = AfxPipelineSession(config, settings)
+        if self._session.transport_block_samples != (BLOCK_BYTES // 2,) * 2:
             self.close()
             raise AfxDenoiserError("The live denoiser requires 480-sample input and output blocks")
 

@@ -69,8 +69,9 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
     played = []
 
     class SyntheticAfx(AfxDenoiserSession):
-        def __init__(self, config, *, bypass):
-            modes.append(bypass)
+        def __init__(self, config, settings):
+            bypass = settings.bypass
+            modes.append(settings)
             super().__init__(config, bypass=True)
             if not bypass:
                 self.input_samples = 480
@@ -82,7 +83,7 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
         played.append(np.concatenate(list(chunks)))
         return not stop_event.is_set()
 
-    monkeypatch.setattr("frame_forge.afx_demo.AfxDenoiserSession", SyntheticAfx)
+    monkeypatch.setattr("frame_forge.afx_demo.AfxPipelineSession", SyntheticAfx)
     monkeypatch.setattr("frame_forge.afx_demo.play_afx_blocks", play)
 
     def select_video():
@@ -138,13 +139,15 @@ def test_library_sample_is_independently_selectable_for_video_and_audio(tmp_path
 
         select_audio(sample.name)
         assert window._afx_run_label.text() == "Demo idle"
+        window._afx_rate.setCurrentIndex(window._afx_rate.findData(16_000))
         for bypass in (True, False):
             window._afx_mode.setCurrentIndex(window._afx_mode.findData(bypass))
             window._afx_start_button.click()
             wait_for_status("Demo completed")
 
         expected = pcm.astype(np.float32) / np.float32(32_768)
-        assert modes == [True, False]
+        assert [settings.sample_rate for settings in modes] == [16_000, 16_000]
+        assert [settings.bypass for settings in modes] == [True, False]
         np.testing.assert_array_equal(played[0], expected)
         np.testing.assert_array_equal(played[1], expected * np.float32(0.5))
         assert window.controller._sample_path == (sample,)

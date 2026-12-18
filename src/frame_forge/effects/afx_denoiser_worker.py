@@ -8,7 +8,6 @@ import sys
 from contextlib import closing, suppress
 from pathlib import Path
 
-_SAMPLE_RATE = 48000
 _FloatChannels = ctypes.POINTER(ctypes.POINTER(ctypes.c_float))
 _AFX_ERRORS = {
     2: "invalid handle",
@@ -36,7 +35,9 @@ def _check_afx(status: int, operation: str) -> None:
 class _NativeDenoiser:
     def __init__(
         self, gpu_id: int, core_library: Path, feature_library: Path, runtime_lib_dir: Path,
+        sample_rate: int = 48_000,
     ) -> None:
+        self._sample_rate = sample_rate
         self._handle = ctypes.c_void_p()
         cuda = ctypes.CDLL(str(runtime_lib_dir / "libcudart.so.12"))
         cuda.cudaSetDevice.argtypes = [ctypes.c_int]
@@ -78,7 +79,7 @@ class _NativeDenoiser:
             self._core.NvAFX_SetString(self._handle, b"model_path", os.fsencode(model)),
             f"NvAFX_SetString(model_path={model})",
         )
-        for selector, value in ((b"input_sample_rate", _SAMPLE_RATE), (b"num_streams", 1)):
+        for selector, value in ((b"input_sample_rate", self._sample_rate), (b"num_streams", 1)):
             _check_afx(
                 self._core.NvAFX_SetU32(self._handle, selector, value),
                 f"NvAFX_SetU32({selector.decode()}={value})",
@@ -88,9 +89,9 @@ class _NativeDenoiser:
         input_channels = self._get_u32(b"num_input_channels")
         output_channels = self._get_u32(b"num_output_channels")
         output_rate = self._get_u32(b"output_sample_rate")
-        if (input_channels, output_channels, output_rate) != (1, 1, _SAMPLE_RATE):
+        if (input_channels, output_channels, output_rate) != (1, 1, self._sample_rate):
             raise RuntimeError(
-                f"Expected a 48 kHz mono denoiser; SDK reported {input_channels} input channels, "
+                f"Expected a {self._sample_rate} Hz mono denoiser; SDK reported {input_channels} input channels, "
                 f"{output_channels} output channels and {output_rate} Hz output"
             )
         input_samples = self._get_u32(b"num_samples_per_input_frame")
@@ -140,10 +141,11 @@ def _serve(
     feature_library: Path,
     runtime_lib_dir: Path,
     model: Path,
+    sample_rate: int = 48_000,
 ) -> None:
     with connection.makefile("rb") as commands:
         try:
-            with closing(_NativeDenoiser(gpu_id, core_library, feature_library, runtime_lib_dir)) as effect:
+            with closing(_NativeDenoiser(gpu_id, core_library, feature_library, runtime_lib_dir, sample_rate)) as effect:
                 input_samples, output_samples = effect.load(model)
                 _send_response(connection, input_samples=input_samples, output_samples=output_samples)
                 block_bytes = input_samples * ctypes.sizeof(ctypes.c_float)
@@ -167,6 +169,6 @@ def _serve(
 
 
 if __name__ == "__main__":
-    fd, gpu, core, feature, runtime, model_path = sys.argv[1:]
+    fd, gpu, core, feature, runtime, model_path, rate = sys.argv[1:]
     with socket.socket(fileno=int(fd)) as channel:
-        _serve(channel, int(gpu), Path(core), Path(feature), Path(runtime), Path(model_path))
+        _serve(channel, int(gpu), Path(core), Path(feature), Path(runtime), Path(model_path), int(rate))
