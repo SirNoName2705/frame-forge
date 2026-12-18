@@ -33,7 +33,7 @@ from frame_forge.pipeline.sources import (
 )
 from frame_forge.pipeline_spec import VSR_SAME_SIZE_QUALITIES
 from frame_forge.presets import CropRect, EffectsSettings, Preset, V4L2Settings
-from frame_forge.sample_timing import VIDEO_LOOKAHEAD, SampleAudioLink, SampleClock
+from frame_forge.sample_timing import VIDEO_LOOKAHEAD, SampleAudioLink, SampleClock, SampleTransport
 
 log = get_logger("pipeline.controller")
 
@@ -190,6 +190,7 @@ class PipelineController:
         self._source_mode: str = "camera"
         self._sample_path: Path | tuple[Path, ...] = default_sample_path(config.paths.samples_dir)
         self._sample_audio: SampleAudioLink | None = None
+        self.sample_transport = SampleTransport()
         self._pending_source_reload = threading.Event()
         self._active_source: FrameSource | None = None
         self._record_lock = threading.Lock()
@@ -244,7 +245,10 @@ class PipelineController:
             return _describe_sample_path(self._sample_path)
         return self.config.camera_device
 
-    def start_preview(self, source_mode: str | None = None, sample_path: Path | tuple[Path, ...] | None = None) -> None:
+    def start_preview(
+        self, source_mode: str | None = None, sample_path: Path | tuple[Path, ...] | None = None,
+        *, sample_audio: bool = False,
+    ) -> SampleAudioLink | None:
         """Start capture + effect processing loop (local preview) without opening /dev/video10 yet."""
         with self._state_lock:
             prev_mode = self._source_mode
@@ -256,6 +260,9 @@ class PipelineController:
             changed = self._source_mode != prev_mode or self._sample_path != prev_sample
             if changed:
                 self._unlink_sample_audio_unlocked()
+            link = None
+            if sample_audio and self._source_mode == "sample_loop" and (changed or self._sample_audio is None):
+                link = self._link_sample_audio_unlocked(None)
             if self.is_running:
                 if changed:
                     log.info(
@@ -264,9 +271,10 @@ class PipelineController:
                         self._source_mode,
                         self._source_detail_unlocked(),
                     )
+                if changed or link is not None:
                     self._pending_source_reload.set()
                     self._output_pacer.reset()
-                return
+                return link
 
             self._capture_stop.clear()
             self._pending_source_reload.clear()
@@ -281,6 +289,7 @@ class PipelineController:
                 self._preset.name,
                 "on" if self._usb_watchdog_enabled else "off",
             )
+            return link
 
     def activate(self, source_mode: str | None = None, sample_path: Path | tuple[Path, ...] | None = None) -> None:
         """Activate /dev/video10 virtual camera output (opens once, 0 ms interruption until deactivate)."""
@@ -339,7 +348,9 @@ class PipelineController:
         self.effect_chain.close()
         log.info("PipelineController shut down cleanly")
 
-    def set_source(self, source_mode: str, sample_path: Path | tuple[Path, ...] | None = None) -> None:
+    def set_source(
+        self, source_mode: str, sample_path: Path | tuple[Path, ...] | None = None, *, sample_audio: bool = False,
+    ) -> SampleAudioLink | None:
         """Hot-swap input between 'camera' and 'sample_loop' without closing /dev/video10."""
         if source_mode not in {"camera", "sample_loop"}:
             raise ValueError(f"Unsupported source_mode: {source_mode}")
@@ -349,23 +360,34 @@ class PipelineController:
             self._source_mode = source_mode
             if sample_path is not None:
                 self._sample_path = sample_path
+            link = None
+            if sample_audio and source_mode == "sample_loop" and self.is_running:
+                link = self._link_sample_audio_unlocked(None)
             target_detail = self._source_detail_unlocked()
             self._pending_source_reload.set()
             self._output_pacer.reset()
         log.info("Source changed: '%s' -> '%s' (target=%s)", prev_mode, source_mode, target_detail)
+        return link
 
-    def link_sample_audio(self, path: Path) -> SampleAudioLink | None:
-        """Restart the selected video playlist on the same timeline as its AFX track."""
+    def link_sample_audio(self, path: Path | None = None) -> SampleAudioLink | None:
+        """Restart the selected video playlist on the same timeline as its audio."""
         with self._state_lock:
-            playlist = (self._sample_path,) if isinstance(self._sample_path, Path) else self._sample_path
-            if not self.is_running or self._source_mode != "sample_loop" or path not in playlist:
+            if not self.is_running or self._source_mode != "sample_loop":
                 return None
-            self._unlink_sample_audio_unlocked()
-            link = SampleAudioLink(path, playlist)
-            self._sample_audio = link
-            self._pending_source_reload.set()
-            self._output_pacer.reset()
+            link = self._link_sample_audio_unlocked(path)
+            if link is not None:
+                self._pending_source_reload.set()
+                self._output_pacer.reset()
             return link
+
+    def _link_sample_audio_unlocked(self, path: Path | None) -> SampleAudioLink | None:
+        playlist = (self._sample_path,) if isinstance(self._sample_path, Path) else self._sample_path
+        if not playlist or (path is not None and path not in playlist):
+            return None
+        self._unlink_sample_audio_unlocked()
+        link = SampleAudioLink(path, playlist, SampleClock(audible=True, transport=self.sample_transport))
+        self._sample_audio = link
+        return link
 
     def unlink_sample_audio(self, link: SampleAudioLink) -> None:
         with self._state_lock:
@@ -682,7 +704,10 @@ class PipelineController:
                         source = candidate
                         sample_clock = None
                         if isinstance(source, SampleLoopSource):
-                            sample_clock = sample_audio.clock if sample_audio is not None else SampleClock()
+                            sample_clock = (
+                                sample_audio.clock if sample_audio is not None
+                                else SampleClock(transport=self.sample_transport)
+                            )
                             self._output_pacer.set_sample_clock(sample_clock)
                         with self._state_lock:
                             if isinstance(source, LiveCameraSource) and opening_settings != self._v4l2_settings:

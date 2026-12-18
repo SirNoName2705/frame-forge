@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from enum import Enum, auto
+from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from threading import Event, Lock, Thread
 from typing import BinaryIO
@@ -20,6 +21,8 @@ from frame_forge.afx_wav import open_afx_wav
 from frame_forge.config import RuntimeConfig
 from frame_forge.effects.afx_denoiser import AfxDenoiserSession
 from frame_forge.sample_timing import SAMPLE_RATE, SampleAudioLink, clip_duration
+
+_PCM_CACHE_MEMORY = 16 * 1024**2
 
 
 class AfxDemoState(Enum):
@@ -120,43 +123,66 @@ class AfxDemoController:
                     path, bypass=bypass, library_sample=library_sample, stop_event=stop_event,
                 )
             else:
-                self._play_linked(link, bypass=bypass)
-                completed = False
+                completed = self._play_linked(link, bypass=bypass)
         # Publish a terminal state even if the worker hits an unexpected error.
         except Exception as exc:  # noqa: BLE001
             status = AfxDemoStatus(AfxDemoState.FAILED, str(exc) or type(exc).__name__)
         else:
             status = AfxDemoStatus(AfxDemoState.COMPLETED if completed else AfxDemoState.STOPPED)
+        if link is not None and not stop_event.is_set():
+            link.clock.use_video_clock()
         with self._lock:
             self._status = status
 
-    def _play_linked(self, link: SampleAudioLink, *, bypass: bool) -> None:
+    def _play_linked(self, link: SampleAudioLink, *, bypass: bool) -> bool:
         # Prepare fresh PCM at each start, including AFX startup and block-processing latency.
         # The cached waveform restarts at exactly the same sample when the video wraps.
         lengths = []
+        audio_paths = set()
         for path in link.playlist:
             if link.stop.is_set():
-                return
+                return False
             if not path.is_file():
                 raise AfxSampleError(f"Sample video not found: {path}")
             with av.open(str(path)) as clip:
                 length = round(clip_duration(clip) * SAMPLE_RATE)
-                if not clip.streams.video or length <= 0:
-                    raise AfxSampleError(f"Sample has no video timeline: {path.name}")
-                lengths.append(length)
+                lengths.append(length if clip.streams.video else 0)
+                if path == link.audio_path or (
+                    link.audio_path is None and path.suffix.lower() == ".mkv" and clip.streams.audio
+                ):
+                    audio_paths.add(path)
+        if not audio_paths:
+            return True
 
-        length = lengths[link.playlist.index(link.audio_path)]
-        pcm_bytes = length * np.dtype(np.float32).itemsize
-        # Recordings of the maximum built-in duration fit in memory. Long imports can spill to disk.
-        memory_limit = 16 * 1024**2
-        with (
-            SpooledTemporaryFile(max_size=memory_limit) as pcm,
-            open_afx_sample(link.audio_path, stop_event=link.stop, align_pts=True) as chunks,
-        ):
-            if link.stop.is_set():
-                return
-            if pcm_bytes > memory_limit:
+        with SpooledTemporaryFile(max_size=_PCM_CACHE_MEMORY) as pcm:
+            sample_bytes = np.dtype(np.float32).itemsize
+            samples_to_cache = sum(
+                length for path, length in zip(link.playlist, lengths, strict=True) if path in audio_paths
+            )
+            if samples_to_cache * sample_bytes > _PCM_CACHE_MEMORY:
+                # Bound the total memory even when the playlist contains many recordings.
                 pcm.rollover()
+            offsets = {}
+            for path, length in zip(link.playlist, lengths, strict=True):
+                if not length:
+                    raise AfxSampleError(f"Sample has no video timeline: {path.name}")
+                if path in audio_paths and path not in offsets:
+                    offsets[path] = pcm.tell()
+                    self._prepare_track(path, length, pcm, stop_event=link.stop, bypass=bypass)
+                if link.stop.is_set():
+                    return False
+            play_synchronized_blocks(
+                _loop_pcm(link, lengths, pcm, offsets), clock=link.clock, stop_event=link.stop,
+            )
+        return False
+
+    def _prepare_track(
+        self, path: Path, length: int, pcm: BinaryIO, *, stop_event: Event, bypass: bool,
+    ) -> None:
+        end = pcm.tell() + length * np.dtype(np.float32).itemsize
+        with open_afx_sample(path, stop_event=stop_event, align_pts=True) as chunks:
+            if stop_event.is_set():
+                return
             with (
                 AfxDenoiserSession(self._config, bypass=bypass) as session,
                 closing(session.process_blocks(chunks)) as processed,
@@ -166,15 +192,11 @@ class AfxDemoController:
                     count = min(remaining, block.size)
                     pcm.write(block[:count].tobytes())
                     remaining -= count
-                    if link.stop.is_set() or not remaining:
+                    if stop_event.is_set() or not remaining:
                         break
-            if not link.stop.is_set():
-                if pcm.tell() < pcm_bytes:
-                    pcm.seek(pcm_bytes - 1)
-                    pcm.write(b"\0")
-                play_synchronized_blocks(
-                    _loop_pcm(link, lengths, pcm), clock=link.clock, stop_event=link.stop,
-                )
+        if not stop_event.is_set() and pcm.tell() < end:
+            pcm.seek(end - 1)
+            pcm.write(b"\0")
 
     def _play(
         self, path: str | os.PathLike[str], *, bypass: bool, library_sample: bool, stop_event: Event,
@@ -195,19 +217,19 @@ class AfxDemoController:
 
 
 def _loop_pcm(
-    link: SampleAudioLink, lengths: list[int], pcm: BinaryIO,
+    link: SampleAudioLink, lengths: list[int], pcm: BinaryIO, offsets: dict[Path, int],
 ) -> Iterator[NDArray[np.float32]]:
     silence = np.zeros(SAMPLE_RATE // 100, dtype=np.float32)
     while not link.stop.is_set():
         for path, length in zip(link.playlist, lengths, strict=True):
-            has_audio = path == link.audio_path
-            if has_audio:
-                pcm.seek(0)
+            track_offset = offsets.get(path)
+            if track_offset is not None:
+                pcm.seek(track_offset)
             for offset in range(0, length, silence.size):
                 if link.stop.is_set():
                     return
                 count = min(silence.size, length - offset)
-                if has_audio:
+                if track_offset is not None:
                     yield np.frombuffer(pcm.read(count * silence.itemsize), dtype=np.float32)
                 else:
                     yield silence[:count]

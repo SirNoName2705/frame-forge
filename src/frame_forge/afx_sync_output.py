@@ -1,7 +1,9 @@
 """Play synchronized sample PCM using the desktop sink's reported latency."""
 
 import ctypes as c
+from collections import deque
 from collections.abc import Iterable
+from dataclasses import dataclass
 from threading import Event
 from time import monotonic
 
@@ -21,6 +23,15 @@ class _BufferAttr(c.Structure):
         ("maxlength", c.c_uint32), ("tlength", c.c_uint32), ("prebuf", c.c_uint32),
         ("minreq", c.c_uint32), ("fragsize", c.c_uint32),
     ]
+
+
+@dataclass(slots=True)
+class _PlaybackSpan:
+    """Relate sink samples to media samples across a pause filled with silence."""
+
+    output_end: int
+    media_end: int
+    advances: bool
 
 
 def _load_pulse():
@@ -67,21 +78,43 @@ def play_synchronized_blocks(
     try:
         while not stop_event.is_set() and not clock.video_ready.wait(0.02):
             pass
-        written = 0
-        for samples in blocks:
-            if stop_event.is_set():
+        written = media_written = 0
+        spans: deque[_PlaybackSpan] = deque()
+        source = iter(blocks)
+        silence = np.zeros(SAMPLE_RATE // 100, dtype="<f4")
+        while not stop_event.is_set():
+            advances = not clock.transport.paused
+            samples = next(source, None) if advances else silence
+            if samples is None or stop_event.is_set():
                 break
-            pcm = samples.astype("<f4", copy=False).tobytes()
+            output = np.zeros_like(samples) if clock.transport.muted.is_set() else samples
+            pcm = output.astype("<f4", copy=False).tobytes()
             if lib.pa_simple_write(stream, pcm, len(pcm), error_ptr) < 0:
                 raise playback_error("write synchronized sample audio")
             written += samples.size
+            if advances:
+                media_written += samples.size
+            if spans and spans[-1].advances == advances:
+                spans[-1].output_end = written
+                spans[-1].media_end = media_written
+            else:
+                spans.append(_PlaybackSpan(written, media_written, advances))
             before = monotonic()
             latency = lib.pa_simple_get_latency(stream, error_ptr)
             after = monotonic()
             if latency == c.c_uint64(-1).value:
                 raise playback_error("read sample audio latency")
-            submitted = written / SAMPLE_RATE
-            clock.update_audio((before + after) / 2, submitted - latency / 1_000_000, submitted=submitted)
+            output_position = written - latency * SAMPLE_RATE / 1_000_000
+            # The sink may still be playing the preceding span after a pause or resume click.
+            while len(spans) > 1 and output_position >= spans[0].output_end:
+                spans.popleft()
+            span = spans[0]
+            media_position = span.media_end
+            if span.advances:
+                media_position -= max(0.0, span.output_end - output_position)
+            clock.update_audio(
+                (before + after) / 2, media_position / SAMPLE_RATE, submitted=span.media_end / SAMPLE_RATE,
+            )
     finally:
         # Disconnecting immediately drops queued PCM on stop or a clip selection change.
         lib.pa_simple_free(stream)

@@ -90,6 +90,7 @@ from frame_forge.presets import (
     PresetStore,
     V4L2Settings,
 )
+from frame_forge.sample_timing import SampleAudioLink
 from frame_forge.ui.cards import (
     EFFECT_CARD_ORDER,
     BackgroundStudioCard,
@@ -210,10 +211,12 @@ class MainWindow(QMainWindow):
             self.controller.v4l2_controller.inspect()
             self._refresh_camera_fields()
         self.controller.apply_preset(self.preset)
-        self.controller.start_preview(
+        link = self.controller.start_preview(
             source_mode=start_mode,
             sample_path=self._sample_paths if start_mode == "sample_loop" else None,
+            sample_audio=start_mode == "sample_loop",
         )
+        self._set_preview_audio_link(link if start_mode == "sample_loop" else None)
         if auto_activate:
             self._toggle_active(True)
         self._timer = QTimer(self)
@@ -408,6 +411,20 @@ class MainWindow(QMainWindow):
         recording_row.addWidget(self.record_cancel_button)
         recording_row.addStretch(1)
 
+        transport_row = QHBoxLayout()
+        self.sample_pause_button = QPushButton(tr("Pause"))
+        self.sample_pause_button.setCheckable(True)
+        self.sample_pause_button.toggled.connect(self._set_sample_paused)
+        transport_row.addWidget(self.sample_pause_button)
+        self.sample_mute = QCheckBox(tr("Mute sample audio"))
+        self.sample_mute.toggled.connect(self._set_sample_muted)
+        transport_row.addWidget(self.sample_mute)
+        transport_row.addStretch(1)
+        self._sample_audio_status = QLabel()
+        self._sample_audio_status.setTextFormat(Qt.TextFormat.PlainText)
+        self._sample_audio_status.setWordWrap(True)
+        self._sample_audio_status.hide()
+
         self.preview_mode_combo = QComboBox(self._preview)
         self.preview_mode_combo.setAccessibleName(tr("Preview mode"))
         self.preview_mode_combo.setObjectName("forgePreviewMode")
@@ -420,6 +437,7 @@ class MainWindow(QMainWindow):
         tools_row = QHBoxLayout()
         preview_controls.addRow(source_controls, recording_row)
         preview_controls.addRow(self.record_with_mic)
+        preview_controls.addRow(transport_row)
         preview_controls.addRow(tools_row)
         self.edit_crop_button = QPushButton(tr("Edit crop"))
         self.edit_crop_button.setCheckable(True)
@@ -440,6 +458,7 @@ class MainWindow(QMainWindow):
         tools_row.addStretch(1)
 
         preview_pane.addWidget(self.record_status)
+        preview_pane.addWidget(self._sample_audio_status)
         preview_pane.addStretch(1)
         return preview_pane
 
@@ -937,8 +956,9 @@ class MainWindow(QMainWindow):
         self._afx_denoiser_ready = False
         self._afx_uses_sample = False
         self._afx_show_result = False
-        self._afx_link = None
-        self._afx_restart_after_video_change = False
+        self._preview_audio = AfxDemoController(self.config)
+        self._preview_audio_link: SampleAudioLink | None = None
+        self._preview_audio_started = False
         self._afx_demo_timer = QTimer(self)
         self._afx_demo_timer.setInterval(100)
         self._afx_demo_timer.timeout.connect(self._poll_afx_demo)
@@ -974,7 +994,8 @@ class MainWindow(QMainWindow):
         self._afx_mode = QComboBox()
         self._afx_mode.addItem(tr("Noise Removal"), False)
         self._afx_mode.addItem(tr("Bypass"), True)
-        self._afx_mode.currentIndexChanged.connect(self._refresh_afx_demo)
+        self._afx_mode.setCurrentIndex(self._afx_mode.findData(True))
+        self._afx_mode.currentIndexChanged.connect(self._change_afx_mode)
         form.addRow(tr("Mode"), self._afx_mode)
 
         actions = QHBoxLayout()
@@ -1062,16 +1083,11 @@ class MainWindow(QMainWindow):
             if not self._afx_denoiser_ready:
                 return
         self._afx_show_result = True
-        link = self.controller.link_sample_audio(Path(path)) if self._afx_uses_sample else None
-        if self._afx_demo.start(path, bypass=bypass, library_sample=self._afx_uses_sample, link=link):
-            self._afx_link = link
-        elif link is not None:
-            self.controller.unlink_sample_audio(link)
+        self._afx_demo.start(path, bypass=bypass, library_sample=self._afx_uses_sample)
         if self._refresh_afx_demo():
             self._afx_demo_timer.start()
 
     def _stop_afx_demo(self) -> None:
-        self._afx_restart_after_video_change = False
         self._afx_demo.stop()
         self._refresh_afx_demo()
 
@@ -1093,7 +1109,7 @@ class MainWindow(QMainWindow):
             case AfxDemoState.IDLE:
                 message = tr("Demo idle")
             case AfxDemoState.RUNNING:
-                message = tr("Sample audio and video looping…") if self._afx_link else tr("Demo running…")
+                message = tr("Demo running…")
             case AfxDemoState.STOPPING:
                 message = tr("Stopping demo…")
             case AfxDemoState.COMPLETED:
@@ -1110,17 +1126,58 @@ class MainWindow(QMainWindow):
     def _poll_afx_demo(self) -> None:
         active = self._refresh_afx_demo()
         if self._close_pending:
-            if not self.models_setup.running and self._afx_demo.wait(timeout=0):
+            if not self.models_setup.running and self._audio_workers_stopped():
                 self.close()
-        elif not active:
-            if self._afx_link is not None:
-                self.controller.unlink_sample_audio(self._afx_link)
-                self._afx_link = None
-            if self._afx_restart_after_video_change:
-                self._afx_restart_after_video_change = False
-                self._start_afx_demo()
-            if not self._afx_demo.status.active:
+        else:
+            preview_active = self._poll_preview_audio()
+            if not active and not preview_active:
                 self._afx_demo_timer.stop()
+
+    def _audio_workers_stopped(self) -> bool:
+        return self._afx_demo.wait(timeout=0) and self._preview_audio.wait(timeout=0)
+
+    def _set_sample_paused(self, paused: bool) -> None:
+        self.controller.sample_transport.set_paused(paused)
+        self.sample_pause_button.setText(tr("Resume") if paused else tr("Pause"))
+
+    def _set_sample_muted(self, muted: bool) -> None:
+        if muted:
+            self.controller.sample_transport.muted.set()
+        else:
+            self.controller.sample_transport.muted.clear()
+
+    def _change_afx_mode(self) -> None:
+        self._refresh_afx_demo()
+        if self.source_combo.currentData() == "sample_loop":
+            self._set_preview_audio_link(self.controller.link_sample_audio())
+
+    def _set_preview_audio_link(self, link: SampleAudioLink | None) -> None:
+        self._preview_audio_link = link
+        self._preview_audio_started = False
+        self._sample_audio_status.hide()
+        sample_selected = self.source_combo.currentData() == "sample_loop"
+        self.sample_pause_button.setEnabled(sample_selected)
+        self.sample_mute.setEnabled(sample_selected)
+        if self._poll_preview_audio():
+            self._afx_demo_timer.start()
+
+    def _poll_preview_audio(self) -> bool:
+        status = self._preview_audio.status
+        if status.active:
+            return True
+        link = self._preview_audio_link
+        if link is None or link.stop.is_set():
+            return False
+        if not self._preview_audio_started:
+            self._preview_audio_started = True
+            if self._preview_audio.start(link.playlist[0], bypass=bool(self._afx_mode.currentData()), link=link):
+                return True
+            link.clock.use_video_clock()
+            status = self._preview_audio.status
+        if status.state is AfxDemoState.FAILED:
+            self._sample_audio_status.setText(tr("Sample audio unavailable: {error}").format(error=status.error))
+            self._sample_audio_status.show()
+        return False
 
     def _open_afx_setup(self) -> None:
         self.models_setup.refresh_catalog_states()
@@ -1496,6 +1553,7 @@ class MainWindow(QMainWindow):
 
     def _change_source(self, _index: int = 0) -> None:
         mode = self.source_combo.currentData()
+        self.sample_pause_button.setChecked(False)
         if mode == "sample_loop":
             available = self._library()
             selected = tuple(p for p in self._sample_paths if p in available)
@@ -1505,16 +1563,12 @@ class MainWindow(QMainWindow):
                 return
             default = default_sample_path(self.config.paths.samples_dir)
             self._sample_paths = selected or (default if default in available else available[0],)
-            self.controller.set_source(mode, self._sample_paths)
+            self._set_preview_audio_link(self.controller.set_source(mode, self._sample_paths, sample_audio=True))
             self.controller.v4l2_controller.inspect()
             self._refresh_camera_fields()
         else:
             self.controller.set_source(mode)
-        if self._afx_uses_sample and self._afx_demo.status.state is AfxDemoState.RUNNING:
-            audio_path = Path(self._afx_source_path.text())
-            if self._afx_link is not None or (mode == "sample_loop" and audio_path in self._sample_paths):
-                self._afx_restart_after_video_change = True
-                self._afx_demo.stop()
+            self._set_preview_audio_link(None)
 
     def _record_sample(self) -> None:
         if not self.record_button.isEnabled():
@@ -1802,10 +1856,11 @@ class MainWindow(QMainWindow):
         if not self._close_pending:
             self._close_pending = True
             self._stop_afx_demo()
+            self._preview_audio.stop()
         if self.models_setup.running:
             self.tabs.setCurrentWidget(self._models_setup_tab)
             self.models_setup.cancel_setup()
-        if self.models_setup.running or not self._afx_demo.wait(timeout=0):
+        if self.models_setup.running or not self._audio_workers_stopped():
             self._afx_demo_timer.start()
             event.ignore()
             return

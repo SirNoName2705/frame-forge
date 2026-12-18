@@ -1786,7 +1786,7 @@ def test_afx_demo_from_setup_to_bypass_without_cuda(tmp_path, monkeypatch) -> No
         assert not denoiser.action_button.isEnabled()
         window.tabs.setCurrentWidget(audio_effects)
 
-        assert mode.currentData() is False
+        assert mode.currentData() is True
         assert status.text() == "Demo idle"
         assert not start.isEnabled() and not stop.isEnabled()
         mode.setCurrentIndex(mode.findData(True))
