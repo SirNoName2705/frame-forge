@@ -58,6 +58,16 @@ def list_sample_microphones() -> list[Microphone]:
     return microphones
 
 
+def default_microphone_name() -> str:
+    try:
+        result = subprocess.run(
+            ["pactl", "get-default-source"], capture_output=True, text=True, timeout=2, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Cannot query the PipeWire-Pulse default source: {exc}") from exc
+    return result.stdout.strip()
+
+
 def resolve_recording_microphone(source_name: str) -> Microphone:
     if source_name:
         for microphone in list_sample_microphones():
@@ -65,15 +75,10 @@ def resolve_recording_microphone(source_name: str) -> Microphone:
                 return microphone
         raise RuntimeError(f"The selected recording microphone is unavailable: {source_name}")
 
-    try:
-        result = subprocess.run(
-            ["pactl", "get-default-source"], capture_output=True, text=True, timeout=2, check=True,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(f"Cannot query the PipeWire-Pulse default source: {exc}") from exc
+    default_name = default_microphone_name()
     # The system default may be a virtual source, including EasyEffects.
     for source in _pulse_list("sources"):
-        if source["name"] == result.stdout.strip():
+        if source["name"] == default_name:
             return Microphone(source["name"], source["description"], source["index"])
     raise RuntimeError("The PipeWire-Pulse default microphone is unavailable")
 

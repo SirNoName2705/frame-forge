@@ -67,6 +67,7 @@ from frame_forge.devices.audio_hooks import (
     resolve_easyeffects_cmd,
 )
 from frame_forge.devices.camera_controls import CameraControl
+from frame_forge.devices.live_microphone import LiveMicrophone
 from frame_forge.devices.sample_microphone import list_sample_microphones
 from frame_forge.devices.v4l2 import VirtualCameraUnavailableError, list_capture_cameras
 from frame_forge.devices.virtual_microphone import VirtualMicrophone
@@ -162,6 +163,7 @@ class MainWindow(QMainWindow):
         self.store = preset_store
         self.preset = initial_preset.sanitized()
         self._virtual_microphone = VirtualMicrophone()
+        self._live_microphone = LiveMicrophone(self._virtual_microphone, self._settings.microphone_source)
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
         self.controller.set_microphone_source(self._settings.microphone_source)
         self.controller.set_drop_late_generated_frames(self._settings.drop_late_generated_frames)
@@ -226,6 +228,7 @@ class MainWindow(QMainWindow):
         self._timer.start(500)
         if self.internal_live_audio.isChecked():
             self._virtual_microphone.start()
+        self._refresh_live_microphone_status()
 
     @property
     def preview_mode(self) -> str:
@@ -915,6 +918,12 @@ class MainWindow(QMainWindow):
         self.internal_live_audio.setChecked(internal_audio)
         self.internal_live_audio.toggled.connect(self._on_internal_live_audio_changed)
         microphone_form.addRow(self.internal_live_audio)
+        self.live_microphone_button = QCheckBox(tr("Send live microphone"))
+        self.live_microphone_button.toggled.connect(self._live_microphone.set_enabled)
+        microphone_form.addRow(self.live_microphone_button)
+        self.live_microphone_status = QLabel()
+        self.live_microphone_status.setWordWrap(True)
+        microphone_form.addRow(self.live_microphone_status)
         layout.addWidget(microphone)
         devices = ForgeCard("default_audio_devices", tr("System Default Audio Devices"), toggleable=False)
         device_form = self._add_card_form(devices)
@@ -968,7 +977,23 @@ class MainWindow(QMainWindow):
         if enabled:
             self._virtual_microphone.start()
         else:
+            self.live_microphone_button.setChecked(False)
             self._virtual_microphone.close()
+        self._refresh_live_microphone_status()
+
+    def _refresh_live_microphone_status(self) -> None:
+        internal = self.internal_live_audio.isChecked()
+        self.live_microphone_button.setEnabled(internal and self.source_combo.currentData() == "camera")
+        status = self._live_microphone.status
+        if status.reason:
+            label = tr(status.reason)
+        elif status.sending:
+            label = tr("Frame Forge Mic is live")
+        elif internal and not self._virtual_microphone.running:
+            label = tr("Frame Forge Mic is unavailable")
+        else:
+            label = tr("Frame Forge Mic is muted") if internal else ""
+        self.live_microphone_status.setText(label)
 
     def _build_audio_effects_tab(self) -> None:
         self._afx_demo = AfxDemoController(self.config)
@@ -1265,6 +1290,7 @@ class MainWindow(QMainWindow):
         source = self.microphone_source.currentData()
         self._settings = replace(self._settings, microphone_source=source)
         self.settings_store.update(microphone_source=source)
+        self._live_microphone.set_source(source)
         self.controller.set_microphone_source(source)
 
     @staticmethod
@@ -1574,6 +1600,7 @@ class MainWindow(QMainWindow):
         mode = self.source_combo.currentData()
         self.sample_pause_button.setChecked(False)
         if mode == "sample_loop":
+            self.live_microphone_button.setChecked(False)
             available = self._library()
             selected = tuple(p for p in self._sample_paths if p in available)
             if not available:
@@ -1843,6 +1870,7 @@ class MainWindow(QMainWindow):
         self.super_resolution_card.show_scale(width, height)
 
     def _refresh_status(self) -> None:
+        self._refresh_live_microphone_status()
         self._refresh_camera_fields()
         self._update_capabilities()
         self._update_scale()
@@ -1874,6 +1902,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if not self._close_pending:
             self._close_pending = True
+            self._live_microphone.close()
             self._virtual_microphone.close()
             self._stop_afx_demo()
             self._preview_audio.stop()
