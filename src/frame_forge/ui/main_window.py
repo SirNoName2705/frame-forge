@@ -69,6 +69,7 @@ from frame_forge.devices.audio_hooks import (
 from frame_forge.devices.camera_controls import CameraControl
 from frame_forge.devices.sample_microphone import list_sample_microphones
 from frame_forge.devices.v4l2 import VirtualCameraUnavailableError, list_capture_cameras
+from frame_forge.devices.virtual_microphone import VirtualMicrophone
 from frame_forge.effects.base import EffectCapabilities
 from frame_forge.logger import get_logger
 from frame_forge.models_catalog import FEATURE_PACKAGES, is_feature_installed
@@ -160,6 +161,7 @@ class MainWindow(QMainWindow):
         self._reset_window_geometry: QSize | None = None
         self.store = preset_store
         self.preset = initial_preset.sanitized()
+        self._virtual_microphone = VirtualMicrophone()
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
         self.controller.set_microphone_source(self._settings.microphone_source)
         self.controller.set_drop_late_generated_frames(self._settings.drop_late_generated_frames)
@@ -222,6 +224,8 @@ class MainWindow(QMainWindow):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._refresh_status)
         self._timer.start(500)
+        if self.internal_live_audio.isChecked():
+            self._virtual_microphone.start()
 
     @property
     def preview_mode(self) -> str:
@@ -904,6 +908,13 @@ class MainWindow(QMainWindow):
         self.microphone_source.setMinimumContentsLength(12)
         self.microphone_source.currentIndexChanged.connect(self._on_microphone_source_changed)
         microphone_form.addRow(self.microphone_source)
+        self.internal_live_audio = QCheckBox(tr("Use Frame Forge for live audio"))
+        internal_audio = self._settings.internal_live_audio
+        if internal_audio is None:
+            internal_audio = not self.preset.audio_hooks.switch_easyeffects
+        self.internal_live_audio.setChecked(internal_audio)
+        self.internal_live_audio.toggled.connect(self._on_internal_live_audio_changed)
+        microphone_form.addRow(self.internal_live_audio)
         layout.addWidget(microphone)
         devices = ForgeCard("default_audio_devices", tr("System Default Audio Devices"), toggleable=False)
         device_form = self._add_card_form(devices)
@@ -950,6 +961,14 @@ class MainWindow(QMainWindow):
         self._add_navigation_tab(
             self._wrap_scroll(tab), tr("Audio"), "audio-volume-high", QStyle.StandardPixmap.SP_MediaVolume
         )
+
+    def _on_internal_live_audio_changed(self, enabled: bool) -> None:
+        self._settings = replace(self._settings, internal_live_audio=enabled)
+        self.settings_store.update(internal_live_audio=enabled)
+        if enabled:
+            self._virtual_microphone.start()
+        else:
+            self._virtual_microphone.close()
 
     def _build_audio_effects_tab(self) -> None:
         self._afx_demo = AfxDemoController(self.config)
@@ -1855,6 +1874,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if not self._close_pending:
             self._close_pending = True
+            self._virtual_microphone.close()
             self._stop_afx_demo()
             self._preview_audio.stop()
         if self.models_setup.running:

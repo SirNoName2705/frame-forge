@@ -48,6 +48,7 @@ from frame_forge.environments import write_hdri_manifest
 from frame_forge.integrations.polyhaven import PolyHavenHdriOffer
 from frame_forge.pipeline.controller import PipelineController
 from frame_forge.presets import (
+    AudioHookSettings,
     EffectsSettings,
     Preset,
     PresetStore,
@@ -61,6 +62,34 @@ from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.restart_dialog import prompt_restart
 from frame_forge.ui.theme import apply_theme
 from frame_forge.ui.widgets import ForgeSliderRow, ForgeToggle
+
+
+@pytest.mark.parametrize("uses_easyeffects", [False, True])
+def test_virtual_microphone_follows_desktop_audio_mode(tmp_path, monkeypatch, uses_easyeffects):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
+    microphone = Mock()
+    monkeypatch.setattr("frame_forge.ui.main_window.VirtualMicrophone", lambda: microphone)
+    window = MainWindow(
+        config, PresetStore(paths.presets_dir),
+        Preset(audio_hooks=AudioHookSettings(switch_easyeffects=uses_easyeffects)),
+        app_settings=AppSettings(),
+    )
+    try:
+        assert window.internal_live_audio.isChecked() is not uses_easyeffects
+        assert microphone.start.call_count == int(not uses_easyeffects)
+        window.internal_live_audio.setChecked(uses_easyeffects)
+        assert window.settings_store.load().internal_live_audio is uses_easyeffects
+        assert window.ee_enabled.isChecked() is uses_easyeffects
+        assert microphone.start.call_count == 1
+        assert microphone.close.call_count == int(not uses_easyeffects)
+    finally:
+        window.close()
+        app.processEvents()
+    assert microphone.close.call_count == 1 + int(not uses_easyeffects)
 
 
 def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch) -> None:

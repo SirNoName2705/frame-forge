@@ -30,6 +30,7 @@ class AppSettings:
     hide_kaputt: bool = False
     drop_late_generated_frames: bool = True
     microphone_source: str = ""
+    internal_live_audio: bool | None = None
 
     @classmethod
     def from_mapping(cls, raw: object) -> "AppSettings":
@@ -40,6 +41,7 @@ class AppSettings:
         width = raw.get("window_width")
         height = raw.get("window_height")
         microphone = raw.get("microphone_source")
+        internal_audio = raw.get("internal_live_audio")
         return cls(
             send_comparison_to_vcam=raw.get("send_comparison_to_vcam") is True,
             show_unavailable_features=raw.get("show_unavailable_features") is True,
@@ -47,6 +49,7 @@ class AppSettings:
             hide_kaputt=raw.get("hide_kaputt") is True,
             drop_late_generated_frames=raw.get("drop_late_generated_frames") is not False,
             microphone_source=microphone.strip() if isinstance(microphone, str) else "",
+            internal_live_audio=internal_audio if isinstance(internal_audio, bool) else None,
             language=language if isinstance(language, str) and language in SUPPORTED_LANGUAGES else "en",
             theme=theme if theme in THEME_MODES else DEFAULT_THEME,
             window_width=width if type(width) is int and width >= MIN_WINDOW_SIZE[0] else DEFAULT_WINDOW_SIZE[0],
