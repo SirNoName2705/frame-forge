@@ -39,10 +39,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from frame_forge.afx_demo import AfxDemoState, AfxDemoStatus
 from frame_forge.afx_packages import CORE_FILES
 from frame_forge.app_settings import AppSettings, AppSettingsStore
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.audio_hooks import AudioNode
+from frame_forge.devices.live_microphone import LiveMicrophoneStatus
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.environments import write_hdri_manifest
 from frame_forge.integrations.polyhaven import PolyHavenHdriOffer
@@ -80,16 +82,103 @@ def test_virtual_microphone_follows_desktop_audio_mode(tmp_path, monkeypatch, us
     )
     try:
         assert window.internal_live_audio.isChecked() is not uses_easyeffects
+        assert window.ee_card.isHidden() is not uses_easyeffects
         assert microphone.start.call_count == int(not uses_easyeffects)
         window.internal_live_audio.setChecked(uses_easyeffects)
         assert window.settings_store.load().internal_live_audio is uses_easyeffects
         assert window.ee_enabled.isChecked() is uses_easyeffects
+        assert window.ee_card.isHidden() is uses_easyeffects
         assert microphone.start.call_count == 1
         assert microphone.close.call_count == int(not uses_easyeffects)
     finally:
         window.close()
         app.processEvents()
     assert microphone.close.call_count == 1 + int(not uses_easyeffects)
+
+
+def test_live_outputs_and_private_sample_transitions(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.i18n._language", "en")
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
+    output = Mock(running=True)
+    live = Mock(status=LiveMicrophoneStatus())
+    monkeypatch.setattr("frame_forge.ui.main_window.VirtualMicrophone", lambda: output)
+    monkeypatch.setattr("frame_forge.ui.main_window.LiveMicrophone", lambda *_args: live)
+    monkeypatch.setattr(PipelineController, "start_preview", Mock(return_value=None))
+    window = MainWindow(config, PresetStore(paths.presets_dir), Preset(), app_settings=AppSettings())
+    camera = window.controller
+    running = Event()
+    monkeypatch.setattr(PipelineController, "is_active", property(lambda _camera: running.is_set()))
+    activate = Mock(side_effect=lambda **_kw: running.set())
+    deactivate = Mock(side_effect=lambda **_kw: running.clear())
+    monkeypatch.setattr(camera, "activate", activate)
+    monkeypatch.setattr(camera, "deactivate", deactivate)
+    try:
+        assert window.live_microphone_device_status.text() == "Frame Forge Mic is available"
+        assert window.live_microphone_status.text() == "Frame Forge Mic is muted"
+        window.activate_microphone_button.click()
+        live.set_enabled.assert_called_once_with(True)
+        activate.assert_not_called()
+        window.activate_all_button.click()
+        live.set_enabled.assert_called_once_with(True)
+        activate.assert_called_once()
+        window.activate_microphone_button.click()
+        assert camera.is_active
+        live.set_enabled.reset_mock()
+        window.activate_all_button.click()
+        live.set_enabled.assert_called_once_with(True)
+        activate.assert_called_once()
+        window.activate_all_button.click()
+        live.set_enabled.assert_called_with(False)
+        deactivate.assert_called_once_with(stop_preview=False)
+
+        activate.side_effect = RuntimeError("camera setup failed")
+        warning = Mock()
+        monkeypatch.setattr(QMessageBox, "warning", warning)
+        window.activate_all_button.click()
+        warning.assert_called_once()
+        assert not camera.is_active
+        assert window.live_microphone_button.isChecked()
+        live.set_enabled.assert_called_with(True)
+
+        source = window.source_combo
+        clips = [paths.samples_dir / "first.mkv", paths.samples_dir / "second.mkv"]
+        monkeypatch.setattr(window, "_library", lambda: tuple(clips))
+
+        def verify_private_switch(mode, *_args, **_kw):
+            if mode == "sample_loop":
+                live.set_enabled.assert_called_with(False)
+                assert not window.live_microphone_button.isChecked()
+                assert not window.activate_microphone_button.isEnabled()
+
+        switch = Mock(side_effect=verify_private_switch)
+        monkeypatch.setattr(camera, "set_source", switch)
+        source.setCurrentIndex(source.findData("sample_loop"))
+        window._sample_paths = (clips[1],)
+        window._change_source()
+        assert switch.call_count == 2
+        assert not window.activate_all_button.isEnabled()
+        with monkeypatch.context() as sample_playback:
+            playback = Mock(status=AfxDemoStatus(AfxDemoState.FAILED))
+            sample_playback.setattr(window, "_preview_audio", playback)
+            source.setCurrentIndex(source.findData("camera"))
+            assert window.activate_microphone_button.isEnabled()
+            assert not window.activate_microphone_button.isChecked()
+            live.set_enabled.assert_called_with(False)
+        assert window.activate_microphone_button.isEnabled()
+
+        window.activate_microphone_button.click()
+        clips.clear()
+        source.setCurrentIndex(source.findData("sample_loop"))
+        assert source.currentData() == "camera"
+        assert not window.live_microphone_button.isChecked()
+        live.set_enabled.assert_called_with(False)
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_activate_offers_copyable_camera_setup(tmp_path, monkeypatch) -> None:
@@ -538,7 +627,7 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
     try:
         app.processEvents()
         # Startup applies initial preset once and triggers zero accidental V4L2 widget-sync writes
-        controller.apply_preset.assert_called_once_with(fancy)
+        controller.apply_preset.assert_called_once_with(fancy, run_audio_hooks=False)
         controller.update_v4l2.assert_not_called()
         assert not window._v4l2_timer.isActive()
 
@@ -1077,7 +1166,9 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
     )
 
     config = RuntimeConfig(paths=paths, camera_device="auto", width=1920, height=1080, fps=30)
-    window = MainWindow(config, store, preset, controller=controller)
+    window = MainWindow(
+        config, store, preset, controller=controller, app_settings=AppSettings(internal_live_audio=False),
+    )
     try:
         app.processEvents()
         window._refresh_status()

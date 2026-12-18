@@ -214,7 +214,7 @@ class MainWindow(QMainWindow):
         if start_mode == "sample_loop":
             self.controller.v4l2_controller.inspect()
             self._refresh_camera_fields()
-        self.controller.apply_preset(self.preset)
+        self._apply_current_preset()
         link = self.controller.start_preview(
             source_mode=start_mode,
             sample_path=self._sample_paths if start_mode == "sample_loop" else None,
@@ -481,7 +481,9 @@ class MainWindow(QMainWindow):
     def _build_master_bar(self) -> QWidget:
         bar = QFrame()
         bar.setObjectName("forgeMasterBar")
-        row = QHBoxLayout(bar)
+        layout = QVBoxLayout(bar)
+        row = QHBoxLayout()
+        layout.addLayout(row)
         icon = QLabel()
         icon.setPixmap(self.windowIcon().pixmap(24, 24))
         row.addWidget(icon)
@@ -510,14 +512,24 @@ class MainWindow(QMainWindow):
         more.setMenu(menu)
         row.addWidget(more)
         self._reload_presets(self.preset.name)
-        row.addStretch(1)
-
+        outputs = QHBoxLayout()
+        layout.addLayout(outputs)
+        outputs.addStretch(1)
         self.activate_button = QPushButton(tr("Activate Virtual Camera"))
         self.activate_button.setObjectName("forgeActivateCamera")
         self.activate_button.setCheckable(True)
         self.activate_button.setMinimumHeight(44)
         self.activate_button.clicked.connect(lambda: self._toggle_active(not self.controller.is_active))
-        row.addWidget(self.activate_button)
+        outputs.addWidget(self.activate_button)
+        self.activate_microphone_button = QPushButton(tr("Activate Microphone"))
+        self.activate_microphone_button.setCheckable(True)
+        self.activate_microphone_button.setMinimumHeight(44)
+        self.activate_microphone_button.clicked.connect(self._set_live_microphone_permission)
+        outputs.addWidget(self.activate_microphone_button)
+        self.activate_all_button = QPushButton(tr("Activate All"))
+        self.activate_all_button.setMinimumHeight(44)
+        self.activate_all_button.clicked.connect(self._toggle_all_outputs)
+        outputs.addWidget(self.activate_all_button)
         return bar
 
     def _build_settings_tab(self) -> None:
@@ -919,8 +931,11 @@ class MainWindow(QMainWindow):
         self.internal_live_audio.toggled.connect(self._on_internal_live_audio_changed)
         microphone_form.addRow(self.internal_live_audio)
         self.live_microphone_button = QCheckBox(tr("Send live microphone"))
-        self.live_microphone_button.toggled.connect(self._live_microphone.set_enabled)
+        self.live_microphone_button.toggled.connect(self._set_live_microphone_permission)
         microphone_form.addRow(self.live_microphone_button)
+        self.live_microphone_device_status = QLabel()
+        self.live_microphone_device_status.setWordWrap(True)
+        microphone_form.addRow(self.live_microphone_device_status)
         self.live_microphone_status = QLabel()
         self.live_microphone_status.setWordWrap(True)
         microphone_form.addRow(self.live_microphone_status)
@@ -977,23 +992,70 @@ class MainWindow(QMainWindow):
         if enabled:
             self._virtual_microphone.start()
         else:
-            self.live_microphone_button.setChecked(False)
+            self._set_live_microphone_permission(False)
             self._virtual_microphone.close()
+        self._update_audio_visibility()
         self._refresh_live_microphone_status()
+
+    def _can_send_live_microphone(self) -> bool:
+        return (
+            self.internal_live_audio.isChecked()
+            and self.source_combo.currentData() == "camera"
+            and not self._afx_demo.status.active
+            and not self._preview_audio.status.active
+            and not self._close_pending
+        )
+
+    def _set_live_microphone_permission(self, enabled: bool) -> None:
+        enabled = enabled and self._can_send_live_microphone()
+        with QSignalBlocker(self.live_microphone_button):
+            self.live_microphone_button.setChecked(enabled)
+        self._live_microphone.set_enabled(enabled)
+        self._refresh_live_microphone_status()
+
+    def _toggle_all_outputs(self) -> None:
+        if self.controller.is_active and self.live_microphone_button.isChecked():
+            self._set_live_microphone_permission(False)
+            self._toggle_active(False)
+        elif self._can_send_live_microphone():
+            if not self.live_microphone_button.isChecked():
+                self._set_live_microphone_permission(True)
+            if not self.controller.is_active:
+                self._toggle_active(True)
 
     def _refresh_live_microphone_status(self) -> None:
         internal = self.internal_live_audio.isChecked()
-        self.live_microphone_button.setEnabled(internal and self.source_combo.currentData() == "camera")
+        allowed = self._can_send_live_microphone()
+        permitted = self.live_microphone_button.isChecked()
+        self.live_microphone_button.setEnabled(allowed)
         status = self._live_microphone.status
         if status.reason:
             label = tr(status.reason)
         elif status.sending:
             label = tr("Frame Forge Mic is live")
-        elif internal and not self._virtual_microphone.running:
-            label = tr("Frame Forge Mic is unavailable")
+        elif permitted:
+            label = tr("Waiting for microphone")
         else:
             label = tr("Frame Forge Mic is muted") if internal else ""
         self.live_microphone_status.setText(label)
+        self.live_microphone_device_status.setVisible(internal)
+        self.live_microphone_device_status.setText(
+            tr("Frame Forge Mic is available") if self._virtual_microphone.running
+            else tr("Frame Forge Mic is unavailable")
+        )
+        self.activate_microphone_button.setVisible(internal)
+        self.activate_microphone_button.setEnabled(allowed)
+        self.activate_microphone_button.setChecked(permitted)
+        if status.sending:
+            action = tr("● Microphone LIVE")
+        else:
+            action = tr("Stop Microphone") if permitted else tr("Activate Microphone")
+        self.activate_microphone_button.setText(action)
+        self.activate_microphone_button.setToolTip(label)
+        all_requested = permitted and self.controller.is_active
+        self.activate_all_button.setVisible(internal)
+        self.activate_all_button.setEnabled(allowed or all_requested)
+        self.activate_all_button.setText(tr("Deactivate All") if all_requested else tr("Activate All"))
 
     def _build_audio_effects_tab(self) -> None:
         self._afx_demo = AfxDemoController(self.config)
@@ -1126,10 +1188,12 @@ class MainWindow(QMainWindow):
             self._refresh_audio_effects_status()
             if not self._afx_denoiser_ready:
                 return
+        self._set_live_microphone_permission(False)
         self._afx_show_result = True
         self._afx_demo.start(path, bypass=bypass, library_sample=self._afx_uses_sample)
         if self._refresh_afx_demo():
             self._afx_demo_timer.start()
+        self._refresh_live_microphone_status()
 
     def _stop_afx_demo(self) -> None:
         self._afx_demo.stop()
@@ -1413,13 +1477,16 @@ class MainWindow(QMainWindow):
             self.controller.v4l2_controller.inspect()
         self._sync_v4l2_ui()
 
+    def _apply_current_preset(self) -> None:
+        self.controller.apply_preset(self.preset, run_audio_hooks=not self.internal_live_audio.isChecked())
+
     def _load_preset(self, name: str) -> None:
         if not name:
             return
         try:
             self.preset = self.store.load(name)
             self._sync_ui(refresh_audio=False)
-            self.controller.apply_preset(self.preset)
+            self._apply_current_preset()
         except (OSError, ValueError, TypeError) as exc:
             log.warning("Could not load preset %s: %s", name, exc)
 
@@ -1530,14 +1597,16 @@ class MainWindow(QMainWindow):
 
     def _on_audio_hooks_edited(self, *_args: object) -> None:
         self.preset.audio_hooks = self._collect_audio_hooks()
-        if self.preset.audio_hooks.switch_easyeffects or self.preset.audio_hooks.switch_default_devices:
+        if not self.internal_live_audio.isChecked() and (
+            self.preset.audio_hooks.switch_easyeffects or self.preset.audio_hooks.switch_default_devices
+        ):
             apply_audio_hooks(self.preset.audio_hooks)
 
     def _apply_audio_hooks_now(self) -> None:
         self.preset.audio_hooks = self._collect_audio_hooks()
         hooks = replace(
             self.preset.audio_hooks,
-            switch_easyeffects=bool(
+            switch_easyeffects=not self.internal_live_audio.isChecked() and bool(
                 self.preset.audio_hooks.easyeffects_output_preset or self.preset.audio_hooks.easyeffects_input_preset
             ),
             switch_default_devices=bool(
@@ -1600,7 +1669,7 @@ class MainWindow(QMainWindow):
         mode = self.source_combo.currentData()
         self.sample_pause_button.setChecked(False)
         if mode == "sample_loop":
-            self.live_microphone_button.setChecked(False)
+            self._set_live_microphone_permission(False)
             available = self._library()
             selected = tuple(p for p in self._sample_paths if p in available)
             if not available:
@@ -1615,6 +1684,7 @@ class MainWindow(QMainWindow):
         else:
             self.controller.set_source(mode)
             self._set_preview_audio_link(None)
+        self._refresh_live_microphone_status()
 
     def _record_sample(self) -> None:
         if not self.record_button.isEnabled():
@@ -1765,7 +1835,7 @@ class MainWindow(QMainWindow):
             self.store.save(self.preset)
         self._reload_presets(self.preset.name)
         self._sync_ui(refresh_audio=False)
-        self.controller.apply_preset(self.preset)
+        self._apply_current_preset()
 
     def _reload_background_fallback(self) -> None:
         self._update_capabilities(self.controller.reload_background_fallback())
@@ -1791,6 +1861,9 @@ class MainWindow(QMainWindow):
 
     def _update_audio_visibility(self) -> None:
         self._ee_unavailable_note.setVisible(not self._ee_available)
+        if self.internal_live_audio.isChecked():
+            self.ee_card.hide()
+            return
         apply_feature_availability(
             self.ee_card, available=self._ee_available, show_unavailable_debug=self._show_unavailable
         )
