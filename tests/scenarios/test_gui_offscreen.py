@@ -96,6 +96,48 @@ def test_virtual_microphone_follows_desktop_audio_mode(tmp_path, monkeypatch, us
     assert microphone.close.call_count == 1 + int(not uses_easyeffects)
 
 
+def test_live_av_sync_offset_direction_reset_and_persistence(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr("frame_forge.ui.i18n._language", "en")
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
+    preset_store = PresetStore(paths.presets_dir)
+    live = Mock(status=LiveMicrophoneStatus())
+    monkeypatch.setattr("frame_forge.ui.main_window.VirtualMicrophone", Mock(return_value=Mock()))
+    monkeypatch.setattr("frame_forge.ui.main_window.LiveMicrophone", lambda *_args: live)
+
+    window = MainWindow(config, preset_store, Preset(), app_settings=AppSettings())
+    try:
+        slider = window._av_sync_slider
+        assert slider.get_value() == 0
+        slider.set_value(12, emit=True)
+        assert slider._readout.text() == "Video delayed by 120 ms"
+        assert window.controller._video_delay is not None
+        live.set_send_delay.assert_called_with(0)
+        slider.set_value(-12, emit=True)
+        assert slider._readout.text() == "Audio delayed by 120 ms"
+        assert window.controller._video_delay is None
+        live.set_send_delay.assert_called_with(120)
+    finally:
+        window.close()
+        app.processEvents()
+
+    window = MainWindow(config, preset_store, Preset())
+    try:
+        assert window._av_sync_slider.get_value() == -12
+        live.set_send_delay.assert_called_with(120)
+        _find_button(window._audio_effects_tab, "Reset Offset").click()
+        assert window._av_sync_slider.get_value() == 0
+        assert window._av_sync_slider._readout.text() == "0 ms"
+        assert window.settings_store.load().av_sync_offset_ms == 0
+        live.set_send_delay.assert_called_with(0)
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_live_outputs_and_private_sample_transitions(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setattr("frame_forge.ui.i18n._language", "en")

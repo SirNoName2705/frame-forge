@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from collections import deque
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from select import select
@@ -103,6 +104,7 @@ class LiveMicrophone:
         self._monitor = False
         self._processing = AfxSettings()
         self._raw_fallback = False
+        self._send_delay: deque[bytes] | None = None
         self._revision = 0
         self._state = Condition()
         self._status = LiveMicrophoneStatus()
@@ -135,6 +137,15 @@ class LiveMicrophone:
             self._monitor = enabled
             self._invalidate()
             self._start_worker()
+
+    def set_send_delay(self, milliseconds: int) -> None:
+        # Capture and AFX both deliver 10 ms PCM blocks.
+        capacity = milliseconds // 10 + 1
+        with self._state:
+            current = self._send_delay.maxlen if self._send_delay is not None else 1
+            if capacity != current:
+                self._discard_send()
+                self._send_delay = deque(maxlen=capacity) if capacity > 1 else None
 
     def configure_processing(
         self, *, bypass: bool = True, raw_fallback: bool = False, settings: AfxSettings | None = None,
@@ -170,9 +181,23 @@ class LiveMicrophone:
 
     def _invalidate(self) -> None:
         self._revision += 1
-        self._output.discard()
+        self._discard_send()
         self._status = LiveMicrophoneStatus()
         self._state.notify_all()
+
+    def _discard_send(self) -> None:
+        if self._send_delay is not None:
+            self._send_delay.clear()
+        self._output.discard()
+
+    def _submit_live(self, pcm: bytes) -> None:
+        delay = self._send_delay
+        if delay is not None:
+            delay.append(pcm)
+            if len(delay) < delay.maxlen:
+                return  # The virtual microphone supplies silence during warmup.
+            pcm = delay.popleft()
+        self._output.submit(pcm)
 
     def _current(self, revision: int) -> bool:
         return (self._permission or self._monitor) and self._revision == revision
@@ -191,7 +216,7 @@ class LiveMicrophone:
             except (OSError, RuntimeError) as exc:
                 with self._state:
                     if self._current(revision):
-                        self._output.discard()
+                        self._discard_send()
                         self._status = LiveMicrophoneStatus(reason=str(exc))
                         self._state.wait(timeout=ROUTE_CHECK_INTERVAL)
 
@@ -278,7 +303,7 @@ class LiveMicrophone:
                         failure = str(exc)
                         with self._state:
                             if self._current(revision):
-                                self._output.discard()
+                                self._discard_send()
                         processor.close()
                         processor = None
                 usable = not failure or request.raw_fallback
@@ -287,7 +312,9 @@ class LiveMicrophone:
                         return
                     sending = request.send and self._output.running and usable
                     if sending:
-                        self._output.submit(pcm)
+                        self._submit_live(pcm)
+                    elif self._send_delay is not None:
+                        self._send_delay.clear()
                     if monitor_fd is not None and usable:
                         try:
                             os.write(monitor_fd, pcm)

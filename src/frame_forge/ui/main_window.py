@@ -58,6 +58,8 @@ from frame_forge.afx_status import (
     detect_studio_voice,
 )
 from frame_forge.app_settings import (
+    AV_SYNC_LIMIT_MS,
+    AV_SYNC_STEP_MS,
     DEFAULT_WINDOW_SIZE,
     MIN_WINDOW_SIZE,
     AppSettings,
@@ -118,7 +120,7 @@ from frame_forge.ui.models_setup import ModelsSetup
 from frame_forge.ui.preview_widget import PreviewWidget
 from frame_forge.ui.restart_dialog import prompt_restart
 from frame_forge.ui.theme import apply_theme
-from frame_forge.ui.widgets import ForgeCard, apply_feature_availability
+from frame_forge.ui.widgets import ForgeCard, ForgeSliderRow, apply_feature_availability
 
 log = get_logger("ui.main_window")
 
@@ -173,6 +175,7 @@ class MainWindow(QMainWindow):
         self.controller = controller or PipelineController(config=config, initial_preset=self.preset)
         self.controller.set_microphone_source(self._settings.microphone_source)
         self.controller.set_drop_late_generated_frames(self._settings.drop_late_generated_frames)
+        self._apply_av_sync_offset(self._settings.av_sync_offset_ms)
         self._sample_paths: tuple[Path, ...] = ()
         self._editing_crop = False
         self._holding_before = False
@@ -1094,6 +1097,29 @@ class MainWindow(QMainWindow):
         self.activate_all_button.setEnabled(allowed or all_requested)
         self.activate_all_button.setText(tr("Deactivate All") if all_requested else tr("Activate All"))
 
+    @staticmethod
+    def _av_sync_readout(steps: int) -> str:
+        milliseconds = steps * AV_SYNC_STEP_MS
+        if milliseconds > 0:
+            return tr("Video delayed by {ms} ms").format(ms=milliseconds)
+        if milliseconds < 0:
+            return tr("Audio delayed by {ms} ms").format(ms=-milliseconds)
+        return "0 ms"
+
+    def _apply_av_sync_offset(self, milliseconds: int) -> None:
+        if milliseconds > 0:
+            self._live_microphone.set_send_delay(0)
+            self.controller.set_vcam_delay(milliseconds)
+        else:
+            self.controller.set_vcam_delay(0)
+            self._live_microphone.set_send_delay(-milliseconds)
+
+    def _change_av_sync_offset(self, steps: int) -> None:
+        milliseconds = steps * AV_SYNC_STEP_MS
+        self._apply_av_sync_offset(milliseconds)
+        self._settings = replace(self._settings, av_sync_offset_ms=milliseconds)
+        self.settings_store.update(av_sync_offset_ms=milliseconds)
+
     def _build_audio_effects_tab(self) -> None:
         self._afx_demo = AfxDemoController(self.config)
         self._afx_cleanup_ready = False
@@ -1110,6 +1136,18 @@ class MainWindow(QMainWindow):
 
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        live_output = ForgeCard("av_sync", tr("Live Output"), toggleable=False)
+        offset_steps = AV_SYNC_LIMIT_MS // AV_SYNC_STEP_MS
+        self._av_sync_slider = ForgeSliderRow(
+            tr("A/V Sync Offset"), -offset_steps, offset_steps, self._settings.av_sync_offset_ms // AV_SYNC_STEP_MS,
+            formatter=self._av_sync_readout,
+        )
+        self._av_sync_slider.value_changed.connect(self._change_av_sync_offset)
+        live_output.add_widget(self._av_sync_slider)
+        reset_offset = QPushButton(tr("Reset Offset"))
+        reset_offset.clicked.connect(lambda: self._av_sync_slider.set_value(0, emit=True))
+        live_output.add_widget(reset_offset)
+        layout.addWidget(live_output)
         rate_form = QFormLayout()
         self._afx_rate = QComboBox()
         for rate in AFX_SAMPLE_RATES:

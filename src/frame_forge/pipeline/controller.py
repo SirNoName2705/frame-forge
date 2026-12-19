@@ -31,6 +31,7 @@ from frame_forge.pipeline.sources import (
     default_sample_path,
     record_standalone_sample_clip,
 )
+from frame_forge.pipeline.video_delay import VideoDelay
 from frame_forge.pipeline_spec import VSR_SAME_SIZE_QUALITIES
 from frame_forge.presets import CropRect, EffectsSettings, Preset, V4L2Settings
 from frame_forge.sample_timing import VIDEO_LOOKAHEAD, SampleAudioLink, SampleClock, SampleTransport
@@ -120,15 +121,18 @@ class LastGoodFrameBuffer:
         self._before_frame = standby
         self._raw_frame: np.ndarray = standby
         self._seq: int = 0
+        self._generation = -1
         self._updated_at: float = time.monotonic()
 
     def update(
-        self, raw_frame: np.ndarray, processed_frame: np.ndarray, *, before_frame: np.ndarray | None = None
+        self, raw_frame: np.ndarray, processed_frame: np.ndarray, *,
+        before_frame: np.ndarray | None = None, generation: int = -1,
     ) -> int:
         with self._lock:
             self._before_frame = processed_frame if before_frame is None else before_frame
             self._raw_frame = raw_frame
             self._frame = processed_frame
+            self._generation = generation
             self._seq += 1
             self._updated_at = time.monotonic()
             return self._seq
@@ -139,6 +143,12 @@ class LastGoodFrameBuffer:
 
     def comparison_pair(self) -> tuple[np.ndarray, np.ndarray]:
         with self._lock:
+            return self._before_frame, self._frame
+
+    def comparison_for_generation(self, generation: int) -> tuple[np.ndarray, np.ndarray] | None:
+        with self._lock:
+            if self._generation != generation:
+                return None
             return self._before_frame, self._frame
 
     def latest_raw(self) -> np.ndarray:
@@ -186,6 +196,7 @@ class PipelineController:
 
         self._comparison_lock = threading.Lock()
         self._vcam_comparison = ("processed", 0.5)
+        self._video_delay: VideoDelay | None = None
         self._state_lock = threading.Lock()
         self._source_mode: str = "camera"
         self._sample_path: Path | tuple[Path, ...] = default_sample_path(config.paths.samples_dir)
@@ -323,7 +334,10 @@ class PipelineController:
 
     def deactivate(self, stop_preview: bool = False) -> None:
         """Deactivate /dev/video10 output cleanly while optionally keeping GUI preview running."""
-        self.vcam_sink.close()
+        with self._comparison_lock:
+            self.vcam_sink.close()
+            if self._video_delay is not None:
+                self._video_delay.clear()
         if stop_preview:
             self.stop_preview()
         else:
@@ -915,11 +929,11 @@ class PipelineController:
                         if self._output_pacer.fps:
                             self._output_pacer.reset()
                             generation = self._output_pacer.generation
-                        self._publish_processed(output)
+                        self._publish_processed(output, generation)
                 else:
                     self._last_gpu_stage_ms = self.effect_chain.gpu_stage_ms
                     if not vfg_enabled and generation == self._output_pacer.generation:
-                        self._publish_processed(output)
+                        self._publish_processed(output, generation)
                 previous_output = output if vfg_enabled else None
                 previous_generation = generation
                 self._last_process_ms = (time.monotonic() - t0) * 1000
@@ -953,8 +967,14 @@ class PipelineController:
         with self._comparison_lock:
             self._vcam_comparison = (mode, split_ratio)
 
-    def _publish_processed(self, frame: OutputFrame) -> None:
-        self.frame_buffer.update(raw_frame=frame.raw, processed_frame=frame.processed, before_frame=frame.before)
+    def set_vcam_delay(self, milliseconds: int) -> None:
+        with self._comparison_lock:
+            self._video_delay = VideoDelay(milliseconds) if milliseconds > 0 else None
+
+    def _publish_processed(self, frame: OutputFrame, generation: int) -> None:
+        self.frame_buffer.update(
+            raw_frame=frame.raw, processed_frame=frame.processed, before_frame=frame.before, generation=generation,
+        )
         for callback in list(self._preview_callbacks):
             try:
                 callback(frame.processed)
@@ -983,24 +1003,41 @@ class PipelineController:
                 frame, generation = item
                 if generation == self._output_pacer.generation:
                     self._publish_raw(frame.raw)
-                    self._publish_processed(frame)
+                    self._publish_processed(frame, generation)
             if next_tick > now:
                 self._vcam_stop.wait(min(next_tick - now, 0.003) if sample else next_tick - now)
                 continue
             # Keep cadence without trying to write a burst after a stalled tick.
             if now - next_tick >= interval:
                 next_tick = now
+            tick = next_tick
             next_tick += interval
 
             self.vcam_sink.set_frame_rate(fps)
             if not sample and (item := self._output_pacer.take(now)) is not None:
                 frame, generation = item
                 if generation == self._output_pacer.generation:
-                    self._publish_processed(frame)
+                    self._publish_processed(frame, generation)
 
-            with self._comparison_lock:
-                mode, ratio = self._vcam_comparison
-            before, after = self.frame_buffer.comparison_pair()
-            frame = compose_comparison(before, after, mode, ratio)
-            if self.vcam_sink.write_frame(frame):
+            if self._write_virtual_frame(tick, fps):
                 self._frames_written += 1
+
+    def _write_virtual_frame(self, tick: float, fps: float) -> bool:
+        with self._comparison_lock:
+            mode, ratio = self._vcam_comparison
+            delay = self._video_delay
+            if delay is not None:
+                if not self.vcam_sink.is_open:
+                    return False
+                if self._source_mode == "camera":
+                    generation = self._output_pacer.generation
+                    pair = self.frame_buffer.comparison_for_generation(generation)
+                    if pair is None:
+                        delay.clear()
+                        return False
+                    frame = delay.advance(compose_comparison(*pair, mode, ratio), tick, fps, generation)
+                    return frame is not None and self.vcam_sink.write_frame(frame)
+                delay.clear()
+
+        before, after = self.frame_buffer.comparison_pair()
+        return self.vcam_sink.write_frame(compose_comparison(before, after, mode, ratio))

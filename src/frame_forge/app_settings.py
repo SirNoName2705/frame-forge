@@ -17,6 +17,8 @@ from frame_forge.ui.theme import DEFAULT_THEME, THEME_MODES
 log = get_logger("app_settings")
 DEFAULT_WINDOW_SIZE = (1360, 860)
 MIN_WINDOW_SIZE = (640, 480)
+AV_SYNC_LIMIT_MS = 500
+AV_SYNC_STEP_MS = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +35,7 @@ class AppSettings:
     microphone_source: str = ""
     internal_live_audio: bool | None = None
     afx: AfxSettings = field(default_factory=AfxSettings)
+    av_sync_offset_ms: int = 0
 
     @classmethod
     def from_mapping(cls, raw: object) -> "AppSettings":
@@ -44,8 +47,12 @@ class AppSettings:
         height = raw.get("window_height")
         microphone = raw.get("microphone_source")
         internal_audio = raw.get("internal_live_audio")
+        offset = raw.get("av_sync_offset_ms")
         return cls(
             afx=AfxSettings.from_mapping(raw.get("afx")),
+            av_sync_offset_ms=offset if (
+                type(offset) is int and abs(offset) <= AV_SYNC_LIMIT_MS and offset % AV_SYNC_STEP_MS == 0
+            ) else 0,
             send_comparison_to_vcam=raw.get("send_comparison_to_vcam") is True,
             show_unavailable_features=raw.get("show_unavailable_features") is True,
             hide_image_tune=raw.get("hide_image_tune") is True,

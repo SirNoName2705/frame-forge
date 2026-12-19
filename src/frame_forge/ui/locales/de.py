@@ -1,6 +1,11 @@
 """German translations for the desktop interface."""
 
 MESSAGES: dict[str, str] = {
+    "Live Output": "Live-Ausgabe",
+    "A/V Sync Offset": "A/V-Synchronversatz",
+    "Reset Offset": "Versatz zurücksetzen",
+    "Video delayed by {ms} ms": "Video um {ms} ms verzögert",
+    "Audio delayed by {ms} ms": "Audio um {ms} ms verzögert",
     "Monitor live microphone locally": "Live-Mikrofon lokal abhören",
     "Allow raw microphone audio if Noise Removal fails": "Bei Fehler der Rauschunterdrückung Rohsignal erlauben",
     "Local monitor failed: {error}": "Lokales Abhören fehlgeschlagen: {error}",
