@@ -936,10 +936,7 @@ class MainWindow(QMainWindow):
         self.microphone_source.currentIndexChanged.connect(self._on_microphone_source_changed)
         microphone_form.addRow(self.microphone_source)
         self.internal_live_audio = QCheckBox(tr("Use Frame Forge for live audio"))
-        internal_audio = self._settings.internal_live_audio
-        if internal_audio is None:
-            internal_audio = not self.preset.audio_hooks.switch_easyeffects
-        self.internal_live_audio.setChecked(internal_audio)
+        self.internal_live_audio.setChecked(self._settings.internal_live_audio is not False)
         self.internal_live_audio.toggled.connect(self._on_internal_live_audio_changed)
         microphone_form.addRow(self.internal_live_audio)
         self.live_microphone_button = QCheckBox(tr("Send live microphone"))
@@ -964,7 +961,7 @@ class MainWindow(QMainWindow):
         self.ee_card = ForgeCard("easyeffects_presets", tr("EasyEffects Presets"), toggleable=False)
         preset_form = self._add_card_form(self.ee_card)
         self.ee_enabled = QCheckBox(tr("Switch EasyEffects presets"))
-        self.ee_enabled.toggled.connect(self._on_audio_hooks_edited)
+        self.ee_enabled.toggled.connect(self._on_easyeffects_enabled)
         preset_form.addRow(self.ee_enabled)
         self.ee_output = QComboBox()
         self.ee_output.currentTextChanged.connect(self._on_audio_hooks_edited)
@@ -1013,7 +1010,7 @@ class MainWindow(QMainWindow):
         else:
             self._set_live_microphone_permission(False)
             self._virtual_microphone.close()
-        self._update_audio_visibility()
+        self._refresh_easyeffects_choices()
         self._refresh_live_microphone_status()
 
     def _can_send_live_microphone(self) -> bool:
@@ -1517,32 +1514,38 @@ class MainWindow(QMainWindow):
         self.models_setup.subtabs.setCurrentWidget(self.models_setup.afx_tab)
         self.tabs.setCurrentWidget(self._models_setup_tab)
 
-    def _refresh_audio_choices(self) -> None:
-        self._ee_available = not self._in_docker or resolve_easyeffects_cmd() is not None
+    def _easyeffects_enabled(self) -> bool:
+        return not self.internal_live_audio.isChecked() and self.ee_enabled.isChecked()
+
+    def _refresh_easyeffects_choices(self) -> None:
+        enabled = self._easyeffects_enabled()
+        self._ee_available = not enabled or not self._in_docker or resolve_easyeffects_cmd() is not None
         self._update_audio_visibility()
-        raw_out, raw_in = list_easyeffects_presets()
-        output = [clean_easyeffects_preset_name(p) for p in raw_out if clean_easyeffects_preset_name(p)]
-        input_ = [clean_easyeffects_preset_name(p) for p in raw_in if clean_easyeffects_preset_name(p)]
-        sinks, sources = list_pipewire_devices()
+        self.ee_output.setEnabled(enabled)
+        self.ee_input.setEnabled(enabled)
+        raw_out, raw_in = list_easyeffects_presets() if enabled and self._ee_available else ([], [])
         hooks = self.preset.audio_hooks
-
-        sink_names = [n.name for n in sinks]
-        source_names = [n.name for n in sources]
-        cur_sink = clean_pipewire_device_label(hooks.default_audio_sink) if hooks.default_audio_sink else ""
-        cur_source = clean_pipewire_device_label(hooks.default_audio_source) if hooks.default_audio_source else ""
-
         self._fill_combo(
             self.ee_output,
-            output,
+            [name for preset in raw_out if (name := clean_easyeffects_preset_name(preset))],
             clean_easyeffects_preset_name(hooks.easyeffects_output_preset),
             allow_empty=True,
         )
         self._fill_combo(
             self.ee_input,
-            input_,
+            [name for preset in raw_in if (name := clean_easyeffects_preset_name(preset))],
             clean_easyeffects_preset_name(hooks.easyeffects_input_preset),
             allow_empty=True,
         )
+
+    def _refresh_audio_choices(self) -> None:
+        self._refresh_easyeffects_choices()
+        sinks, sources = list_pipewire_devices()
+        hooks = self.preset.audio_hooks
+        sink_names = [n.name for n in sinks]
+        source_names = [n.name for n in sources]
+        cur_sink = clean_pipewire_device_label(hooks.default_audio_sink) if hooks.default_audio_sink else ""
+        cur_source = clean_pipewire_device_label(hooks.default_audio_source) if hooks.default_audio_source else ""
         self._fill_combo(
             self.audio_sink,
             sink_names,
@@ -1638,6 +1641,7 @@ class MainWindow(QMainWindow):
 
     def _sync_audio_ui(self, refresh_choices: bool = False) -> None:
         hooks = self.preset.audio_hooks
+        easyeffects_was_enabled = self._easyeffects_enabled()
         for widget, value in (
             (self.ee_enabled, hooks.switch_easyeffects),
             (self.devices_enabled, hooks.switch_default_devices),
@@ -1648,6 +1652,8 @@ class MainWindow(QMainWindow):
         if refresh_choices:
             self._refresh_audio_choices()
             return
+        if easyeffects_was_enabled != self._easyeffects_enabled():
+            self._refresh_easyeffects_choices()
         for combo, current in (
             (self.ee_output, clean_easyeffects_preset_name(hooks.easyeffects_output_preset)),
             (self.ee_input, clean_easyeffects_preset_name(hooks.easyeffects_input_preset)),
@@ -1703,7 +1709,11 @@ class MainWindow(QMainWindow):
         self._sync_v4l2_ui()
 
     def _apply_current_preset(self) -> None:
-        self.controller.apply_preset(self.preset, run_audio_hooks=not self.internal_live_audio.isChecked())
+        self.controller.apply_preset(
+            self.preset,
+            run_audio_hooks=not self.internal_live_audio.isChecked(),
+            allow_easyeffects=self._easyeffects_enabled(),
+        )
 
     def _load_preset(self, name: str) -> None:
         if not name:
@@ -1820,6 +1830,10 @@ class MainWindow(QMainWindow):
         self.controller.update_v4l2(self.preset.v4l2, force=True)
         self._sync_v4l2_ui()
 
+    def _on_easyeffects_enabled(self) -> None:
+        self._refresh_easyeffects_choices()
+        self._on_audio_hooks_edited()
+
     def _on_audio_hooks_edited(self, *_args: object) -> None:
         self.preset.audio_hooks = self._collect_audio_hooks()
         if not self.internal_live_audio.isChecked() and (
@@ -1831,9 +1845,7 @@ class MainWindow(QMainWindow):
         self.preset.audio_hooks = self._collect_audio_hooks()
         hooks = replace(
             self.preset.audio_hooks,
-            switch_easyeffects=not self.internal_live_audio.isChecked() and bool(
-                self.preset.audio_hooks.easyeffects_output_preset or self.preset.audio_hooks.easyeffects_input_preset
-            ),
+            switch_easyeffects=self._easyeffects_enabled(),
             switch_default_devices=bool(
                 self.preset.audio_hooks.default_audio_sink or self.preset.audio_hooks.default_audio_source
             ),

@@ -522,7 +522,9 @@ class PipelineController:
                 return self.v4l2_controller.apply_settings(clean, force=True)
         return True
 
-    def apply_preset(self, preset: Preset, run_audio_hooks: bool = True) -> None:
+    def apply_preset(
+        self, preset: Preset, run_audio_hooks: bool = True, *, allow_easyeffects: bool = False
+    ) -> None:
         """Apply a complete Preset (Pre-Crop + Effects + V4L2 + optional Audio hooks) in 0 ms."""
         clean = preset.sanitized()
         prev_name = self._preset.name
@@ -536,7 +538,10 @@ class PipelineController:
         else:
             self._v4l2_settings = clean.v4l2
         if run_audio_hooks:
-            apply_audio_hooks(clean.audio_hooks)
+            hooks = clean.audio_hooks
+            if not allow_easyeffects:
+                hooks = replace(hooks, switch_easyeffects=False)
+            apply_audio_hooks(hooks)
         log.info(
             "Applied preset '%s' (previous='%s', source=%s, usb_watchdog=%s, crop=%s, eye_contact=%s, blur=%s[%s], relight=%s, tune=%s, kaputt=%s)",
             clean.name,

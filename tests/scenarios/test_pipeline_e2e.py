@@ -6,14 +6,18 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
 import pytest
 
+from frame_forge import app
+from frame_forge.app_settings import AppSettings, AppSettingsStore
 from frame_forge.config import RuntimeConfig, resolve_paths
+from frame_forge.devices import audio_hooks
 from frame_forge.pipeline import PipelineController
-from frame_forge.presets import CropRect, EffectsSettings, Preset
+from frame_forge.presets import AudioHookSettings, CropRect, EffectsSettings, Preset, PresetStore
 
 
 def _create_synthetic_sample_mp4(path: Path, border_bgr: tuple[int, int, int], center_bgr: tuple[int, int, int]) -> Path:
@@ -29,6 +33,32 @@ def _create_synthetic_sample_mp4(path: Path, border_bgr: tuple[int, int, int], c
         writer.write(frame)
     writer.release()
     return path
+
+
+def test_headless_legacy_audio_preset_does_not_contact_easyeffects(tmp_path, monkeypatch):
+    paths = resolve_paths(local_dir_override=tmp_path / "local")
+    paths.ensure_dirs()
+    preset = Preset(name="Legacy hooks", audio_hooks=AudioHookSettings(
+        switch_easyeffects=True, easyeffects_input_preset="Mic",
+        switch_default_devices=True, default_audio_source="Mic",
+    ))
+    PresetStore(paths.presets_dir).save(preset)
+    AppSettingsStore(paths.config_dir / "app.yaml").save(AppSettings())
+    monkeypatch.setattr(app, "load_runtime_config", lambda: RuntimeConfig(paths=paths))
+    monkeypatch.setattr(app, "ensure_nvidia_runtime_env", Mock())
+    monkeypatch.setattr(app, "preload_eye_contact_session", Mock())
+    monkeypatch.setattr(app, "preload_vfx_studio_session", Mock())
+    monkeypatch.setattr(app.signal, "signal", Mock())
+    monkeypatch.setattr(PipelineController, "start_preview", Mock())
+    monkeypatch.setattr(PipelineController, "update_v4l2", Mock())
+    resolve_easyeffects = Mock(return_value=None)
+    set_default_device = Mock(return_value=True)
+    monkeypatch.setattr(audio_hooks, "resolve_easyeffects_cmd", resolve_easyeffects)
+    monkeypatch.setattr(audio_hooks, "set_default_pipewire_device", set_default_device)
+
+    assert app.main(["--headless", "--duration", "0", "--preset", preset.name]) == 0
+    resolve_easyeffects.assert_not_called()
+    set_default_device.assert_called_once_with("Mic", kind="source")
 
 
 def test_stage1_precrop_and_zero_drop_hot_toggles(tmp_path: Path) -> None:

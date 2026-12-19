@@ -66,8 +66,8 @@ from frame_forge.ui.theme import apply_theme
 from frame_forge.ui.widgets import ForgeSliderRow, ForgeToggle
 
 
-@pytest.mark.parametrize("uses_easyeffects", [False, True])
-def test_virtual_microphone_follows_desktop_audio_mode(tmp_path, monkeypatch, uses_easyeffects):
+@pytest.mark.parametrize("internal_audio", [None, False])
+def test_virtual_microphone_follows_desktop_audio_mode(tmp_path, monkeypatch, internal_audio):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     paths = resolve_paths(local_dir_override=tmp_path / "local")
@@ -75,18 +75,32 @@ def test_virtual_microphone_follows_desktop_audio_mode(tmp_path, monkeypatch, us
     config = RuntimeConfig(paths=paths, camera_device="/dev/nonexistent")
     microphone = Mock()
     monkeypatch.setattr("frame_forge.ui.main_window.VirtualMicrophone", lambda: microphone)
-    window = MainWindow(
-        config, PresetStore(paths.presets_dir),
-        Preset(audio_hooks=AudioHookSettings(switch_easyeffects=uses_easyeffects)),
-        app_settings=AppSettings(),
-    )
+    list_presets = Mock(return_value=([], []))
+    resolve_command = Mock(return_value=None)
+    monkeypatch.setattr("frame_forge.ui.main_window.list_easyeffects_presets", list_presets)
+    monkeypatch.setattr("frame_forge.devices.audio_hooks.resolve_easyeffects_cmd", resolve_command)
+    monkeypatch.setattr("frame_forge.ui.main_window.is_docker_container", lambda: False)
+    store = PresetStore(paths.presets_dir)
+    preset = Preset(audio_hooks=AudioHookSettings(switch_easyeffects=True, easyeffects_input_preset="Mic"))
+    store.save(preset)
+    window = MainWindow(config, store, preset, app_settings=AppSettings(internal_live_audio=internal_audio))
+    uses_easyeffects = internal_audio is False
     try:
         assert window.internal_live_audio.isChecked() is not uses_easyeffects
         assert window.ee_card.isHidden() is not uses_easyeffects
         assert microphone.start.call_count == int(not uses_easyeffects)
+        assert list_presets.call_count == int(uses_easyeffects)
+        assert resolve_command.call_count == int(uses_easyeffects)
+        if not uses_easyeffects:
+            window._load_preset(preset.name)
+            window._refresh_audio_choices()
+            window.apply_audio_button.click()
+            list_presets.assert_not_called()
+            resolve_command.assert_not_called()
+            assert window.ee_input.currentText() == "Mic"
         window.internal_live_audio.setChecked(uses_easyeffects)
         assert window.settings_store.load().internal_live_audio is uses_easyeffects
-        assert window.ee_enabled.isChecked() is uses_easyeffects
+        assert window.ee_enabled.isChecked()
         assert window.ee_card.isHidden() is uses_easyeffects
         assert microphone.start.call_count == 1
         assert microphone.close.call_count == int(not uses_easyeffects)
@@ -697,7 +711,7 @@ def test_preset_startup_sync_and_save_preserves_v4l2_and_exposure_modes(
     try:
         app.processEvents()
         # Startup applies initial preset once and triggers zero accidental V4L2 widget-sync writes
-        controller.apply_preset.assert_called_once_with(fancy, run_audio_hooks=False)
+        controller.apply_preset.assert_called_once_with(fancy, run_audio_hooks=False, allow_easyeffects=False)
         controller.update_v4l2.assert_not_called()
         assert not window._v4l2_timer.isActive()
 
@@ -1251,9 +1265,8 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         window.camera_device_combo.setCurrentIndex(ext_cam_idx)
         controller.set_camera_device.assert_called_once_with("/dev/v4l/by-id/usb-External_Cam-video-index0")
 
-        # EasyEffects and PipeWire combos contain clean names (no '1\t' or '226: ' noise)
-        ee_in_items = [window.ee_input.itemText(i) for i in range(window.ee_input.count())]
-        assert ee_in_items == ["", "STT_clean_input"]
+        # EasyEffects discovery waits for the preset's opt-in.
+        assert not window.ee_input.isEnabled()
         src_items = [window.audio_source.itemText(i) for i in range(window.audio_source.count())]
         assert "Terra HD1080PC Camera Analog Stereo" in src_items
 
@@ -1308,6 +1321,9 @@ def test_lighting_studio_dim_mic_gate_and_live_audio_hooks_roundtrip(
         assert len(applied_hooks) == 1
         assert applied_hooks[-1].default_audio_source == "Terra HD1080PC Camera Analog Stereo"
 
+        window.ee_enabled.setChecked(True)
+        ee_in_items = [window.ee_input.itemText(i) for i in range(window.ee_input.count())]
+        assert ee_in_items == ["", "STT_clean_input"]
         window.ee_input.setCurrentText("STT_clean_input")
         window.apply_audio_button.click()
         assert applied_hooks[-1].switch_easyeffects is True

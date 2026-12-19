@@ -249,7 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     from frame_forge.app_settings import AppSettingsStore
 
     controller = PipelineController(config=cfg, initial_preset=selected_preset)
-    controller.set_microphone_source(AppSettingsStore(cfg.paths.config_dir / "app.yaml").load().microphone_source)
+    app_settings = AppSettingsStore(cfg.paths.config_dir / "app.yaml").load()
+    controller.set_microphone_source(app_settings.microphone_source)
     stop_event = threading.Event()
 
     def _on_signal(_signum: int, _frame: object) -> None:
@@ -261,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         sample_path = args.sample_file or default_sample_path(cfg.paths.samples_dir)
         controller._source_mode = args.source
-        controller.apply_preset(selected_preset, run_audio_hooks=True)
+        controller.apply_preset(selected_preset, allow_easyeffects=app_settings.internal_live_audio is False)
         if args.activate:
             controller.activate(source_mode=args.source, sample_path=sample_path)
         else:
