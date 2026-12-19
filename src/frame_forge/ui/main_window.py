@@ -1392,7 +1392,7 @@ class MainWindow(QMainWindow):
         )
 
     def _set_sample_paused(self, paused: bool) -> None:
-        self.controller.sample_transport.set_paused(paused)
+        self.controller.set_sample_paused(paused)
         self.sample_pause_button.setText(tr("Resume") if paused else tr("Pause"))
 
     def _set_sample_muted(self, muted: bool) -> None:

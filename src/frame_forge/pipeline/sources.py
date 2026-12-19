@@ -335,6 +335,7 @@ class SampleLoopSource:
         self.realtime = realtime
         self.output_fps = float(target_fps or DEFAULT_FPS)
         self.media_time = 0.0
+        self.clip_time = 0.0
         self._clip: av.container.InputContainer | None = None
         self._frames: Iterator[av.VideoFrame] | None = None
         self._clip_start = 0.0
@@ -384,6 +385,7 @@ class SampleLoopSource:
                     else:
                         pts = 0.0 if self._last_pts is None else self._last_pts + self._native_period
                     self._last_pts = pts
+                    self.clip_time = pts
                     self.media_time = self._clip_start + pts
                     result = frame.to_ndarray(format="bgr24")
                     if self.realtime:

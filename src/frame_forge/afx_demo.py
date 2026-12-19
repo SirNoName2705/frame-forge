@@ -21,7 +21,7 @@ from frame_forge.afx_sync_output import play_synchronized_blocks
 from frame_forge.afx_wav import open_afx_wav
 from frame_forge.config import RuntimeConfig
 from frame_forge.effects.afx_pipeline import AfxPipelineSession
-from frame_forge.sample_timing import SAMPLE_RATE, SampleAudioLink, clip_duration
+from frame_forge.sample_timing import MIC_LEVEL_SAMPLES, SAMPLE_RATE, SampleAudioLink, clip_duration
 
 _PCM_CACHE_MEMORY = 16 * 1024**2
 
@@ -182,16 +182,21 @@ class AfxDemoController:
                 # Bound the total memory even when the playlist contains many recordings.
                 pcm.rollover()
             offsets = {}
+            mic_levels = {}
             for path, length in zip(link.playlist, lengths, strict=True):
                 if not length:
                     raise AfxSampleError(f"Sample has no video timeline: {path.name}")
                 if path in audio_paths and path not in offsets:
                     offsets[path] = pcm.tell()
                     self._prepare_track(path, length, pcm, stop_event=link.stop)
+                    if not link.stop.is_set():
+                        pcm.seek(offsets[path])
+                        mic_levels[path] = _read_mic_levels(pcm, length, link.stop)
                 if link.stop.is_set():
                     return False
             if link.stop.is_set():
                 return False
+            link.mic_levels = mic_levels
             with (
                 self._processing_session(processing) as session,
                 closing(session.process_blocks(_loop_pcm(link, lengths, pcm, offsets))) as processed,
@@ -233,6 +238,19 @@ class AfxDemoController:
                 closing(session.process_blocks(chunks)) as processed,
             ):
                 return play_afx_blocks(processed, stop_event=stop_event)
+
+
+def _read_mic_levels(pcm: BinaryIO, length: int, stop: Event) -> tuple[float, ...]:
+    """Measure the cached source PCM before AFX or local output mute."""
+    levels = []
+    for offset in range(0, length, MIC_LEVEL_SAMPLES):
+        if stop.is_set():
+            break
+        count = min(MIC_LEVEL_SAMPLES, length - offset)
+        samples = np.frombuffer(pcm.read(count * np.dtype(np.float32).itemsize), dtype=np.float32)
+        rms = float(np.sqrt(np.mean(np.square(samples))))
+        levels.append(float(20.0 * np.log10(max(rms, 1e-6))))
+    return tuple(levels)
 
 
 def _loop_pcm(

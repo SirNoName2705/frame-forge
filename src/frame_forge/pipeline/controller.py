@@ -260,6 +260,8 @@ class PipelineController:
             changed = self._source_mode != prev_mode or self._sample_path != prev_sample
             if changed:
                 self._unlink_sample_audio_unlocked()
+            if self._source_mode != prev_mode:
+                self._switch_mic_gate_source()
             link = None
             if sample_audio and self._source_mode == "sample_loop" and (changed or self._sample_audio is None):
                 link = self._link_sample_audio_unlocked(None)
@@ -358,6 +360,8 @@ class PipelineController:
             self._unlink_sample_audio_unlocked()
             prev_mode = self._source_mode
             self._source_mode = source_mode
+            if source_mode != prev_mode:
+                self._switch_mic_gate_source()
             if sample_path is not None:
                 self._sample_path = sample_path
             link = None
@@ -400,6 +404,8 @@ class PipelineController:
         if self._sample_audio is not None:
             self._sample_audio.stop.set()
             self._sample_audio = None
+            with self._mic_lock:
+                self._close_mic_gate()
 
     def set_camera_device(self, camera_device: str) -> None:
         """Switch physical V4L2 camera device ('auto' or explicit /dev/... path) without closing /dev/video10."""
@@ -446,11 +452,25 @@ class PipelineController:
             or (clean != previous and self._output_pacer.sample_clock is not None)
         ):
             self._output_pacer.reset()
-        gate_enabled = clean.eye_contact_enabled and clean.eye_contact_mic_gate
+        self._sync_mic_monitor(clean)
+
+    def _sync_mic_monitor(self, settings: EffectsSettings) -> None:
+        gate_enabled = self._source_mode == "camera" and settings.eye_contact_enabled and settings.eye_contact_mic_gate
         if gate_enabled:
             self._mic_monitor.start()
         else:
             self._mic_monitor.stop()
+
+    def _switch_mic_gate_source(self) -> None:
+        with self._mic_lock:
+            self._close_mic_gate()
+        self._sync_mic_monitor(self.effect_chain.get_settings())
+
+    def set_sample_paused(self, paused: bool) -> None:
+        with self._mic_lock:
+            self.sample_transport.set_paused(paused)
+            if paused and self._source_mode == "sample_loop":
+                self._close_mic_gate()
 
     def set_microphone_source(self, source: str) -> None:
         self._mic_monitor.set_target_source(source)
@@ -642,15 +662,45 @@ class PipelineController:
     def _set_mic_level(self, level_db: float) -> None:
         settings = self.effect_chain.get_settings()
         with self._mic_lock:
-            self._mic_level_db = level_db
-            self._effective_eye_alpha, self._mic_speaking = self._mic_gate.update(
-                level_db,
-                time.monotonic(),
-                settings.eye_contact_mic_threshold_db,
-                settings.eye_contact_mic_hold_ms,
-                settings.eye_contact_mic_ramp_ms,
-                settings.eye_contact_alpha,
+            if self._source_mode == "camera":
+                self._update_mic_gate(level_db, time.monotonic(), settings)
+
+    def _update_mic_gate(self, level_db: float, now: float, settings: EffectsSettings) -> float:
+        self._mic_level_db = level_db
+        self._effective_eye_alpha, self._mic_speaking = self._mic_gate.update(
+            level_db, now, settings.eye_contact_mic_threshold_db, settings.eye_contact_mic_hold_ms,
+            settings.eye_contact_mic_ramp_ms, settings.eye_contact_alpha,
+        )
+        return self._effective_eye_alpha
+
+    def _close_mic_gate(self) -> None:
+        self._mic_gate.reset()
+        self._mic_level_db = -100.0
+        self._mic_speaking = False
+        self._effective_eye_alpha = 0.0
+
+    def _eye_gate_alpha(
+        self, effects: EffectsSettings, source: FrameSource, sample_audio: SampleAudioLink | None,
+    ) -> float:
+        with self._mic_lock:
+            if isinstance(source, SampleLoopSource):
+                if self._source_mode != "sample_loop" or sample_audio is not self._sample_audio:
+                    return 0.0
+                level = sample_audio.mic_level_at(source.sample_path, source.clip_time) if sample_audio else None
+                if source.starts_new_clip or level is None:
+                    self._close_mic_gate()
+                if level is None:
+                    return 0.0
+                # SpeakingGate uses zero as the sentinel for a timeline with no speech.
+                return self._update_mic_gate(level, 1.0 + source.media_time, effects)
+            if self._source_mode != "camera":
+                return 0.0
+            alpha = self._mic_gate.value(
+                time.monotonic(), effects.eye_contact_mic_hold_ms,
+                effects.eye_contact_mic_ramp_ms, effects.eye_contact_alpha,
             )
+            self._effective_eye_alpha = alpha
+            return alpha
 
     def _build_source(self) -> FrameSource:
         if self._source_mode == "sample_loop":
@@ -750,8 +800,17 @@ class PipelineController:
                     else:
                         lookahead = (2 / source.output_fps if _frame_generation_settings(settings)[0] else 0)
                     while (
-                        sample_clock.video_ready.is_set()
-                        and sample_pts > max(0.0, sample_clock.position(time.monotonic())) + lookahead
+                        (
+                            (
+                                settings.eye_contact_enabled and settings.eye_contact_mic_gate
+                                and sample_audio is not None and sample_audio.mic_levels is None
+                                and sample_clock.audible and not sample_audio.stop.is_set()
+                            )
+                            or (
+                                sample_clock.video_ready.is_set()
+                                and sample_pts > max(0.0, sample_clock.position(time.monotonic())) + lookahead
+                            )
+                        )
                         and not self._pending_source_reload.is_set()
                         and not self._capture_stop.wait(0.005)
                     ):
@@ -775,12 +834,7 @@ class PipelineController:
                 before = cropped.copy()
                 effects = self.effect_chain.prepare_frame()
                 if effects.eye_contact_mic_gate:
-                    with self._mic_lock:
-                        alpha = self._mic_gate.value(
-                            time.monotonic(), effects.eye_contact_mic_hold_ms,
-                            effects.eye_contact_mic_ramp_ms, effects.eye_contact_alpha,
-                        )
-                        self._effective_eye_alpha = alpha
+                    alpha = self._eye_gate_alpha(effects, source, sample_audio)
                     effects = replace(effects, eye_contact_alpha=alpha)
                 discontinuity = (
                     reset_temporal

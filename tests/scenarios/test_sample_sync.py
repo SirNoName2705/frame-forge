@@ -11,9 +11,11 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from frame_forge.afx_demo import AfxDemoController, AfxDemoState
+from frame_forge.afx_settings import AfxSettings
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.effects.afx_denoiser import AfxDenoiserSession
 from frame_forge.pipeline import PipelineController
+from frame_forge.pipeline.sources import SampleLoopSource
 from frame_forge.presets import EffectsSettings, Preset, PresetStore
 from frame_forge.ui.main_window import MainWindow
 
@@ -152,6 +154,71 @@ def test_25fps_sample_stays_aligned_at_30fps_across_playlist_loops(tmp_path, mon
         controller.shutdown()
 
 
+def test_eye_contact_gate_switches_between_live_mic_and_original_sample(tmp_path, monkeypatch):
+    sample = tmp_path / "voice.mkv"
+    silent = tmp_path / "silent.mkv"
+    write_marked_clip(sample, ramp=True)
+    write_marked_clip(silent, frames=5, audio=False)
+    effects = EffectsSettings(
+        eye_contact_enabled=True, eye_contact_mic_gate=True, eye_contact_mic_ramp_ms=0,
+    )
+    config = RuntimeConfig(resolve_paths(tmp_path), width=64, height=48)
+    controller = PipelineController(config, Preset(effects=effects))
+    monitor = Mock()
+    monkeypatch.setattr(controller, "_mic_monitor", monitor)
+    controller.update_effects(effects)
+    monitor.start.assert_called_once()
+    controller._set_mic_level(-8)
+    assert controller.get_metrics().mic_speaking
+
+    class SilentAfx(AfxDenoiserSession):
+        def __init__(self, config, settings):
+            super().__init__(config, bypass=True)
+            self.input_samples = 480
+
+        def _run_block(self, block):
+            return np.zeros_like(block)
+
+    def play(blocks, **_):
+        for _ in range(20):
+            assert not np.any(next(blocks))
+
+    monkeypatch.setattr("frame_forge.afx_demo.AfxPipelineSession", SilentAfx)
+    monkeypatch.setattr("frame_forge.afx_demo.play_synchronized_blocks", play)
+    controller.set_source("sample_loop", (sample, silent))
+    monitor.stop.assert_called_once()
+    controller._set_mic_level(-8)  # A late callback from the previous source.
+    assert not controller.get_metrics().mic_speaking
+    with controller._state_lock:
+        link = controller._link_sample_audio_unlocked(None)
+    assert link is not None
+    AfxDemoController(config)._play_linked(link, processing=AfxSettings(noise_removal=True))
+    source = SampleLoopSource(link.playlist, realtime=False)
+    source.open()
+    try:
+        while source.clip_time < 0.4:
+            assert source.read() is not None
+        assert controller._eye_gate_alpha(effects, source, link) > 0
+        controller.sample_transport.muted.set()
+        assert controller._eye_gate_alpha(effects, source, link) > 0
+        controller.set_sample_paused(True)
+        assert not controller.get_metrics().mic_speaking
+        assert controller._eye_gate_alpha(effects, source, link) == 0
+        controller.set_sample_paused(False)
+        assert controller._eye_gate_alpha(effects, source, link) > 0
+        while source.sample_path != silent:
+            assert source.read() is not None
+        assert controller._eye_gate_alpha(effects, source, link) == 0
+        controller.set_source("camera")
+        assert monitor.start.call_count == 2
+        assert not controller.get_metrics().mic_speaking
+        controller._set_mic_level(-8)
+        assert controller.get_metrics().mic_speaking
+    finally:
+        source.close()
+        controller.shutdown()
+
+
 def test_preview_sample_audio_transport(tmp_path, monkeypatch):
     monkeypatch.setattr("frame_forge.ui.i18n._language", "en")
     monkeypatch.setattr("frame_forge.ui.main_window.list_capture_cameras", Mock(return_value=[]))
@@ -202,7 +269,7 @@ def test_preview_sample_audio_transport(tmp_path, monkeypatch):
     window = MainWindow(
         RuntimeConfig(paths, camera_device="/dev/nonexistent", width=64, height=48),
         PresetStore(paths.presets_dir),
-        Preset(),
+        Preset(effects=EffectsSettings(eye_contact_enabled=True, eye_contact_mic_gate=True)),
         initial_source="sample_loop",
         initial_sample_path=sample,
     )
@@ -212,6 +279,7 @@ def test_preview_sample_audio_transport(tmp_path, monkeypatch):
         assert not window.sample_mute.isChecked()
         assert not window._afx_noise_removal.isChecked()
         wait_until(lambda: any(written))
+        assert window.controller.get_metrics().mic_speaking
         link = window._preview_audio_link
         assert link is not None
         before_mute = written[-1]
@@ -221,12 +289,14 @@ def test_preview_sample_audio_transport(tmp_path, monkeypatch):
         wait_until(lambda: len(written) >= offset + 5 and link.clock.position(monotonic()) > start + 0.05)
         # A block already being submitted when the checkbox changed can finish.
         assert all(sample == 0 for sample in written[offset + 1:])
+        assert window.controller.get_metrics().mic_speaking
         window.sample_mute.click()
         wait_until(lambda: written[-1] > before_mute)
         assert window._preview_audio_link is link and modes == [True]
 
         window.sample_pause_button.click()
         assert window.sample_pause_button.text() == "Resume"
+        assert not window.controller.get_metrics().mic_speaking
         offset = len(written)
         wait_until(lambda: len(written) >= offset + 5)
         paused = link.clock.position(monotonic())

@@ -20,6 +20,9 @@ class SpeakingGate:
     """Threshold, hold and linear alpha ramp, isolated from audio capture."""
 
     def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
         self._last_speech = 0.0
         self._alpha = 0.0
         self._last_update = 0.0

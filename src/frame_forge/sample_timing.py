@@ -8,6 +8,7 @@ from time import monotonic
 import av
 
 SAMPLE_RATE = 48_000
+MIC_LEVEL_SAMPLES = SAMPLE_RATE // 10
 # Decode and process the next video frames before their presentation time.
 VIDEO_LOOKAHEAD = 0.16
 
@@ -97,3 +98,11 @@ class SampleAudioLink:
     playlist: tuple[Path, ...]
     clock: SampleClock = field(default_factory=lambda: SampleClock(audible=True))
     stop: Event = field(default_factory=Event)
+    mic_levels: dict[Path, tuple[float, ...]] | None = None
+
+    def mic_level_at(self, path: Path, clip_time: float) -> float | None:
+        if self.mic_levels is None or self.stop.is_set() or not self.clock.audible or self.clock.transport.paused:
+            return None
+        levels = self.mic_levels.get(path, ())
+        index = round(clip_time * SAMPLE_RATE) // MIC_LEVEL_SAMPLES
+        return levels[index] if 0 <= index < len(levels) else None
