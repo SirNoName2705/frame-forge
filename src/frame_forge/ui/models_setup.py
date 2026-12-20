@@ -363,6 +363,7 @@ class ModelsSetup(QWidget):
 
         # 4 Reusable Sub-Tabs
         self.subtabs = QTabWidget(self)
+        self.subtabs.tabBar().setObjectName("forgeModelTabs")
         self.subtabs.tabBar().setProperty("forgeCompactTabs", True)
         self.subtabs.setUsesScrollButtons(True)
         self.subtabs.setElideMode(Qt.TextElideMode.ElideNone)

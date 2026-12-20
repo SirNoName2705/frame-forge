@@ -351,6 +351,7 @@ class MainWindow(QMainWindow):
 
         self.tabs = _SidebarTabs()
         self.tabs.setObjectName("forgeNavigation")
+        self.tabs.setDocumentMode(True)
         self.tabs.tabBar().setProperty("forgeCompactTabs", True)
         self.tabs.setMinimumWidth(430)
         self.tabs.setElideMode(Qt.TextElideMode.ElideNone)

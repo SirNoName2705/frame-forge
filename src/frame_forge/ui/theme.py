@@ -18,6 +18,7 @@ QTabBar[forgeCompactTabs="true"]::tab {
     border-radius: 4px;
     padding: 5px 2px;
 }
+QTabBar#forgeModelTabs::tab { font-size: 11px; padding: 5px 3px; }
 QTabBar[forgeCompactTabs="true"]::tab:hover,
 QTabBar[forgeCompactTabs="true"]::tab:selected {
     background: palette(button);
