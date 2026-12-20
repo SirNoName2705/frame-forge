@@ -150,14 +150,16 @@ class SdkCoreCardWidget(QGroupBox):
     ) -> None:
         super().__init__(parent)
         self.spec = spec
-        self._base_title = f"{tr(spec.title)} ({spec.version})"
-        self.setTitle(self._base_title)
+        self.setTitle(f"{tr(spec.title)} ({spec.version})")
 
         form = QFormLayout(self)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.status_label = _label()
         form.addRow(tr("Status:"), self.status_label)
         form.addRow(tr("Package:"), _label(tr(spec.approx_size_label)))
+        self.gpu_label = _label()
+        form.addRow("GPU:", self.gpu_label)
+        form.setRowVisible(self.gpu_label, False)
 
         self.recommended_button: QPushButton | None = None
         if spec.pipeline_integrated:
@@ -185,10 +187,9 @@ class SdkCoreCardWidget(QGroupBox):
         can_run: bool,
         busy: bool,
     ) -> None:
-        if gpu_name and supported_gpu:
-            self.setTitle(f"{self._base_title} · {gpu_name}")
-        else:
-            self.setTitle(self._base_title)
+        self.gpu_label.setText(gpu_name if supported_gpu else "")
+        form = self.layout()
+        form.setRowVisible(self.gpu_label, bool(gpu_name and supported_gpu))
 
         if runtime_summary:
             self.status_label.setText(runtime_summary)

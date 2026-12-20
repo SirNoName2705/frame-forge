@@ -1805,8 +1805,8 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
             edit.echoMode() == QLineEdit.EchoMode.Password
             for edit in panel.findChildren(QLineEdit)
         )
-        assert "Test RTX" in panel.vfx_tab.core_card.title()
-        assert "Test RTX" in panel.ar_tab.core_card.title()
+        assert panel.vfx_tab.core_card.gpu_label.text() == "Test RTX"
+        assert panel.ar_tab.core_card.gpu_label.text() == "Test RTX"
         assert panel.vfx_tab.core_card.status_label.text() == missing
         assert panel.ar_tab.core_card.status_label.text() == missing
         assert panel.afx_tab.core_card.status_label.text() == missing

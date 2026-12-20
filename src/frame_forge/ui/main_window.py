@@ -21,7 +21,7 @@ from PySide6.QtCore import (
     QTranslator,
     Signal,
 )
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QShowEvent
+from PySide6.QtGui import QGuiApplication, QIcon, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -43,7 +43,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
-    QStyle,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -353,17 +352,13 @@ class MainWindow(QMainWindow):
         self.tabs = _SidebarTabs()
         self.tabs.setObjectName("forgeNavigation")
         self.tabs.tabBar().setProperty("forgeCompactTabs", True)
-        self.tabs.setIconSize(QSize(12, 12))
         self.tabs.setMinimumWidth(430)
         self.tabs.setElideMode(Qt.TextElideMode.ElideNone)
-        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setUsesScrollButtons(False)
         self.tabs.tabBar().setExpanding(True)
         body.addWidget(self.tabs)
         self._effects_tab = self._wrap_scroll(self._build_effects_tab())
-        self._add_navigation_tab(
-            self._effects_tab, tr("Effects"), "applications-graphics",
-            QStyle.StandardPixmap.SP_FileDialogDetailedView,
-        )
+        self._add_navigation_tab(self._effects_tab, tr("Effects"))
         self._build_camera_tab()
         self._in_docker = is_docker_container()
         self._build_audio_tab()
@@ -376,9 +371,7 @@ class MainWindow(QMainWindow):
         self.models_setup.setup_stopped.connect(self._refresh_audio_effects_status)
         self.ngc_key_changed.connect(self.models_setup.refresh_ngc_key_status)
         self._models_setup_tab = self._wrap_scroll(self.models_setup)
-        self._add_navigation_tab(
-            self._models_setup_tab, tr("Setup"), "system-software-install", QStyle.StandardPixmap.SP_DialogOpenButton
-        )
+        self._add_navigation_tab(self._models_setup_tab, tr("Setup"))
         self.tabs.setTabVisible(self.tabs.indexOf(self._models_setup_tab), not self._in_docker)
         self._build_settings_tab()
         self.tabs.currentChanged.connect(self._on_navigation_changed)
@@ -484,21 +477,8 @@ class MainWindow(QMainWindow):
         preview_pane.addStretch(1)
         return preview_pane
 
-    def _add_navigation_tab(
-        self, page: QWidget, label: UiText, icon_name: str, fallback: QStyle.StandardPixmap
-    ) -> None:
-        icon = QIcon.fromTheme(icon_name)
-        if icon.isNull():
-            icon = self.style().standardIcon(fallback)
-        # Keep the platform's recognizable symbols with the same monochrome treatment.
-        pixmap = icon.pixmap(self.tabs.iconSize(), self.devicePixelRatioF())
-        if not pixmap.isNull():
-            painter = QPainter(pixmap)
-            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
-            painter.fillRect(pixmap.rect(), QColor("#858D9A"))
-            painter.end()
-            icon = QIcon(pixmap)
-        index = self.tabs.addTab(page, icon, label)
+    def _add_navigation_tab(self, page: QWidget, label: UiText) -> None:
+        index = self.tabs.addTab(page, label)
         self.tabs.setTabToolTip(index, label)
 
     def _build_master_bar(self) -> QWidget:
@@ -677,9 +657,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(storage)
         layout.addStretch()
         self._settings_tab = self._wrap_scroll(tab)
-        self._add_navigation_tab(
-            self._settings_tab, tr("Settings"), "preferences-system", QStyle.StandardPixmap.SP_FileDialogContentsView
-        )
+        self._add_navigation_tab(self._settings_tab, tr("Settings"))
 
     def open_ngc_key_settings(self) -> None:
         self.tabs.setCurrentWidget(self._settings_tab)
@@ -901,9 +879,7 @@ class MainWindow(QMainWindow):
         controls_card.add_widget(self.profile_30fps_button)
         layout.addWidget(controls_card)
         layout.addStretch()
-        self._add_navigation_tab(
-            self._wrap_scroll(tab), tr("Camera"), "camera-video", QStyle.StandardPixmap.SP_ComputerIcon
-        )
+        self._add_navigation_tab(self._wrap_scroll(tab), tr("Camera"))
 
     def _build_camera_fields(self, specs: dict[str, CameraControl] | None) -> None:
         while self._camera_fields.rowCount():
@@ -1017,9 +993,7 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self.apply_audio_button)
         layout.addLayout(btn_row)
         layout.addStretch()
-        self._add_navigation_tab(
-            self._wrap_scroll(tab), tr("Audio"), "audio-volume-high", QStyle.StandardPixmap.SP_MediaVolume
-        )
+        self._add_navigation_tab(self._wrap_scroll(tab), tr("Audio"))
 
     def _on_internal_live_audio_changed(self, enabled: bool) -> None:
         self._settings = replace(self._settings, internal_live_audio=enabled)
@@ -1265,10 +1239,7 @@ class MainWindow(QMainWindow):
 
         layout.addStretch()
         self._audio_effects_tab = self._wrap_scroll(tab)
-        self._add_navigation_tab(
-            self._audio_effects_tab, tr("Audio Effects"), "audio-input-microphone",
-            QStyle.StandardPixmap.SP_MediaVolume,
-        )
+        self._add_navigation_tab(self._audio_effects_tab, tr("Audio Effects"))
 
     def _on_navigation_changed(self, index: int) -> None:
         if self.tabs.widget(index) == self._audio_effects_tab:
