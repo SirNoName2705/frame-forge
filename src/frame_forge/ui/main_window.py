@@ -822,11 +822,19 @@ class MainWindow(QMainWindow):
         }
         self._effect_sections = []
         for title, card_ids in EFFECT_CARD_ORDER:
+            section = QWidget()
+            section_row = QHBoxLayout(section)
+            section_row.setContentsMargins(0, 0, 0, 0)
             heading = QLabel(tr(title))
             heading.setObjectName("forgeEffectSection")
-            layout.addWidget(heading)
+            section_row.addWidget(heading)
+            rule = QFrame()
+            rule.setObjectName("forgeEffectSectionRule")
+            rule.setFixedHeight(1)
+            section_row.addWidget(rule, 1)
+            layout.addWidget(section)
             cards = [self.effect_cards[card_id] for card_id in card_ids]
-            self._effect_sections.append((heading, cards))
+            self._effect_sections.append((section, cards))
             for card in cards:
                 layout.addWidget(card)
                 if isinstance(card, EffectCard):
@@ -1667,6 +1675,8 @@ class MainWindow(QMainWindow):
 
     def _sync_ui(self, refresh_audio: bool = False) -> None:
         self._sync_effect_cards()
+        for card in self.effect_cards.values():
+            card.set_expanded(False)
         with QSignalBlocker(self.watchdog):
             self.watchdog.setChecked(self.preset.usb_auto_reconnect)
         self._sync_crop_ui()
@@ -2164,9 +2174,9 @@ class MainWindow(QMainWindow):
         self.effect_cards["image_tune"].setVisible(not self._settings.hide_image_tune)
         self.effect_cards["kaputt"].setVisible(not self._settings.hide_kaputt)
         any_visible = False
-        for heading, cards in self._effect_sections:
+        for section, cards in self._effect_sections:
             visible = any(not card.isHidden() for card in cards)
-            heading.setVisible(visible)
+            section.setVisible(visible)
             any_visible |= visible
         self.tabs.setTabVisible(self.tabs.indexOf(self._effects_tab), any_visible)
 

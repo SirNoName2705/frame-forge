@@ -2,9 +2,10 @@
 
 from collections.abc import Callable, Iterable
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QPainter, QPaintEvent, QPalette, QPen
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -38,7 +39,7 @@ def _set_backend_wired(widget: QWidget, wired: bool) -> None:
     widget.update()
 
 
-class ForgeToggle(QPushButton):
+class ForgeToggle(QCheckBox):
     active_changed = Signal(bool)
 
     def __init__(
@@ -50,9 +51,11 @@ class ForgeToggle(QPushButton):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._label = label
-        self.setProperty("forgeToggle", True)
-        self.setCheckable(True)
+        self._pill = label is None
+        if self._pill:
+            self.setFixedSize(36, 20)
+        else:
+            self.setText(label)
         self.toggled.connect(self._on_toggled)
         self.set_active(active)
         self.set_backend_wired(backend_wired)
@@ -66,18 +69,43 @@ class ForgeToggle(QPushButton):
         else:
             with QSignalBlocker(self):
                 self.setChecked(on)
-        self._update_text()
+        self.update()
 
     def set_backend_wired(self, wired: bool) -> None:
         _set_backend_wired(self, wired)
 
     def _on_toggled(self, on: bool) -> None:
-        self._update_text()
         self.active_changed.emit(on)
 
-    def _update_text(self) -> None:
-        state = tr("On") if self.is_active() else tr("Off")
-        self.setText(self._label if self._label is not None else state)
+    def hitButton(self, pos: QPoint) -> bool:
+        if self._pill:
+            return self.rect().contains(pos)
+        return super().hitButton(pos)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if not self._pill:
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        palette = self.palette()
+        accent = palette.color(QPalette.ColorRole.Accent)
+        track = accent if self.isChecked() else palette.color(QPalette.ColorRole.Mid)
+        if not self.isEnabled():
+            painter.setOpacity(0.55)
+        if self.isDown():
+            track = track.darker(125)
+        outline = QPen(Qt.PenStyle.NoPen)
+        if self.property("forgeUnwired"):
+            outline = QPen(QColor("#D946EF"))
+        elif self.hasFocus() or self.underMouse():
+            outline = QPen(palette.color(QPalette.ColorRole.WindowText))
+        painter.setPen(outline)
+        painter.setBrush(track)
+        painter.drawRoundedRect(QRectF(1, 1, 34, 18), 9, 9)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(palette.color(QPalette.ColorRole.BrightText))
+        painter.drawEllipse(QRectF(19 if self.isChecked() else 3, 3, 14, 14))
 
 
 class ForgeSliderRow(QFrame):
@@ -97,14 +125,20 @@ class ForgeSliderRow(QFrame):
         super().__init__(parent)
         self._formatter = formatter or str
         self._slider = QSlider(Qt.Orientation.Horizontal)
+        self._slider.setProperty("forgeSlider", True)
         self._slider.setRange(minimum, maximum)
         title = QLabel(label)
         title.setBuddy(self._slider)
         self._readout = QLabel()
-        layout = QHBoxLayout(self)
-        layout.addWidget(title)
-        layout.addWidget(self._slider, 1)
-        layout.addWidget(self._readout)
+        self._readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        caption = QHBoxLayout()
+        caption.addWidget(title, 1)
+        caption.addWidget(self._readout)
+        layout.addLayout(caption)
+        layout.addWidget(self._slider)
         self._slider.valueChanged.connect(self._on_value_changed)
         self.set_value(value)
         self.set_backend_wired(backend_wired)
@@ -261,8 +295,10 @@ class ForgeCard(QFrame):
         self._advanced_title = advanced_title
         self._advanced: ForgeCard | None = None
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 6, 8, 6)
         header_layout = QHBoxLayout()
         self._header = QToolButton()
+        self._header.setProperty("forgeCardHeader", True)
         self._header.setText(title)
         self._header.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -280,7 +316,7 @@ class ForgeCard(QFrame):
         self._body_layout = QVBoxLayout(self._body)
         self._body_layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._body)
-        self.set_expanded(self.is_active())
+        self.set_expanded(not toggleable)
         self.set_backend_wired(backend_wired)
 
     def add_widget(self, widget: QWidget) -> None:
@@ -308,7 +344,6 @@ class ForgeCard(QFrame):
         if self.is_active() == on:
             return
         self._toggle.set_active(on)
-        self.set_expanded(on)
         if emit:
             self.active_changed.emit(on)
 

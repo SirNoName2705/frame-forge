@@ -13,6 +13,18 @@ _CHECKMARK_PATH = Path(__file__).resolve().parents[1] / "assets" / "checkbox-che
 
 _WIDGET_STYLE = """
 *[forgeUnwired="true"] { border: 1px solid #D946EF; border-radius: 4px; }
+QToolButton[forgeCardHeader="true"] {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 2px;
+}
+QToolButton[forgeCardHeader="true"]:hover { background: palette(alternate-base); }
+QToolButton[forgeCardHeader="true"]:focus { border-color: palette(mid); }
+QFrame#forgeEffectSectionRule {
+    background: palette(mid);
+    border: none;
+}
 """
 
 _FORGE_STYLE = """
@@ -41,21 +53,32 @@ QTabWidget#forgeNavigation QTabBar::tab:selected {
     border-bottom: 2px solid #EA580C;
 }
 QFrame[forgeCard="true"] {
-    background: #1C1D22;
-    border: 1px solid #393D45;
-    border-radius: 4px;
+    background: #191A1E;
+    border: 1px solid #2F333B;
+    border-radius: 8px;
 }
 QFrame[forgeCard="true"][forgeUnwired="true"] { border-color: #D946EF; }
-QPushButton[forgeToggle="true"] {
-    border: 1px solid #7D8592;
-    border-radius: 4px;
-    color: #AEB4BF;
-    padding: 3px 12px;
+QFrame#forgeEffectSectionRule { background: #2F333B; }
+QLabel#forgeEffectSection { color: #AEB4BF; }
+QSlider[forgeSlider="true"]::groove:horizontal {
+    background: #30343B;
+    height: 4px;
+    border-radius: 2px;
 }
-QPushButton[forgeToggle="true"]:checked { border-color: #EA580C; color: #FFAD85; }
-QPushButton[forgeToggle="true"][forgeUnwired="true"] { border-color: #D946EF; }
-QPushButton[forgeToggle="true"]:focus { background: #30343B; }
-QPushButton[forgeToggle="true"]:disabled { color: #7D8592; }
+QSlider[forgeSlider="true"]::sub-page:horizontal {
+    background: #EA580C;
+    border-radius: 2px;
+}
+QSlider[forgeSlider="true"]::sub-page:horizontal:disabled { background: #535862; }
+QSlider[forgeSlider="true"]::handle:horizontal {
+    background: #B5BAC4;
+    border: 1px solid #666C76;
+    border-radius: 4px;
+    width: 8px;
+    margin: -3px 0;
+}
+QSlider[forgeSlider="true"]::handle:horizontal:focus { border-color: #FFAD85; }
+QSlider[forgeSlider="true"]::handle:horizontal:disabled { background: #666C76; }
 QCheckBox::indicator {
     width: 14px;
     height: 14px;
