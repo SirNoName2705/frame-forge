@@ -12,6 +12,18 @@ DEFAULT_THEME = "forge"
 _CHECKMARK_PATH = Path(__file__).resolve().parents[1] / "assets" / "checkbox-check.svg"
 
 _WIDGET_STYLE = """
+QTabBar[forgeCompactTabs="true"]::tab {
+    background: palette(alternate-base);
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 5px 2px;
+}
+QTabBar[forgeCompactTabs="true"]::tab:hover,
+QTabBar[forgeCompactTabs="true"]::tab:selected {
+    background: palette(button);
+}
+QTabBar[forgeCompactTabs="true"]::tab:selected { border-bottom-color: palette(highlight); }
+QTabBar[forgeCompactTabs="true"]::tab:focus { border-color: palette(highlight); }
 *[forgeUnwired="true"] { border: 1px solid #D946EF; border-radius: 4px; }
 QToolButton[forgeCardHeader="true"] {
     background: transparent;
@@ -42,7 +54,13 @@ QPushButton#forgeActivateCamera {
     padding: 0 16px;
 }
 QPushButton#forgeActivateCamera:hover, QPushButton#forgeActivateCamera:focus { background: #9D3609; }
-QPushButton#forgeActivateCamera:checked { background: #8A3410; }
+QPushButton#forgeActivateCamera:checked {
+    background: #EA580C;
+    border-color: #F97316;
+    color: #141518;
+}
+QPushButton#forgeActivateCamera:checked:hover,
+QPushButton#forgeActivateCamera:checked:focus { background: #F97316; }
 QComboBox#forgePreviewMode {
     background: #1C1D22;
     border: 1px solid #545864;
@@ -50,7 +68,7 @@ QComboBox#forgePreviewMode {
     padding: 4px 8px;
 }
 QTabWidget#forgeNavigation QTabBar::tab:selected {
-    border-bottom: 2px solid #EA580C;
+    border-bottom-color: #EA580C;
 }
 QFrame[forgeCard="true"] {
     background: #191A1E;

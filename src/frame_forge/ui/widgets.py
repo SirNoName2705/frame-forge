@@ -174,6 +174,7 @@ class ForgeChoiceRow(QFrame):
         choices: Iterable[tuple[UiText, object]] = (),
         *,
         backend_wired: bool = True,
+        stacked: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -182,7 +183,10 @@ class ForgeChoiceRow(QFrame):
         self._combo.setMinimumContentsLength(8)
         title = QLabel(label)
         title.setBuddy(self._combo)
-        self._layout = QHBoxLayout(self)
+        self._layout = QVBoxLayout(self) if stacked else QHBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        if stacked:
+            self._layout.setSpacing(2)
         self._layout.addWidget(title)
         self._layout.addWidget(self._combo, 1)
         self._combo.currentIndexChanged.connect(self._on_index_changed)

@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QFormLayout,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QProgressBar,
@@ -95,6 +94,7 @@ class FeatureCardWidget(QGroupBox):
         super().__init__(tr(spec.title), parent)
         self.spec = spec
         form = QFormLayout(self)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.status_label = _label()
         form.addRow(tr("Status:"), self.status_label)
         form.addRow(tr("Summary:"), _label(tr(spec.description)))
@@ -154,6 +154,7 @@ class SdkCoreCardWidget(QGroupBox):
         self.setTitle(self._base_title)
 
         form = QFormLayout(self)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.status_label = _label()
         form.addRow(tr("Status:"), self.status_label)
         form.addRow(tr("Package:"), _label(tr(spec.approx_size_label)))
@@ -330,14 +331,14 @@ class ModelsSetup(QWidget):
 
         layout = QVBoxLayout(self)
 
-        # Compact NGC Key Status Row (managed in Settings tab per BL-0085 / BL-0086)
+        # NGC credentials are managed in Settings (BL-0085 / BL-0086).
         self.ngc_key_box = QGroupBox(tr("NVIDIA NGC Access"))
-        ngc_row = QHBoxLayout(self.ngc_key_box)
+        ngc_layout = QVBoxLayout(self.ngc_key_box)
         self.ngc_key_status_label = _label()
-        ngc_row.addWidget(self.ngc_key_status_label, 1)
+        ngc_layout.addWidget(self.ngc_key_status_label)
         self.configure_key_button = QPushButton(tr("Configure NGC Key in Settings…"))
         self.configure_key_button.clicked.connect(self.open_settings_requested)
-        ngc_row.addWidget(self.configure_key_button)
+        ngc_layout.addWidget(self.configure_key_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.ngc_key_box)
 
         license_base = "https://www.nvidia.com/en-us/agreements/enterprise-software/"
@@ -361,6 +362,9 @@ class ModelsSetup(QWidget):
 
         # 4 Reusable Sub-Tabs
         self.subtabs = QTabWidget(self)
+        self.subtabs.tabBar().setProperty("forgeCompactTabs", True)
+        self.subtabs.setUsesScrollButtons(True)
+        self.subtabs.setElideMode(Qt.TextElideMode.ElideNone)
         self.base_tab = self._build_base_hdris_tab()
         self.subtabs.addTab(self.base_tab, tr("Base && HDRIs"))
 

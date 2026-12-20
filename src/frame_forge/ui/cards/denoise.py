@@ -1,5 +1,7 @@
 """Temporal and spatial denoise controls sharing a single effect toggle."""
 
+from PySide6.QtWidgets import QHBoxLayout, QWidget
+
 from frame_forge.pipeline_spec import VSR_DENOISE_QUALITIES
 from frame_forge.presets import EffectsSettings
 from frame_forge.ui.cards.base import EffectCard, EffectOption, qualities
@@ -16,12 +18,16 @@ class DenoiseCard(EffectCard):
         self.temporal_strength = self.choice(
             "webcam_denoise_strength", tr("Strength"), [(tr("Mild"), 0), (tr("Strong"), 1)]
         )
+        self._spatial_controls = QWidget()
+        spatial_row = QHBoxLayout(self._spatial_controls)
+        spatial_row.setContentsMargins(0, 0, 0, 0)
         self.spatial_quality = self.choice(
-            "denoise_quality", tr("Quality"), qualities(VSR_DENOISE_QUALITIES)
+            "denoise_quality", tr("Quality"), qualities(VSR_DENOISE_QUALITIES), row_layout=spatial_row
         )
         self.spatial_strength = self.slider(
-            "denoise_strength", tr("Strength"), 0, 100, factor=100, suffix="%"
+            "denoise_strength", tr("Strength"), 0, 100, factor=100, suffix="%", row_layout=spatial_row
         )
+        self.add_widget(self._spatial_controls)
         self._temporal = False
         self._spatial = False
         self._debug = False
@@ -71,10 +77,7 @@ class DenoiseCard(EffectCard):
         ):
             self.method.show()
         webcam = method == "webcam"
-        for widget, visible, available in (
-            (self.temporal_strength, webcam, self._temporal),
-            (self.spatial_quality, not webcam, self._spatial),
-            (self.spatial_strength, not webcam, self._spatial),
-        ):
-            widget.setVisible(visible and (available or self._debug))
-            widget.setEnabled(available)
+        self.temporal_strength.setVisible(webcam and (self._temporal or self._debug))
+        self.temporal_strength.setEnabled(self._temporal)
+        self._spatial_controls.setVisible(not webcam and (self._spatial or self._debug))
+        self._spatial_controls.setEnabled(self._spatial)

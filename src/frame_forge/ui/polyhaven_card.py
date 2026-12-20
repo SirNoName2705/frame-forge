@@ -34,6 +34,7 @@ class PolyHavenHdriCard(QGroupBox):
         super().__init__(tr("Poly Haven CC0 Lighting Environments (HDRIs)"), parent)
         self._paths = paths
         hdri_form = QFormLayout(self)
+        hdri_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.hdri_status_label = QLabel(self)
         self.hdri_status_label.setWordWrap(True)
         hdri_form.addRow(tr("Installed:"), self.hdri_status_label)
@@ -46,7 +47,7 @@ class PolyHavenHdriCard(QGroupBox):
         self.polyhaven_id_input.setClearButtonEnabled(True)
         self.polyhaven_id_input.setPlaceholderText(tr("Asset ID or polyhaven.com/a/… link"))
         self.polyhaven_id_input.returnPressed.connect(self._on_fetch_polyhaven_hdri)
-        ph_layout.addWidget(self.polyhaven_id_input, 1)
+        hdri_form.addRow(tr("Add HDRI:"), self.polyhaven_id_input)
 
         self.polyhaven_res_combo = QComboBox(ph_row)
         for res in SUPPORTED_HDRI_RESOLUTIONS:
@@ -56,11 +57,13 @@ class PolyHavenHdriCard(QGroupBox):
         self.polyhaven_fetch_button = QPushButton(tr("Fetch HDRI…"), ph_row)
         self.polyhaven_fetch_button.clicked.connect(self._on_fetch_polyhaven_hdri)
         ph_layout.addWidget(self.polyhaven_fetch_button)
-        hdri_form.addRow(tr("Add HDRI:"), ph_row)
+        ph_layout.addStretch()
+        hdri_form.addRow(ph_row)
 
         attribution = QLabel(tr('CC0 1.0 environments powered by <a href="https://polyhaven.com">Poly Haven</a>'))
         attribution.setTextFormat(Qt.TextFormat.RichText)
         attribution.setOpenExternalLinks(True)
+        attribution.setWordWrap(True)
         hdri_form.addRow(attribution)
 
         links = QHBoxLayout()

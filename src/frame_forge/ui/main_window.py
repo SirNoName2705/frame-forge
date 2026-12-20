@@ -21,7 +21,7 @@ from PySide6.QtCore import (
     QTranslator,
     Signal,
 )
-from PySide6.QtGui import QGuiApplication, QIcon, QShowEvent
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -132,7 +132,7 @@ INSTALL_COMMAND = "curl -fsSL https://raw.githubusercontent.com/SirNoName2705/fr
 class _SidebarTabs(QTabWidget):
     def sizeHint(self) -> QSize:
         hint = super().sizeHint()
-        hint.setWidth(540)
+        hint.setWidth(440)
         return hint
 
 
@@ -319,6 +319,7 @@ class MainWindow(QMainWindow):
     def _wrap_scroll(content: QWidget) -> QScrollArea:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(content)
         return scroll
@@ -351,9 +352,11 @@ class MainWindow(QMainWindow):
 
         self.tabs = _SidebarTabs()
         self.tabs.setObjectName("forgeNavigation")
-        self.tabs.setIconSize(QSize(16, 16))
+        self.tabs.tabBar().setProperty("forgeCompactTabs", True)
+        self.tabs.setIconSize(QSize(12, 12))
         self.tabs.setMinimumWidth(430)
-        self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideNone)
+        self.tabs.setUsesScrollButtons(True)
         self.tabs.tabBar().setExpanding(True)
         body.addWidget(self.tabs)
         self._effects_tab = self._wrap_scroll(self._build_effects_tab())
@@ -487,6 +490,14 @@ class MainWindow(QMainWindow):
         icon = QIcon.fromTheme(icon_name)
         if icon.isNull():
             icon = self.style().standardIcon(fallback)
+        # Keep the platform's recognizable symbols with the same monochrome treatment.
+        pixmap = icon.pixmap(self.tabs.iconSize(), self.devicePixelRatioF())
+        if not pixmap.isNull():
+            painter = QPainter(pixmap)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+            painter.fillRect(pixmap.rect(), QColor("#858D9A"))
+            painter.end()
+            icon = QIcon(pixmap)
         index = self.tabs.addTab(page, icon, label)
         self.tabs.setTabToolTip(index, label)
 

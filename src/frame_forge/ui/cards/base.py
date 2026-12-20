@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from frame_forge.presets import EffectsSettings
 from frame_forge.ui.i18n import UiText, tr
@@ -60,6 +60,7 @@ class EffectCard(ForgeCard):
         factor: int = 1,
         suffix: str = "",
         advanced: bool = False,
+        row_layout: QHBoxLayout | None = None,
     ) -> ForgeSliderRow:
         initial = round(getattr(self._settings, field) * factor)
         row = ForgeSliderRow(label, low, high, initial, formatter=lambda value: f"{value}{suffix}")
@@ -67,16 +68,28 @@ class EffectCard(ForgeCard):
             lambda value: self.changed.emit({field: value if factor == 1 else value / factor})
         )
         self._bindings.append((field, row.set_value, factor))
-        self.add_control(row, advanced=advanced)
+        if row_layout is None:
+            self.add_control(row, advanced=advanced)
+        else:
+            row_layout.addWidget(row, 1)
         return row
 
     def choice(
-        self, field: str, label: UiText, choices, *, advanced: bool = False
+        self,
+        field: str,
+        label: UiText,
+        choices,
+        *,
+        advanced: bool = False,
+        row_layout: QHBoxLayout | None = None,
     ) -> ForgeChoiceRow:
-        row = ForgeChoiceRow(label, choices)
+        row = ForgeChoiceRow(label, choices, stacked=row_layout is not None)
         row.value_changed.connect(lambda value: self.changed.emit({field: value}))
         self._bindings.append((field, row.set_value, None))
-        self.add_control(row, advanced=advanced)
+        if row_layout is None:
+            self.add_control(row, advanced=advanced)
+        else:
+            row_layout.addWidget(row, 1)
         return row
 
     def toggle(self, field: str, label: UiText, *, advanced: bool = False) -> ForgeToggle:
