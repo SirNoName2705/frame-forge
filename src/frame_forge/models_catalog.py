@@ -28,6 +28,7 @@ class SdkCoreSpec:
     verify_relpath: str
     approx_size_label: str
     pipeline_integrated: bool
+    tested_up_to: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +44,7 @@ class FeaturePackageSpec:
     model_globs: tuple[str, ...]
     recommended: bool
     pipeline_integrated: bool
+    min_sdk_version: str | None = None
 
 
 SDK_CORES: dict[str, SdkCoreSpec] = {
@@ -55,6 +57,7 @@ SDK_CORES: dict[str, SdkCoreSpec] = {
         verify_relpath="lib/libVideoFXLocal.so.1",
         approx_size_label="~1.5 GB shared CUDA/TensorRT runtime + VFX core",
         pipeline_integrated=True,
+        tested_up_to="1.3.1.0",
     ),
     "ar": SdkCoreSpec(
         family="ar",
@@ -65,6 +68,7 @@ SDK_CORES: dict[str, SdkCoreSpec] = {
         verify_relpath="lib/libnvARPoseLocal.so.1",
         approx_size_label="~45 MB AR core (shares CUDA/TensorRT external runtime)",
         pipeline_integrated=True,
+        tested_up_to="1.2.0.0",
     ),
     "afx": SdkCoreSpec(
         family="afx",
@@ -75,6 +79,7 @@ SDK_CORES: dict[str, SdkCoreSpec] = {
         verify_relpath=afx_packages.CORE_LIBRARY,
         approx_size_label="~1.4 GiB download · shared CUDA/TensorRT runtime",
         pipeline_integrated=False,
+        tested_up_to="3.0.0",
     ),
 }
 
@@ -173,6 +178,30 @@ FEATURE_PACKAGES: tuple[FeaturePackageSpec, ...] = (
         model_globs=(),
         recommended=False,
         pipeline_integrated=False,
+    ),
+    FeaturePackageSpec(
+        id="vfx_video_deinterlacing",
+        family="vfx",
+        title="AI Video Deinterlacing",
+        description="Deep-learning deinterlacing for interlaced 480i/576i/1080i capture signals (VFX 1.3.1+).",
+        ngc_feature_id="nvvfxvideodeinterlacing",
+        auto_dependencies=(),
+        model_globs=(),
+        recommended=False,
+        pipeline_integrated=False,
+        min_sdk_version="1.3.1.0",
+    ),
+    FeaturePackageSpec(
+        id="vfx_downscale",
+        family="vfx",
+        title="AI Video Downscale",
+        description="Codec-aware GPU pre-encode downscaling filter for low-bitrate streaming (VFX 1.3.1+).",
+        ngc_feature_id="nvvfxdownscale",
+        auto_dependencies=(),
+        model_globs=(),
+        recommended=False,
+        pipeline_integrated=False,
+        min_sdk_version="1.3.1.0",
     ),
     # --- Eye Contact & Augmented Reality (AR 1.2.0.0) ---
     FeaturePackageSpec(
@@ -338,18 +367,31 @@ def sdk_root_for(paths: AppPaths, family: str) -> Path:
     return paths.nvidia_dir / spec.sdk_subdir
 
 
-def is_core_installed(paths: AppPaths, spec: SdkCoreSpec) -> bool:
-    """Check whether a Maxine SDK core and its shared CUDA/TensorRT runtime exist on disk."""
-    sdk = sdk_root_for(paths, spec.family)
+def _is_valid_external_symlink(sdk: Path) -> bool:
+    """Verify `sdk/external` links to a shared `../external*` runtime directory inside `nvidia_dir`."""
+    ext = sdk / "external"
+    try:
+        if not ext.is_symlink():
+            return False
+        raw = os.readlink(ext)
+        if os.path.isabs(raw):
+            return False
+        parts = Path(raw).parts
+        if len(parts) != 2 or parts[0] != ".." or not parts[1].startswith("external"):
+            return False
+        return ext.is_dir()
+    except OSError:
+        return False
+
+
+def is_core_installed_at(sdk: Path, spec: SdkCoreSpec) -> bool:
+    """Check whether a specific Maxine SDK directory and its linked CUDA/TensorRT runtime are ready."""
     if not _nonempty_file(sdk / spec.verify_relpath):
         return False
+    if not _is_valid_external_symlink(sdk):
+        return False
     if spec.family == "afx":
-        try:
-            return (sdk / "external").readlink() == Path("../external") and all(
-                _nonempty_file(sdk / name) for name in afx_packages.CORE_FILES
-            )
-        except OSError:
-            return False
+        return all(_nonempty_file(sdk / name) for name in afx_packages.CORE_FILES)
     if spec.family in ("vfx", "ar"):
         required = [
             sdk / "features/install_feature.sh",
@@ -360,13 +402,12 @@ def is_core_installed(paths: AppPaths, spec: SdkCoreSpec) -> bool:
             required.append(sdk / "lib/models/face_model3.nvf")
         if not all(_nonempty_file(p) for p in required):
             return False
-        ext = sdk / "external"
-        try:
-            if not (ext.is_symlink() and os.readlink(ext) == "../external"):
-                return False
-        except OSError:
-            return False
     return True
+
+
+def is_core_installed(paths: AppPaths, spec: SdkCoreSpec) -> bool:
+    """Check whether the active Maxine SDK core and its shared CUDA/TensorRT runtime exist on disk."""
+    return is_core_installed_at(sdk_root_for(paths, spec.family), spec)
 
 
 def _is_single_ngc_feature_installed(
@@ -409,23 +450,19 @@ def _is_single_ngc_feature_installed(
     return all(_nonempty_file(models_dir / name) for name in recorded)
 
 
-def is_feature_installed(
-    paths: AppPaths,
+def is_feature_installed_at(
+    sdk: Path,
     spec: FeaturePackageSpec,
     compute_cap: tuple[int, int] | None,
 ) -> bool:
-    """Check whether a feature package (and any auto-dependencies) is installed for the active GPU."""
-    if spec.family == "cpu":
-        return model_path(paths.local_dir).is_file()
-
+    """Check whether a feature package (and auto-dependencies) is installed inside `sdk`."""
     core_spec = SDK_CORES.get(spec.family)
     if core_spec is None or not spec.ngc_feature_id:
         return False
     sm = format_sm(compute_cap, spec.family)
-    if sm is None or not is_core_installed(paths, core_spec):
+    if sm is None or not is_core_installed_at(sdk, core_spec):
         return False
 
-    sdk = sdk_root_for(paths, spec.family)
     if spec.family == "afx":
         return afx_packages.feature_ready(sdk, spec.ngc_feature_id, sm)
     if not _is_single_ngc_feature_installed(sdk, spec.family, spec.ngc_feature_id, spec.model_globs, sm):
@@ -437,3 +474,16 @@ def is_feature_installed(
         if not _is_single_ngc_feature_installed(sdk, spec.family, dep_ngc_id, dep_globs, sm):
             return False
     return True
+
+
+def is_feature_installed(
+    paths: AppPaths,
+    spec: FeaturePackageSpec,
+    compute_cap: tuple[int, int] | None,
+) -> bool:
+    """Check whether a feature package (and any auto-dependencies) is installed for the active GPU."""
+    if spec.family == "cpu":
+        return model_path(paths.local_dir).is_file()
+    if spec.family not in SDK_CORES or not spec.ngc_feature_id:
+        return False
+    return is_feature_installed_at(sdk_root_for(paths, spec.family), spec, compute_cap)

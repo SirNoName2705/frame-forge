@@ -224,6 +224,8 @@ class _NvVFXStudioSession:
         # AR 1.2 exports the C++ ABI required when both SDKs share this SONAME.
         nvcv_path = arsdk_dir / "lib" / "libNVCVImage.so.1.2.0"
         if not nvcv_path.is_file():
+            nvcv_path = arsdk_dir / "lib" / "libNVCVImage.so.1"
+        if not nvcv_path.is_file():
             nvcv_path = lib_dir / "libNVCVImage.so.1"
         vfx_path = lib_dir / "libVideoFXLocal.so.1"
         models_dir = lib_dir / "models"

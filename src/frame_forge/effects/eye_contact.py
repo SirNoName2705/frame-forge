@@ -117,6 +117,8 @@ class _NvARGazeSession:
         models_dir = lib_dir / "models"
         cudart_path = sdk_cudart_path(arsdk_dir)
         nvcv_path = lib_dir / "libNVCVImage.so.1.2.0"
+        if not nvcv_path.is_file():
+            nvcv_path = lib_dir / "libNVCVImage.so.1"
         nvar_path = lib_dir / "libnvARPoseLocal.so.1"
 
         for required in (cudart_path, nvcv_path, nvar_path):
