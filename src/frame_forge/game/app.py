@@ -25,6 +25,7 @@ def run() -> int:
         gpu_id=int(os.environ.get("FRAME_FORGE_GPU_ID", str(DEFAULT_GPU_ID))),
     )
 
+    from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QApplication
 
     from frame_forge.ui.game.control import ControlWindow
@@ -48,6 +49,8 @@ def run() -> int:
         window.audio.close()
         for signum, handler in zip(signals, handlers, strict=True):
             signal.signal(signum, handler)
+        # Closing the last window can stop the event loop before Qt deletes the widgets.
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     if window.restart_requested:
         os.environ.pop("_FRAME_FORGE_ENV_BOOTSTRAPPED", None)
         os.execv(sys.executable, [sys.executable, "-m", "frame_forge", "--game"])

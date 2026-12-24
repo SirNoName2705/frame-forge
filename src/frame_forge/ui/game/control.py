@@ -45,6 +45,7 @@ from frame_forge.ui.widgets import ForgeChoiceRow
 class ControlWindow(QMainWindow):
     def __init__(self, config: RuntimeConfig) -> None:
         super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle("Game Forge · Control Window")
         self.resize(820, 560)
         self._store = GameSettingsStore(config.paths.config_dir / "game.yaml")
@@ -375,4 +376,5 @@ class ControlWindow(QMainWindow):
         self.pipeline.close()
         self.audio.close()
         self.live.close()
+        self.live.deleteLater()
         super().closeEvent(event)

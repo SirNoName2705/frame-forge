@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import av
 import cv2
 import numpy as np
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
 
@@ -53,6 +53,7 @@ def test_game_cli_routes(tmp_path, monkeypatch):
     for script, args in (("frame-forge", ["--game"]), ("game-forge", [])):
         module, entry = scripts[script].split(":")
         assert getattr(importlib.import_module(module), entry)(args) == 0
+        assert not any(isinstance(widget, (ControlWindow, LiveWindow)) for widget in QApplication.topLevelWidgets())
     incompatible.assert_not_called()
 
 
@@ -220,6 +221,7 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         assert window.live.isVisible()
     finally:
         window.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def test_game_split_framing_and_mouse():
@@ -250,6 +252,8 @@ def test_game_split_framing_and_mouse():
         assert live.grab().toImage().pixelColor(112, 52).green() == 0
     finally:
         live.close()
+        live.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def test_game_recording_with_silent_capture_audio(tmp_path, monkeypatch):
@@ -351,6 +355,7 @@ def test_game_effect_editor(tmp_path, monkeypatch):
         assert window.effects.cards["vsr"].is_active()
 
         editor = GameEffects(())
+        editor.setParent(window)
         editor.set_availability({"vfg": "Install AI Video Frame Generation in Model Setup."})
         for kind in TITLES:
             editor.add_stage(kind)
@@ -369,6 +374,7 @@ def test_game_effect_editor(tmp_path, monkeypatch):
 
         persisted = GameSettings.from_mapping({"effects": [{"kind": "denoise", "params": {"strength": 1}}]})
         editor = GameEffects(persisted.stages)
+        editor.setParent(window)
         strength = editor.cards["denoise"].findChild(ForgeSliderRow)
         assert strength.get_value() == 100
         strength.set_value(50, emit=True)
@@ -376,3 +382,4 @@ def test_game_effect_editor(tmp_path, monkeypatch):
         app.processEvents()
     finally:
         window.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
