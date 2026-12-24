@@ -258,7 +258,8 @@ class ControlWindow(QMainWindow):
         self.effects.set_availability(unavailable)
         self._validate_draft()
         self._configure()
-        self.pipeline.reload_effect()
+        if not self.models.pending_sdk_restart:
+            self.pipeline.reload_effect()
 
     def _configure(self) -> None:
         settings = self.settings

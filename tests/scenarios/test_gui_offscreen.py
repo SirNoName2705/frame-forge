@@ -1797,6 +1797,7 @@ def test_models_setup_runs_off_thread_and_preserves_credentials(
             "vfx": {
                 "nvvfxbackgroundblur", "nvvfxrelighting", "nvvfxdenoising", "nvvfxupscale",
                 "nvvfxvideosuperres", "nvvfxvideoframegeneration", "nvvfxtruehdr",
+                "nvvfxvideodeinterlacing", "nvvfxdownscale",
             },
             "ar": {"nvargazeredirection"},
             "afx": {"studio_voice", "denoiser", "dereverb", "dereverb_denoiser", "superres"},

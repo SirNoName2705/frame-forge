@@ -114,14 +114,20 @@ def pin_system_libstdcxx(paths: AppPaths | None = None) -> Path | None:
 
 def sdk_cudart_path(sdk_dir: Path) -> Path:
     relative = Path("external/cuda/lib/libcudart.so.12")
+    per_sdk = sdk_dir / relative
+    if per_sdk.is_file():
+        return per_sdk
     shared = sdk_dir.parent / relative
-    return shared if shared.is_file() else sdk_dir / relative
+    return shared if shared.is_file() else per_sdk
 
 
 def sdk_nvcv_path(nvidia_dir: Path) -> Path:
     """Choose the NvCVImage ABI used when AR and VFX share the same SONAME."""
-    ar_library = nvidia_dir / "arsdk" / "lib" / "libNVCVImage.so.1.2.0"
-    return ar_library if ar_library.is_file() else nvidia_dir / "vfxsdk" / "lib" / "libNVCVImage.so.1"
+    for ar_name in ("libNVCVImage.so.1.2.0", "libNVCVImage.so.1"):
+        ar_library = nvidia_dir / "arsdk" / "lib" / ar_name
+        if ar_library.is_file():
+            return ar_library
+    return nvidia_dir / "vfxsdk" / "lib" / "libNVCVImage.so.1"
 
 
 def ensure_osrelease_shim(paths: AppPaths) -> Path | None:
@@ -165,8 +171,21 @@ def compute_required_env_updates(paths: AppPaths) -> dict[str, str]:
     if os.environ.get("LC_ALL") != "C.UTF-8":
         updates["LC_ALL"] = "C.UTF-8"
 
-    external = paths.nvidia_external_dir
-    required_lib_dirs = [str(d) for d in (*sdk_libs, external / "cuda/lib", external / "tensorrt/lib")]
+    runtime_dirs: list[Path] = []
+    seen_real: set[Path] = set()
+    for sdk in (paths.vfxsdk_dir, paths.arsdk_dir):
+        for sub in ("external/cuda/lib", "external/tensorrt/lib"):
+            candidate = sdk / sub
+            if candidate.is_dir():
+                real = candidate.resolve()
+                if real not in seen_real:
+                    seen_real.add(real)
+                    runtime_dirs.append(candidate)
+    if not runtime_dirs:
+        external = paths.nvidia_external_dir
+        runtime_dirs.extend([external / "cuda/lib", external / "tensorrt/lib"])
+
+    required_lib_dirs = [str(d) for d in (*sdk_libs, *runtime_dirs)]
     current_ld = [p for p in os.environ.get("LD_LIBRARY_PATH", "").split(":") if p]
     ordered_ld = required_lib_dirs + [p for p in current_ld if p not in required_lib_dirs]
     if ordered_ld != current_ld:
@@ -199,6 +218,11 @@ def ensure_nvidia_runtime_env(allow_reexec: bool = True, *, prepare_dirs: bool =
         paths.ensure_dirs()
     session_log = configure_logging(logs_dir=paths.logs_dir)
     log = get_logger("runtime_env")
+
+    if paths.nvidia_dir.is_dir():
+        from frame_forge.sdk_lifecycle import migrate_legacy_sdk_layout
+
+        migrate_legacy_sdk_layout(paths.nvidia_dir)
 
     updates = compute_required_env_updates(paths)
     if not updates:
