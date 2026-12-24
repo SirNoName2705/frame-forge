@@ -94,7 +94,7 @@ class GameSuperResolutionCard(EffectCard):
 
 
 def _slider(card: EffectCard, stage: Stage, name: str, label: str, low: int, high: int) -> None:
-    factor = 100 if isinstance(stage.values[name], float) else 1
+    factor = 100 if isinstance(DEFAULTS[stage.kind][name], float) else 1
     control = ForgeSliderRow(label, low, high, round(stage.values[name] * factor))
     control.value_changed.connect(
         lambda value: card.changed.emit({name: value / factor if factor == 100 else value})

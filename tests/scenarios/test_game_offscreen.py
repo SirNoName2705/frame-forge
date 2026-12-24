@@ -191,6 +191,7 @@ def test_display_framing():
 def test_game_effect_editor(tmp_path, monkeypatch):
     from frame_forge.game.chain import TITLES, Stage
     from frame_forge.ui.game.effects import GameEffects
+    from frame_forge.ui.widgets import ForgeSliderRow
 
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr("frame_forge.ui.game.input.list_capture_cameras", lambda _: [])
@@ -235,6 +236,13 @@ def test_game_effect_editor(tmp_path, monkeypatch):
         action = editor.add.menu().actions()[-1]
         assert action.isEnabled()
         assert "Install AI Video Frame Generation" in action.text()
+
+        persisted = GameSettings.from_mapping({"effects": [{"kind": "denoise", "params": {"strength": 1}}]})
+        editor = GameEffects(persisted.stages)
+        strength = editor.cards["denoise"].findChild(ForgeSliderRow)
+        assert strength.get_value() == 100
+        strength.set_value(50, emit=True)
+        assert editor.stages[0].values["strength"] == 0.5
         app.processEvents()
     finally:
         window.close()
