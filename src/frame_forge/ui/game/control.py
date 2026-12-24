@@ -1,6 +1,7 @@
 """Control Window for source selection, live framing, models and effects."""
 
 from dataclasses import replace
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QScreen
@@ -24,6 +25,7 @@ from frame_forge.effects.frame_generation import frame_generation_available
 from frame_forge.game.audio import AudioRequest, CaptureAudio
 from frame_forge.game.chain import MODEL_NAMES, Stage, validate_chain
 from frame_forge.game.pipeline import GamePipeline
+from frame_forge.game.samples import sample_aspect
 from frame_forge.game.settings import (
     ASPECT_RATIOS,
     ASPECT_VALUES,
@@ -52,13 +54,16 @@ class ControlWindow(QMainWindow):
         self._holding = False
         self._closing = False
         self._screen: QScreen | None = None
+        self._samples_root = config.paths.samples_dir / "game"
+        self._sample_aspect = None
 
         self.live = LiveWindow()
         self.live.installEventFilter(self)
         excluded = (DEFAULT_VCAM_DEVICE, config.vcam_device)
         self.pipeline = GamePipeline(config.paths.nvidia_dir, config.gpu_id, excluded)
-        self.video_input = VideoInput(self.settings, excluded)
+        self.video_input = VideoInput(self.settings, excluded, self._samples_root)
         self.video_input.selected.connect(self._select_input)
+        self.video_input.sample_selected.connect(self._select_sample)
         self._unavailable = {}
         self._input_mode = None
         self._validated_size = None
@@ -134,6 +139,9 @@ class ControlWindow(QMainWindow):
         aspect = ForgeChoiceRow("Input aspect ratio", [(ratio, ratio) for ratio in ASPECT_RATIOS])
         aspect.set_value(self.settings.aspect)
         aspect.value_changed.connect(lambda ratio: self._update_settings(aspect=ratio))
+        split = QCheckBox("Before/After Split")
+        split.setChecked(self.settings.split_enabled)
+        split.toggled.connect(lambda enabled: self._update_settings(split_enabled=enabled))
         key = QLineEdit()
         key.setEchoMode(QLineEdit.EchoMode.Password)
         key.setPlaceholderText("NVIDIA NGC key for this session")
@@ -146,7 +154,7 @@ class ControlWindow(QMainWindow):
             self.models.refresh_ngc_key_status()
 
         use_key.clicked.connect(apply_key)
-        for widget in (self.monitor, start_fullscreen, self.fullscreen, framing, aspect, key, use_key):
+        for widget in (self.monitor, start_fullscreen, self.fullscreen, framing, aspect, split, key, use_key):
             layout.addWidget(widget)
         layout.addStretch()
         return page
@@ -158,7 +166,13 @@ class ControlWindow(QMainWindow):
         self.pipeline_status = QLabel()
         self.pipeline_status.setWordWrap(True)
         layout.addWidget(self.pipeline_status)
+        self.recording_status = QLabel()
+        self.recording_status.setWordWrap(True)
+        self.recording_status.hide()
+        layout.addWidget(self.recording_status)
         row = QHBoxLayout()
+        self.record = QPushButton("Start Recording")
+        self.record.clicked.connect(self._toggle_recording)
         self.hold_before = QPushButton("Hold Before")
         self.hold_before.pressed.connect(lambda: self._hold(True))
         self.hold_before.released.connect(lambda: self._hold(False))
@@ -166,7 +180,7 @@ class ControlWindow(QMainWindow):
         self.activate.clicked.connect(self._toggle_pipeline)
         show_live = QPushButton("Show Live Window")
         show_live.clicked.connect(lambda: self.live.open(self.live.isFullScreen()))
-        for button in (self.hold_before, self.activate, show_live):
+        for button in (self.hold_before, self.activate, self.record, show_live):
             row.addWidget(button)
         layout.addLayout(row)
         return bar
@@ -177,12 +191,22 @@ class ControlWindow(QMainWindow):
 
     def _select_input(self, device, mode) -> None:
         self.pipeline.select_input(device, mode)
+        self._sample_aspect = None
         self._input_mode = mode
         changes = {"device": device}
         if mode is not None:
             changes.update(mode_fourcc=mode.fourcc, mode_width=mode.width, mode_height=mode.height, mode_fps=mode.fps)
         self._update_settings(**changes)
         self._validate_draft()
+        self._configure()
+
+    def _select_sample(self, path: Path) -> None:
+        self.pipeline.select_sample(path)
+        self._sample_aspect = sample_aspect(path)
+        self._input_mode = None
+        self._validate_draft()
+        self._configure()
+        self._present()
 
     def _screen_added(self) -> None:
         self._refresh_monitors()
@@ -241,10 +265,29 @@ class ControlWindow(QMainWindow):
     def _configure(self) -> None:
         settings = self.settings
         self.pipeline.configure(settings.stages if self._active else (), self._unavailable)
-        self.audio.configure(AudioRequest(
-            settings.device, settings.audio_source, settings.audio_enabled,
+        self.audio.configure(self._audio_request())
+
+    def _audio_request(self) -> AudioRequest:
+        settings = self.settings
+        return AudioRequest(
+            settings.device, settings.audio_source, settings.audio_enabled and self.video_input.sample is None,
             settings.audio_volume, settings.audio_muted,
-        ))
+        )
+
+    def _aspect(self, signal) -> float:
+        if self.settings.aspect != "Auto":
+            return ASPECT_VALUES[self.settings.aspect]
+        if self._sample_aspect is not None:
+            return self._sample_aspect
+        return signal.width / signal.height if signal is not None else 16 / 9
+
+    def _toggle_recording(self) -> None:
+        view = self.pipeline.snapshot()
+        if view.recording:
+            self.pipeline.stop_recording()
+        elif self.video_input.sample is None and view.signal is not None:
+            self.pipeline.start_recording(self._samples_root, self._aspect(view.signal), self._audio_request())
+        self._present()
 
     def _toggle_pipeline(self) -> None:
         self._active = not self._active
@@ -282,10 +325,25 @@ class ControlWindow(QMainWindow):
         frame = view.original
         if not self._holding and self._active and view.processed is not None:
             frame = view.processed
-        aspect = ASPECT_VALUES.get(self.settings.aspect, 16 / 9)
-        if self.settings.aspect == "Auto" and view.signal is not None:
-            aspect = view.signal.width / view.signal.height
-        self.live.present(frame, aspect, self.settings.framing, status)
+        before = None
+        if self.settings.split_enabled and self._active and not self._holding and view.processed is not None:
+            before = view.comparison_original
+        self.live.present(frame, self._aspect(view.signal), self.settings.framing, status, before=before)
+        if self.recording_status.text() != view.recording_status:
+            self.recording_status.setText(view.recording_status)
+            self.recording_status.setVisible(bool(view.recording_status))
+            if view.recording_status.startswith("Saved Game sample"):
+                self.video_input.refresh()
+        self.record.setText("Stop Recording" if view.recording else "Start Recording")
+        self.record.setEnabled(
+            view.recording_status != "Saving recording…" if view.recording
+            else self.video_input.sample is None and view.signal is not None
+        )
+        self.video_input.source.setEnabled(not view.recording)
+        self.video_input.device.setEnabled(not view.recording)
+        self.video_input.pixel_format.setEnabled(not view.recording)
+        self.video_input.resolution.setEnabled(not view.recording)
+        self.video_input.rate.setEnabled(not view.recording)
         if self._holding:
             pipeline_status = "Original · Hold Before"
         elif not self._active:

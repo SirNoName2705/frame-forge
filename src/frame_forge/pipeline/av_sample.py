@@ -9,7 +9,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
@@ -21,6 +21,7 @@ from frame_forge.devices.sample_microphone import (
     NS_PER_SECOND,
     SAMPLE_RATE,
     AudioBlock,
+    Microphone,
     PulseSampleMicrophone,
 )
 from frame_forge.logger import get_logger
@@ -34,9 +35,10 @@ AUDIO_TIME_BASE = Fraction(1, SAMPLE_RATE)
 class AvFrameTap:
     """Copy frames before effects without blocking the preview on the encoder."""
 
-    def __init__(self, duration_seconds: float) -> None:
-        self.duration_ns = round(duration_seconds * NS_PER_SECOND)
-        self.frames: queue.Queue[tuple[np.ndarray, int, float]] = queue.Queue(maxsize=12)
+    def __init__(self, duration_seconds: float | None, *, queue_size: int = 12) -> None:
+        self.duration_ns = round(duration_seconds * NS_PER_SECOND) if duration_seconds is not None else None
+        self._lock = threading.RLock()
+        self.frames: queue.Queue[tuple[np.ndarray, int, float]] = queue.Queue(maxsize=queue_size)
         self.start_ns: int | None = None
         self.end_reached = threading.Event()
         self.stopped = threading.Event()
@@ -45,11 +47,23 @@ class AvFrameTap:
         self._armed_ns = time.monotonic_ns()
 
     def fail(self, reason: str) -> None:
-        if not self.end_reached.is_set() and not self.stopped.is_set():
-            self.error = RuntimeError(reason)
-            self.stopped.set()
+        with self._lock:
+            if not self.end_reached.is_set() and not self.stopped.is_set():
+                self.error = RuntimeError(reason)
+                self.stopped.set()
+
+    def finish(self) -> None:
+        with self._lock:
+            if self.start_ns is None:
+                raise RuntimeError("No video frames recorded")
+            self.duration_ns = max(1, time.monotonic_ns() - self.start_ns)
+            self.end_reached.set()
 
     def push(self, frame: np.ndarray, timestamp_ns: int, fps: float) -> bool:
+        with self._lock:
+            return self._push(frame, timestamp_ns, fps)
+
+    def _push(self, frame: np.ndarray, timestamp_ns: int, fps: float) -> bool:
         if self.stopped.is_set() or self.end_reached.is_set():
             return False
         if timestamp_ns < self._armed_ns:
@@ -62,7 +76,7 @@ class AvFrameTap:
         self._previous_ns = timestamp_ns
         if self.start_ns is None:
             self.start_ns = timestamp_ns
-        if timestamp_ns >= self.start_ns + self.duration_ns:
+        if self.duration_ns is not None and timestamp_ns >= self.start_ns + self.duration_ns:
             self.end_reached.set()
             return False
         try:
@@ -81,13 +95,18 @@ class AvFrameTap:
 
 def record_av_sample(
     target: Path,
-    source_name: str,
-    duration_seconds: float,
+    source_name: str | Microphone | None,
+    duration_seconds: float | None,
     capture: Callable[[AvFrameTap], AbstractContextManager],
     progress: Callable[[int], None] | None = None,
     cancel: threading.Event | None = None,
+    *,
+    stop: threading.Event | None = None,
+    queue_size: int = 12,
 ) -> Path:
-    if not math.isfinite(duration_seconds) or duration_seconds <= 0:
+    if duration_seconds is None and stop is None:
+        raise ValueError("Manual recording requires a stop event")
+    if duration_seconds is not None and (not math.isfinite(duration_seconds) or duration_seconds <= 0):
         raise ValueError("Recording duration must be positive and finite")
     cancel = cancel if cancel is not None else threading.Event()
     if cancel.is_set():
@@ -96,12 +115,14 @@ def record_av_sample(
     with tempfile.TemporaryDirectory(prefix=".recording-", dir=target.parent) as temp_dir:
         temporary = Path(temp_dir) / "sample.mkv"
         temporary.touch(mode=0o600, exist_ok=False)
-        with PulseSampleMicrophone(source_name) as microphone:
-            _wait_for_microphone(microphone, cancel)
-            tap = AvFrameTap(duration_seconds)
+        audio = nullcontext() if source_name is None else PulseSampleMicrophone(source_name)
+        with audio as microphone:
+            if microphone is not None:
+                _wait_for_microphone(microphone, cancel)
+            tap = AvFrameTap(duration_seconds, queue_size=queue_size)
             with capture(tap), av.open(str(temporary), mode="w", format="matroska") as output:
-                writer = _AvWriter(output, tap)
-                _capture_media(tap, microphone, writer, cancel, progress)
+                writer = _AvWriter(output, tap, microphone is not None)
+                _capture_media(tap, microphone, writer, cancel, progress, stop)
                 writer.finish()
         _verify(temporary, writer.video_count, writer.audio_count, cancel)
         tap.check(cancel)
@@ -121,18 +142,23 @@ def _wait_for_microphone(microphone: PulseSampleMicrophone, cancel: threading.Ev
     microphone.check(check_route=True)
 
 
-def _capture_media(tap, microphone, writer, cancel, progress) -> None:
-    deadline = time.monotonic_ns() + tap.duration_ns + 5 * NS_PER_SECOND
+def _capture_media(tap, microphone, writer, cancel, progress, stop) -> None:
+    deadline = time.monotonic_ns() + (tap.duration_ns or 0) + 5 * NS_PER_SECOND
+    manual = tap.duration_ns is None
     next_route_check = time.monotonic()
     percentage = -1
     pre_roll: deque[AudioBlock] = deque(maxlen=32)
     while True:
         tap.check(cancel)
         now = time.monotonic()
-        microphone.check(check_route=now >= next_route_check)
-        if now >= next_route_check:
-            next_route_check = now + 0.5
-        if time.monotonic_ns() >= deadline:
+        if stop is not None and stop.is_set() and not tap.end_reached.is_set():
+            tap.finish()
+            deadline = time.monotonic_ns() + 5 * NS_PER_SECOND
+        if microphone is not None:
+            microphone.check(check_route=now >= next_route_check)
+            if now >= next_route_check:
+                next_route_check = now + 0.5
+        if time.monotonic_ns() >= deadline and (not manual or tap.start_ns is None or tap.end_reached.is_set()):
             raise RuntimeError("Camera or microphone did not deliver the complete recording")
         try:
             frame, timestamp_ns, fps = tap.frames.get_nowait()
@@ -143,14 +169,20 @@ def _capture_media(tap, microphone, writer, cancel, progress) -> None:
             while pre_roll:
                 writer.write_audio(pre_roll.popleft())
             video_written = True
-            current = min(99, 100 * (timestamp_ns - tap.start_ns) // tap.duration_ns)
-            if progress is not None and current != percentage:
-                progress(current)
-                percentage = current
+            if progress is not None and tap.duration_ns:
+                current = min(99, 100 * (timestamp_ns - tap.start_ns) // tap.duration_ns)
+                if current != percentage:
+                    progress(current)
+                    percentage = current
 
         if tap.end_reached.is_set() and tap.frames.empty() and writer.audio_complete:
-            microphone.check(check_route=True)
+            if microphone is not None:
+                microphone.check(check_route=True)
             return
+        if microphone is None:
+            if not video_written:
+                cancel.wait(0.005)
+            continue
         try:
             block = microphone.blocks.get(timeout=0 if video_written else 0.01)
         except queue.Empty:
@@ -162,7 +194,7 @@ def _capture_media(tap, microphone, writer, cancel, progress) -> None:
 
 
 class _AvWriter:
-    def __init__(self, output, tap: AvFrameTap) -> None:
+    def __init__(self, output, tap: AvFrameTap, with_audio: bool) -> None:
         self.output = output
         self.tap = tap
         self.video = None
@@ -170,8 +202,20 @@ class _AvWriter:
         self.video_count = 0
         self.audio_count = 0
         self.audio_start_pts: int | None = None
-        self.audio_end_pts = round(Fraction(tap.duration_ns * SAMPLE_RATE, NS_PER_SECOND))
-        self.audio_complete = False
+        self.with_audio = with_audio
+        self.manual = tap.duration_ns is None
+
+    @property
+    def audio_end_pts(self) -> int | None:
+        duration = self.tap.duration_ns
+        return None if duration is None else round(Fraction(duration * SAMPLE_RATE, NS_PER_SECOND))
+
+    @property
+    def audio_complete(self) -> bool:
+        if not self.with_audio:
+            return True
+        end = self.audio_end_pts
+        return end is not None and self.audio_start_pts is not None and self.audio_start_pts + self.audio_count >= end
 
     def write_video(self, image: np.ndarray, timestamp_ns: int, fps: float) -> None:
         height, width = image.shape[:2]
@@ -189,10 +233,10 @@ class _AvWriter:
     def _open_streams(self, width: int, height: int, fps: float) -> None:
         if width % 2 or height % 2:
             raise RuntimeError("H.264 sample recording requires an even camera width and height")
-        self.video = self.output.add_stream(
-            "libx264", rate=Fraction(fps).limit_denominator(1001),
-            options={"preset": "veryfast", "crf": "18"},
-        )
+        options = {"preset": "veryfast", "crf": "18"}
+        if self.manual:
+            options.update(preset="ultrafast", tune="zerolatency")
+        self.video = self.output.add_stream("libx264", rate=Fraction(fps).limit_denominator(1001), options=options)
         codec = self.video.codec_context
         codec.width = width
         codec.height = height
@@ -201,9 +245,10 @@ class _AvWriter:
         codec.gop_size = max(1, math.floor(2 * fps))
         codec.max_b_frames = 0
         codec.thread_count = 4
-        self.audio = self.output.add_stream("flac", rate=SAMPLE_RATE)
-        self.audio.codec_context.layout = "mono"
-        self.audio.codec_context.format = "s16"
+        if self.with_audio:
+            self.audio = self.output.add_stream("flac", rate=SAMPLE_RATE)
+            self.audio.codec_context.layout = "mono"
+            self.audio.codec_context.format = "s16"
 
         # Matroska's creation_time is written from the capture origin, independent of encoder latency.
         wall_ns = time.time_ns() - (time.monotonic_ns() - self.tap.start_ns)
@@ -211,6 +256,7 @@ class _AvWriter:
         self.output.metadata["creation_time"] = started_at.isoformat(timespec="microseconds")
 
     def write_audio(self, block: AudioBlock) -> None:
+        end = self.audio_end_pts
         if self.audio_complete:
             return
         pcm = np.frombuffer(block.pcm, dtype="<i2")
@@ -221,7 +267,7 @@ class _AvWriter:
                 return
             pcm = pcm[skip:]
             self.audio_start_pts = block_pts + skip
-            if self.audio_start_pts >= self.audio_end_pts or self.audio_start_pts > SAMPLE_RATE // 10:
+            if (end is not None and self.audio_start_pts >= end) or self.audio_start_pts > SAMPLE_RATE // 10:
                 raise RuntimeError("The microphone did not deliver audio at the start of the sample")
         else:
             expected_pts = self.audio_start_pts + self.audio_count
@@ -231,32 +277,35 @@ class _AvWriter:
         # Preserve every contiguous captured sample at its native rate. Pulse timestamps
         # validate the timing of the blocks without introducing gaps from packet jitter.
         current_pts = self.audio_start_pts + self.audio_count
-        pcm = pcm[: self.audio_end_pts - current_pts]
+        if end is not None:
+            pcm = pcm[: end - current_pts]
         frame = av.AudioFrame.from_ndarray(pcm[None, :], format="s16", layout="mono")
         frame.sample_rate = SAMPLE_RATE
         frame.pts = current_pts
         frame.time_base = AUDIO_TIME_BASE
         self.output.mux(self.audio.encode(frame))
         self.audio_count += pcm.size
-        self.audio_complete = current_pts + pcm.size == self.audio_end_pts
 
     def finish(self) -> None:
-        if not self.video_count or not self.audio_count or not self.audio_complete:
+        if not self.video_count or not self.audio_complete:
             raise RuntimeError("The recording lacks complete video or microphone audio")
         self.output.mux(self.video.encode(None))
-        self.output.mux(self.audio.encode(None))
+        if self.audio is not None:
+            self.output.mux(self.audio.encode(None))
 
 
 def _verify(path: Path, expected_frames: int, expected_samples: int, cancel: threading.Event) -> None:
     with av.open(str(path)) as clip:
-        if len(clip.streams) != 2 or len(clip.streams.video) != 1 or len(clip.streams.audio) != 1:
-            raise RuntimeError("The sample does not contain one video and one audio track")
+        audio_tracks = int(expected_samples > 0)
+        if len(clip.streams) != 1 + audio_tracks or len(clip.streams.video) != 1 or len(clip.streams.audio) != audio_tracks:
+            raise RuntimeError("The sample does not contain the expected video and audio tracks")
         video = clip.streams.video[0].codec_context
-        audio = clip.streams.audio[0].codec_context
-        if (video.name, video.pix_fmt) != ("h264", "yuv420p") or (
-            audio.name, audio.format.name, audio.sample_rate, audio.channels
-        ) != ("flac", "s16", SAMPLE_RATE, 1):
-            raise RuntimeError("The sample does not contain the expected H.264 and FLAC tracks")
+        if (video.name, video.pix_fmt) != ("h264", "yuv420p"):
+            raise RuntimeError("The sample does not contain the expected H.264 video")
+        if audio_tracks:
+            audio = clip.streams.audio[0].codec_context
+            if (audio.name, audio.format.name, audio.sample_rate, audio.channels) != ("flac", "s16", SAMPLE_RATE, 1):
+                raise RuntimeError("The sample does not contain the expected FLAC audio")
         frames = samples = 0
         last_pts = {}
         for packet in clip.demux():

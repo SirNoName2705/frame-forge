@@ -23,6 +23,7 @@ from frame_forge.config import (
 )
 from frame_forge.devices.v4l2 import (
     V4L2Controller,
+    capture_timestamp_ns,
     list_capture_cameras,
     open_capture_stream,
     probe_v4l2_capture_free,
@@ -173,14 +174,7 @@ class LiveCameraSource:
             if self._cap is not None:
                 ok, frame = self._cap.read()
                 if ok and frame is not None and frame.size > 0:
-                    received_ns = time.monotonic_ns()
-                    device_ms = self._cap.get(cv2.CAP_PROP_POS_MSEC)
-                    device_ns = round(device_ms * 1_000_000) if np.isfinite(device_ms) else 0
-                    # V4L2 normally reports a monotonic kernel timestamp. Some drivers do not.
-                    self.capture_timestamp_ns = (
-                        device_ns if 0 < device_ns and 0 <= received_ns - device_ns <= 1_000_000_000
-                        else received_ns
-                    )
+                    self.capture_timestamp_ns = capture_timestamp_ns(self._cap)
                     if not self._has_received_frame:
                         self._has_received_frame = True
                         self._busy_warned = False

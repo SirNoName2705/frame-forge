@@ -76,8 +76,8 @@ def resolve_recording_microphone(source_name: str) -> Microphone:
 class PulseSampleMicrophone:
     """Expose the Pulse capture timestamps on the host's monotonic clock."""
 
-    def __init__(self, source_name: str) -> None:
-        self.source = resolve_recording_microphone(source_name)
+    def __init__(self, source_name: str | Microphone) -> None:
+        self.source = source_name if isinstance(source_name, Microphone) else resolve_recording_microphone(source_name)
         self._explicit_source = bool(source_name)
         self.blocks: queue.Queue[AudioBlock] = queue.Queue(maxsize=128)
         self._stop = threading.Event()

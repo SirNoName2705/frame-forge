@@ -1,25 +1,31 @@
 """Game Forge console and live pipeline scenarios with a simulated UVC source."""
 
 import importlib
+import json
+import queue
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
-from threading import Event
-from time import monotonic
+from threading import Event, Thread
+from time import monotonic, monotonic_ns
 from unittest.mock import Mock
 
+import av
 import cv2
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
 
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.capture_modes import CaptureMode
+from frame_forge.devices.sample_microphone import AudioBlock
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.game.audio import AudioRequest, AudioSource
+from frame_forge.game.samples import list_samples, record_game_sample
 from frame_forge.game.settings import GameSettings, GameSettingsStore
 from frame_forge.ui.game.control import ControlWindow
-from frame_forge.ui.game.live import frame_rect
+from frame_forge.ui.game.live import LiveWindow, frame_rect
 
 
 def test_game_cli_routes(tmp_path, monkeypatch):
@@ -141,6 +147,42 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         _wait_for(lambda: window.live._image.width() == 1440)
         assert len(opened) == 2
 
+        # Record the live source with the split visible. Neither VSR nor the white divider may be encoded.
+        assert not window.settings.split_enabled
+        window._update_settings(split_enabled=True)
+        assert window.live._before is not None
+        window.hold_before.pressed.emit()
+        assert window.live._before is None
+        window.hold_before.released.emit()
+        window.activate.click()
+        assert window.live._before is None
+        window.activate.click()
+        _wait_for(lambda: window.live._before is not None)
+        window.record.click()
+        _wait_for(lambda: window.recording_status.text() == "Recording original video")
+        QTest.qWait(240)
+        window.record.click()
+        root = paths.samples_dir / "game"
+        _wait_for(lambda: window.recording_status.text().startswith("Saved Game sample"))
+        (sample,) = list_samples(root)
+        assert not list(paths.samples_dir.glob("*.mkv"))
+        metadata = json.loads(sample.with_name("metadata.json").read_text())
+        assert [metadata[key] for key in ("width", "height", "fps", "format", "input_aspect_ratio")] == [
+            720, 480, 60, "YUYV", 1.5,
+        ]
+        assert metadata["timestamp"].endswith("+00:00")
+        with av.open(str(sample)) as clip:
+            assert not clip.streams.audio
+            frames = list(clip.decode(video=0))
+            assert len(frames) > 2
+            assert np.max(frames[0].to_ndarray(format="bgr24")) < 8
+        window.video_input.source.set_value(str(sample), emit=True)
+        _wait_for(lambda: window.live._before is not None and window.video_input.status.text() == "Game sample loop active")
+        assert window.live._image.width() == 1440 and not window.record.isEnabled()
+        _wait_for(lambda: window.pipeline._clip_generation > 0)
+        window.video_input.source.set_value("", emit=True)
+        _wait_for(lambda: window.video_input.status.text() == "Signal active")
+
         card = window.effects.cards["vsr"]
         card.target_width.setValue(1920)
         card.target_height.setValue(1080)
@@ -178,6 +220,94 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         assert window.live.isVisible()
     finally:
         window.close()
+
+
+def test_game_split_framing_and_mouse():
+    app = QApplication.instance() or QApplication([])
+    live = LiveWindow()
+    live.resize(160, 90)
+    try:
+        # Different resolutions and aspect ratios, with a matching horizontal feature.
+        before = np.zeros((90, 120, 3), dtype=np.uint8)
+        after = np.zeros((180, 320, 3), dtype=np.uint8)
+        before[45:, :, 2] = 255
+        after[90:, :, 0] = 255
+        live.show()
+        for mode in ("Fit", "Fill", "Stretch"):
+            live.present(after, 4 / 3, mode, "", before=before)
+            app.processEvents()
+            image = live.grab().toImage()
+            assert image.pixelColor(35, 38).red() == image.pixelColor(125, 38).blue() == 0
+            assert image.pixelColor(35, 52).red() == image.pixelColor(125, 52).blue() == 255
+            assert image.pixelColor(80, 52).green() == 255
+        QTest.mousePress(live, Qt.MouseButton.LeftButton, pos=QPoint(80, 52))
+        QTest.mouseMove(live, QPoint(112, 52))
+        QTest.mouseRelease(live, Qt.MouseButton.LeftButton, pos=QPoint(112, 52))
+        assert live.grab().toImage().pixelColor(100, 52).red() == 255
+        assert live.grab().toImage().pixelColor(112, 52).green() == 255
+        live.present(after, 4 / 3, "Stretch", "")
+        assert live.grab().toImage().pixelColor(112, 52).blue() == 255
+        assert live.grab().toImage().pixelColor(112, 52).green() == 0
+    finally:
+        live.close()
+
+
+def test_game_recording_with_silent_capture_audio(tmp_path, monkeypatch):
+    class Silence:
+        def __init__(self, source):
+            assert source.name == "silent-capture" and source.index == 21
+            self.blocks = queue.Queue()
+            self.stop = Event()
+
+        def __enter__(self):
+            def feed():
+                while not self.stop.is_set():
+                    self.blocks.put(AudioBlock(monotonic_ns() - 20_000_000, bytes(1920)))
+                    self.stop.wait(0.02)
+
+            self.thread = Thread(target=feed)
+            self.thread.start()
+            return self
+
+        def check(self, **kwargs):
+            pass
+
+        def __exit__(self, *_args):
+            self.stop.set()
+            self.thread.join()
+
+    @contextmanager
+    def capture(tap):
+        def feed():
+            for _ in range(12):
+                if not tap.push(np.zeros((48, 64, 3), np.uint8), monotonic_ns(), 50):
+                    return
+                if tap.stopped.wait(0.02):
+                    return
+            stop.set()
+
+        thread = Thread(target=feed)
+        thread.start()
+        try:
+            yield
+        finally:
+            tap.stopped.set()
+            thread.join()
+
+    monkeypatch.setattr("frame_forge.pipeline.av_sample.PulseSampleMicrophone", Silence)
+    monkeypatch.setattr("frame_forge.game.samples.list_sources", lambda: (
+        AudioSource("silent-capture", "Silence", None, 21),
+    ))
+    stop = Event()
+    path = record_game_sample(
+        tmp_path, CaptureMode("YUYV", 64, 48, 50), 4 / 3,
+        AudioRequest(source="silent-capture", enabled=True, muted=True), capture, stop,
+    )
+    with av.open(str(path)) as clip:
+        assert len(clip.streams.video) == len(clip.streams.audio) == 1
+        blocks = list(clip.decode(audio=0))
+        assert sum(block.samples for block in blocks) >= 9000
+        assert all(not block.to_ndarray().any() for block in blocks)
 
 
 def test_display_framing():

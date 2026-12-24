@@ -25,6 +25,7 @@ class GameSettings:
     fullscreen: bool = False
     framing: str = "Fit"
     aspect: str = "Auto"
+    split_enabled: bool = False
     vsr_enabled: bool = False
     vsr_quality: int = 3
     vsr_strength: float = 1.0

@@ -15,6 +15,7 @@ class AudioSource:
     name: str
     label: str
     usb_device: Path | None
+    index: int = -1
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +43,7 @@ def list_sources() -> tuple[AudioSource, ...]:
             continue
         path = properties.get("sysfs.path")
         physical = usb_device((Path("/sys") / path.lstrip("/")).resolve()) if path else None
-        sources.append(AudioSource(name, source["description"], physical))
+        sources.append(AudioSource(name, source["description"], physical, source["index"]))
     return tuple(sources)
 
 

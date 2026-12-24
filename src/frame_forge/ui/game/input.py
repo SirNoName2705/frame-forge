@@ -1,20 +1,28 @@
 """Device selection and format negotiation controls for Game Forge."""
 
+from pathlib import Path
+
 from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from frame_forge.devices.capture_modes import CaptureMode, list_capture_modes
 from frame_forge.devices.v4l2 import list_capture_cameras
+from frame_forge.game.samples import list_samples
 from frame_forge.game.settings import GameSettings
 from frame_forge.ui.widgets import ForgeChoiceRow
 
 
 class VideoInput(QWidget):
     selected = Signal(str, object)
+    sample_selected = Signal(object)
 
-    def __init__(self, settings: GameSettings, excluded_devices: tuple[str, ...]) -> None:
+    def __init__(self, settings: GameSettings, excluded_devices: tuple[str, ...], samples_root: Path) -> None:
         super().__init__()
         self._excluded_devices = excluded_devices
+        self._samples_root = samples_root
+        self._samples = ()
+        self.source = ForgeChoiceRow("Video source", [("Live capture card", "")])
+        self.source.value_changed.connect(self._select_source)
         self._device = settings.device
         self._modes: list[CaptureMode] = []
         self._devices = None
@@ -29,7 +37,7 @@ class VideoInput(QWidget):
         self.status.setWordWrap(True)
         self.parameters = QLabel()
         layout = QVBoxLayout(self)
-        for widget in (self.device, self.pixel_format, self.resolution, self.rate, self.status, self.parameters):
+        for widget in (self.source, self.device, self.pixel_format, self.resolution, self.rate, self.status, self.parameters):
             layout.addWidget(widget)
         layout.addStretch()
         self.device.value_changed.connect(self._select_device)
@@ -38,6 +46,13 @@ class VideoInput(QWidget):
         self.rate.value_changed.connect(self._publish)
 
     def refresh(self) -> None:
+        samples = list_samples(self._samples_root)
+        if samples != self._samples:
+            self._samples = samples
+            self.source.set_choices([
+                ("Live capture card", ""),
+                *((f"Game sample · {path.parent.name}", str(path)) for path in samples),
+            ], emit=True)
         try:
             devices = list_capture_cameras(self._excluded_devices)
         except OSError:
@@ -53,6 +68,20 @@ class VideoInput(QWidget):
         self.device.set_choices(choices)
         self.device.set_value(self._device)
         self._load_modes(present)
+
+    @property
+    def sample(self) -> Path | None:
+        path = self.source.get_value()
+        return Path(path) if path else None
+
+    def _select_source(self) -> None:
+        sample = self.sample
+        for widget in (self.device, self.pixel_format, self.resolution, self.rate):
+            widget.setVisible(sample is None)
+        if sample is None:
+            self._publish()
+        else:
+            self.sample_selected.emit(sample)
 
     def _select_device(self, device: str) -> None:
         self._device = device
@@ -98,4 +127,5 @@ class VideoInput(QWidget):
         mode = CaptureMode(fourcc, *size.toTuple(), fps) if fourcc and size and fps else None
         if mode is not None:
             self._preferred = mode
-        self.selected.emit(self._device, mode)
+        if self.sample is None:
+            self.selected.emit(self._device, mode)

@@ -10,6 +10,7 @@ import threading
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from time import monotonic_ns
 
 import cv2
 import numpy as np
@@ -403,6 +404,14 @@ class VirtualCameraSink:
                 self._fd = None
                 self._last_fps = None
                 log.info("Closed virtual camera sink %s", self.device)
+
+
+def capture_timestamp_ns(cap: cv2.VideoCapture) -> int:
+    received_ns = monotonic_ns()
+    device_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+    device_ns = round(device_ms * 1_000_000) if np.isfinite(device_ms) else 0
+    # V4L2 normally reports a monotonic kernel timestamp. Some drivers do not.
+    return device_ns if 0 < device_ns and 0 <= received_ns - device_ns <= 1_000_000_000 else received_ns
 
 
 def open_capture_stream(
