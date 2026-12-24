@@ -96,16 +96,20 @@ class AppSettingsStore:
         self.save(replace(self.load(), **changes))
 
     def save(self, settings: AppSettings) -> None:
-        temporary_path = None
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as temporary:
-                temporary_path = Path(temporary.name)
-                yaml.safe_dump(asdict(settings), temporary, sort_keys=False)
-            os.replace(temporary_path, self.path)
-        except OSError as exc:
-            log.warning("Could not save application settings to %s: %s", self.path, exc)
-        finally:
-            if temporary_path is not None:
-                with suppress(OSError):
-                    temporary_path.unlink(missing_ok=True)
+        save_yaml_settings(self.path, asdict(settings))
+
+
+def save_yaml_settings(path: Path, values: dict) -> None:
+    temporary_path = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            yaml.safe_dump(values, temporary, sort_keys=False)
+        os.replace(temporary_path, path)
+    except OSError as exc:
+        log.warning("Could not save application settings to %s: %s", path, exc)
+    finally:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink(missing_ok=True)

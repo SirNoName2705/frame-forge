@@ -21,6 +21,7 @@ rtx = [
 
 [project.scripts]
 frame-forge = "frame_forge.app:main"
+game-forge = "frame_forge.game.app:main"
 
 [build-system]
 requires = ["hatchling"]

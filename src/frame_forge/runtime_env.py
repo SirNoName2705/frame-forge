@@ -192,10 +192,11 @@ def compute_required_env_updates(paths: AppPaths) -> dict[str, str]:
     return updates
 
 
-def ensure_nvidia_runtime_env(allow_reexec: bool = True) -> AppPaths:
+def ensure_nvidia_runtime_env(allow_reexec: bool = True, *, prepare_dirs: bool = True) -> AppPaths:
     """Ensure dynamic-linker env vars for the native NVIDIA SDKs are active via one-shot execve."""
     paths = resolve_paths()
-    paths.ensure_dirs()
+    if prepare_dirs:
+        paths.ensure_dirs()
     session_log = configure_logging(logs_dir=paths.logs_dir)
     log = get_logger("runtime_env")
 

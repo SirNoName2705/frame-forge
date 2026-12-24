@@ -25,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="frame-forge",
         description="Local Linux/Wayland webcam control & real-time RTX video effects studio",
     )
+    parser.add_argument("--game", action="store_true", help="Launch the Game Forge capture and live windows")
     parser.add_argument("--language", choices=SUPPORTED_LANGUAGES, help="Override the saved desktop UI language (initially en)")
     parser.add_argument("--theme", choices=THEME_MODES,
                         help="Override the saved desktop GUI color scheme (initially forge)")
@@ -107,6 +108,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.game:
+        from frame_forge.game.app import run
+
+        return run()
 
     if args.install_desktop or args.uninstall_desktop:
         cfg = load_runtime_config()

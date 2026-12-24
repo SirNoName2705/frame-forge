@@ -144,7 +144,7 @@ class SdkCoreCardWidget(QGroupBox):
         self,
         spec: SdkCoreSpec,
         *,
-        on_install_recommended: Callable[[SdkCoreSpec], None],
+        on_install_recommended: Callable[[SdkCoreSpec], None] | None,
         on_install_core: Callable[[SdkCoreSpec], None],
         parent: QWidget | None = None,
     ) -> None:
@@ -162,7 +162,7 @@ class SdkCoreCardWidget(QGroupBox):
         form.setRowVisible(self.gpu_label, False)
 
         self.recommended_button: QPushButton | None = None
-        if spec.pipeline_integrated:
+        if spec.pipeline_integrated and on_install_recommended is not None:
             pack_label = (
                 tr("Install / Verify Recommended VFX Pack")
                 if spec.family == "vfx"
@@ -223,7 +223,7 @@ class MaxineSdkTabWidget(QWidget):
         core_spec: SdkCoreSpec,
         features: tuple[FeaturePackageSpec, ...],
         *,
-        on_install_recommended: Callable[[SdkCoreSpec], None],
+        on_install_recommended: Callable[[SdkCoreSpec], None] | None,
         on_install_core: Callable[[SdkCoreSpec], None],
         on_install_feature: Callable[[FeaturePackageSpec], None],
         parent: QWidget | None = None,
@@ -264,7 +264,7 @@ class MaxineSdkTabWidget(QWidget):
         self.additional_toggle: QPushButton | None = None
         self.additional_group: QGroupBox | None = None
         if additional:
-            group_title = tr("Additional SDK Features") if recommended else tr("Audio Effects Models")
+            group_title = tr("Audio Effects Models") if core_spec.family == "afx" else tr("Additional SDK Features")
             self.additional_group = QGroupBox(group_title, self)
             add_layout = QVBoxLayout(self.additional_group)
             for spec in additional:
@@ -302,9 +302,10 @@ class ModelsSetup(QWidget):
     open_settings_requested = Signal()
     hdri_installed = Signal(str)
 
-    def __init__(self, config: RuntimeConfig) -> None:
+    def __init__(self, config: RuntimeConfig, *, game: bool = False) -> None:
         super().__init__()
         self.config = config
+        self._game = game
         paths = config.paths
         root = paths.portable_root
         self.env_file = resolve_dotenv_path(paths)
@@ -352,8 +353,9 @@ class ModelsSetup(QWidget):
             (tr("Software License Agreement"), license_base + "nvidia-software-license-agreement/"),
             (tr("AI Product Terms"), license_base + "product-specific-terms-for-ai-products/"),
             (tr("VFX Model License"), license_base + "nvidia-open-model-license/"),
-            (tr("AR Model License"), community_pdf),
         ]
+        if not game:
+            terms.append((tr("AR Model License"), community_pdf))
         links = QLabel(" · ".join(f'<a href="{url}">{label}</a>' for label, url in terms))
         links.setOpenExternalLinks(True)
         links.setWordWrap(True)
@@ -367,20 +369,25 @@ class ModelsSetup(QWidget):
         self.subtabs.tabBar().setProperty("forgeCompactTabs", True)
         self.subtabs.setUsesScrollButtons(True)
         self.subtabs.setElideMode(Qt.TextElideMode.ElideNone)
-        self.base_tab = self._build_base_hdris_tab()
-        self.subtabs.addTab(self.base_tab, tr("Base && HDRIs"))
+        families = [("vfx", tr("Video Effects (VFX)"))]
+        if not game:
+            self.base_tab = self._build_base_hdris_tab()
+            self.subtabs.addTab(self.base_tab, tr("Base && HDRIs"))
+            families.extend([("ar", tr("Eye Contact && AR")), ("afx", tr("Audio Effects (AFX)"))])
+        else:
+            self.subtabs.tabBar().hide()
 
         self.sdk_tabs: dict[str, MaxineSdkTabWidget] = {}
-        for family, tab_label in (
-            ("vfx", tr("Video Effects (VFX)")),
-            ("ar", tr("Eye Contact && AR")),
-            ("afx", tr("Audio Effects (AFX)")),
-        ):
-            # Only public packages get cards. The installer resolves their dependencies.
+        for family, tab_label in families:
+            features = features_for_family(family)
+            if game:
+                features = tuple(
+                    spec for spec in features if spec.id in {"vfx_video_superres", "vfx_frame_generation"}
+                )
             sdk_tab = MaxineSdkTabWidget(
                 SDK_CORES[family],
-                features_for_family(family),
-                on_install_recommended=self._start_recommended_pack,
+                features,
+                on_install_recommended=None if game else self._start_recommended_pack,
                 on_install_core=self._start_core_only,
                 on_install_feature=self._on_feature_action,
                 parent=self.subtabs,
@@ -388,8 +395,9 @@ class ModelsSetup(QWidget):
             self.sdk_tabs[family] = sdk_tab
             self.subtabs.addTab(sdk_tab, tab_label)
         self.vfx_tab = self.sdk_tabs["vfx"]
-        self.ar_tab = self.sdk_tabs["ar"]
-        self.afx_tab = self.sdk_tabs["afx"]
+        if not game:
+            self.ar_tab = self.sdk_tabs["ar"]
+            self.afx_tab = self.sdk_tabs["afx"]
         layout.addWidget(self.subtabs)
 
         # Shared Setup Footer (Restart / Cancel / Status / Progress / Log)
@@ -492,38 +500,14 @@ class ModelsSetup(QWidget):
         caps = self._caps
         busy = self.running
         script_available = self.script.is_file()
-        self._afx_status = detect_afx_denoiser(self.config)
-        afx_state = self._afx_status.state
-
-        # 1. CPU / Base Card
-        cpu_installed = is_feature_installed(paths, CPU_BACKGROUND_SPEC, self.compute_capability)
-        if caps.blur_available and caps.background_provider == Provider.PORTABLE_CPU_ONNX:
-            cpu_status = tr("Ready on CPU")
-        elif cpu_installed:
-            cpu_status = (
-                tr("Installed (GPU preferred)")
-                if self._gpu_background
-                else tr("Installed · verify model")
-            )
-        else:
-            cpu_status = tr("Not installed · ~6 MB download")
-        cpu_btn = (
-            tr("Verify CPU Background Model")
-            if cpu_installed
-            else tr("Download CPU Background Model")
-        )
-        self.cpu_feature_card.update_state(
-            installed=cpu_installed,
-            can_run=True,
-            busy=busy,
-            custom_status=cpu_status,
-            custom_button=cpu_btn,
-        )
-        self.hdri_card.refresh_hdri_status()
+        if not self._game:
+            self._afx_status = detect_afx_denoiser(self.config)
+            self._refresh_base_state(busy)
 
         # 2. Maxine SDK Sub-Tabs (VFX, AR, AFX)
         for family, sdk_tab in self.sdk_tabs.items():
             if family == "afx":
+                afx_state = self._afx_status.state
                 core_ok = afx_state in (
                     AfxDenoiserState.DENOISER_MISSING,
                     AfxDenoiserState.READY_ON_DISK,
@@ -537,7 +521,8 @@ class ModelsSetup(QWidget):
             can_nvidia = supported_gpu and script_available
             if not supported_gpu and family != "afx":
                 sdk_tab.notice_label.setText(
-                    tr(
+                    tr("Not available on this device (no supported NVIDIA RTX GPU detected).")
+                    if self._game else tr(
                         "Not available on this device (no supported NVIDIA RTX GPU detected). "
                         "Use the Base & HDRIs tab for CPU background effects."
                     )
@@ -600,6 +585,33 @@ class ModelsSetup(QWidget):
                 else:
                     feat_ok = is_feature_installed(paths, spec, self.compute_capability)
                     card.update_state(installed=feat_ok, can_run=can_nvidia, busy=busy)
+
+    def _refresh_base_state(self, busy: bool) -> None:
+        paths, caps = self.config.paths, self._caps
+        cpu_installed = is_feature_installed(paths, CPU_BACKGROUND_SPEC, self.compute_capability)
+        if caps.blur_available and caps.background_provider == Provider.PORTABLE_CPU_ONNX:
+            cpu_status = tr("Ready on CPU")
+        elif cpu_installed:
+            cpu_status = (
+                tr("Installed (GPU preferred)")
+                if self._gpu_background
+                else tr("Installed · verify model")
+            )
+        else:
+            cpu_status = tr("Not installed · ~6 MB download")
+        cpu_btn = (
+            tr("Verify CPU Background Model")
+            if cpu_installed
+            else tr("Download CPU Background Model")
+        )
+        self.cpu_feature_card.update_state(
+            installed=cpu_installed,
+            can_run=True,
+            busy=busy,
+            custom_status=cpu_status,
+            custom_button=cpu_btn,
+        )
+        self.hdri_card.refresh_hdri_status()
 
     def _on_feature_action(self, spec: FeaturePackageSpec) -> None:
         if spec.family == "cpu":

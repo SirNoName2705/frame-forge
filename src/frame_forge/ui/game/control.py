@@ -1,0 +1,288 @@
+"""Control Window for source selection, live framing, models and effects."""
+
+from dataclasses import replace
+
+from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtGui import QGuiApplication, QScreen
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QPushButton,
+    QScrollArea,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from frame_forge.config import DEFAULT_VCAM_DEVICE, RuntimeConfig
+from frame_forge.game.pipeline import EffectConfig, GamePipeline
+from frame_forge.game.settings import (
+    ASPECT_RATIOS,
+    ASPECT_VALUES,
+    FRAMING_MODES,
+    GameSettingsStore,
+)
+from frame_forge.models_catalog import is_feature_installed
+from frame_forge.ngc_credentials import set_session_ngc_key
+from frame_forge.ui.game.effects import GameSuperResolutionCard
+from frame_forge.ui.game.input import VideoInput
+from frame_forge.ui.game.live import LiveWindow
+from frame_forge.ui.models_setup import ModelsSetup
+from frame_forge.ui.widgets import ForgeChoiceRow
+
+
+class ControlWindow(QMainWindow):
+    def __init__(self, config: RuntimeConfig) -> None:
+        super().__init__()
+        self.setWindowTitle("Game Forge · Control Window")
+        self.resize(820, 560)
+        self._store = GameSettingsStore(config.paths.config_dir / "game.yaml")
+        self.settings = self._store.load()
+        self.restart_requested = False
+        self._active = True
+        self._holding = False
+        self._closing = False
+        self._screen: QScreen | None = None
+
+        self.live = LiveWindow()
+        self.live.installEventFilter(self)
+        excluded = (DEFAULT_VCAM_DEVICE, config.vcam_device)
+        self.pipeline = GamePipeline(config.paths.nvidia_dir, config.gpu_id, excluded)
+        self.video_input = VideoInput(self.settings, excluded)
+        self.video_input.selected.connect(self._select_input)
+        self.effects = GameSuperResolutionCard(self.settings)
+        self.effects.changed.connect(lambda changes: self._update_settings(**changes))
+        self.models = ModelsSetup(config, game=True)
+        self.models.setup_stopped.connect(self._models_changed)
+        self.models.restart_requested.connect(self._restart)
+
+        root = QWidget()
+        layout = QVBoxLayout(root)
+        body = QHBoxLayout()
+        self.sidebar = QListWidget()
+        self.sidebar.setObjectName("forgeNavigation")
+        self.sidebar.setFixedWidth(128)
+        self.pages = QStackedWidget()
+        for title, page in (
+            ("Effects", self._effects_page()),
+            ("Video Input", self.video_input),
+            ("Model Setup", self.models),
+            ("Settings", self._settings_page()),
+        ):
+            self.sidebar.addItem(title)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidget(page)
+            self.pages.addWidget(scroll)
+        body.addWidget(self.sidebar)
+        body.addWidget(self.pages, 1)
+        layout.addLayout(body, 1)
+        self.sidebar.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.sidebar.setCurrentRow(0)
+        layout.addWidget(self._master_bar())
+        self.setCentralWidget(root)
+
+        self.models.open_settings_requested.connect(lambda: self.sidebar.setCurrentRow(3))
+        self._app = QGuiApplication.instance()
+        self._app.screenAdded.connect(self._refresh_monitors)
+        self._app.screenRemoved.connect(self._refresh_monitors)
+        self._refresh_monitors()
+        self.video_input.refresh()
+        self._models_changed()
+
+        self._refresh_timer = QTimer(self, interval=1000)
+        self._refresh_timer.timeout.connect(self.video_input.refresh)
+        self._refresh_timer.start()
+        self._frame_timer = QTimer(self, interval=12)
+        self._frame_timer.timeout.connect(self._present)
+        self._frame_timer.start()
+
+    def _effects_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(self.effects)
+        layout.addStretch()
+        return page
+
+    def _settings_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.monitor = ForgeChoiceRow("Display monitor")
+        self.monitor.value_changed.connect(self._select_monitor)
+        start_fullscreen = QCheckBox("Start in fullscreen")
+        start_fullscreen.setChecked(self.settings.fullscreen)
+        start_fullscreen.toggled.connect(lambda fullscreen: self._update_settings(fullscreen=fullscreen))
+        self.fullscreen = QPushButton("Enter fullscreen")
+        self.fullscreen.clicked.connect(lambda: self.live.set_fullscreen(not self.live.isFullScreen()))
+        self.live.fullscreen_changed.connect(
+            lambda active: self.fullscreen.setText("Exit fullscreen" if active else "Enter fullscreen")
+        )
+        framing = ForgeChoiceRow("Display framing", [(mode, mode) for mode in FRAMING_MODES])
+        framing.set_value(self.settings.framing)
+        framing.value_changed.connect(lambda mode: self._update_settings(framing=mode))
+        aspect = ForgeChoiceRow("Input aspect ratio", [(ratio, ratio) for ratio in ASPECT_RATIOS])
+        aspect.set_value(self.settings.aspect)
+        aspect.value_changed.connect(lambda ratio: self._update_settings(aspect=ratio))
+        key = QLineEdit()
+        key.setEchoMode(QLineEdit.EchoMode.Password)
+        key.setPlaceholderText("NVIDIA NGC key for this session")
+        key.setAccessibleName("NVIDIA NGC key")
+        use_key = QPushButton("Use NGC key for this session")
+
+        def apply_key() -> None:
+            set_session_ngc_key(key.text())
+            key.clear()
+            self.models.refresh_ngc_key_status()
+
+        use_key.clicked.connect(apply_key)
+        for widget in (self.monitor, start_fullscreen, self.fullscreen, framing, aspect, key, use_key):
+            layout.addWidget(widget)
+        layout.addStretch()
+        return page
+
+    def _master_bar(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("forgeMasterBar")
+        layout = QVBoxLayout(bar)
+        self.pipeline_status = QLabel()
+        self.pipeline_status.setWordWrap(True)
+        layout.addWidget(self.pipeline_status)
+        row = QHBoxLayout()
+        self.hold_before = QPushButton("Hold Before")
+        self.hold_before.pressed.connect(lambda: self._hold(True))
+        self.hold_before.released.connect(lambda: self._hold(False))
+        self.activate = QPushButton("Deactivate Pipeline")
+        self.activate.clicked.connect(self._toggle_pipeline)
+        show_live = QPushButton("Show Live Window")
+        show_live.clicked.connect(lambda: self.live.open(self.live.isFullScreen()))
+        for button in (self.hold_before, self.activate, show_live):
+            row.addWidget(button)
+        layout.addLayout(row)
+        return bar
+
+    def show_windows(self) -> None:
+        self.show()
+        self.live.open(self.settings.fullscreen)
+
+    def _select_input(self, device, mode) -> None:
+        self.pipeline.select_input(device, mode)
+        changes = {"device": device}
+        if mode is not None:
+            changes.update(mode_fourcc=mode.fourcc, mode_width=mode.width, mode_height=mode.height, mode_fps=mode.fps)
+        self._update_settings(**changes)
+
+    def _refresh_monitors(self, removed: QScreen | None = None) -> None:
+        screens = {screen.name(): screen for screen in self._app.screens() if screen is not removed}
+        primary = self._app.primaryScreen()
+        default = primary if primary in screens.values() else next(iter(screens.values()), None)
+        self.monitor.set_choices([("Primary display", ""), *((name, name) for name in screens)])
+        chosen = self.settings.monitor if self.settings.monitor in screens else ""
+        self.monitor.set_value(chosen)
+        screen = screens.get(chosen, default)
+        if screen is not None and screen is not self._screen:
+            self._screen = screen
+            self.live.set_monitor(screen)
+
+    def _select_monitor(self, name: str) -> None:
+        self._update_settings(monitor=name)
+        self._refresh_monitors()
+
+    def _update_settings(self, **changes) -> None:
+        settings = replace(self.settings, **changes)
+        if settings != self.settings:
+            self.settings = settings
+            self._store.save(settings)
+            self._configure()
+            self._update_model_note()
+            self._present()
+
+    def _update_model_note(self) -> None:
+        model = self.models.vfx_tab.cards_by_id["vfx_video_superres"].spec
+        installed = is_feature_installed(self.models.config.paths, model, self.models.compute_capability)
+        self.effects.show_runtime_note(
+            "Install VFX Core and AI Video Super Resolution in Model Setup."
+            if not installed and self.settings.vsr_quality != 0 else ""
+        )
+
+    def _models_changed(self) -> None:
+        self._update_model_note()
+        self.pipeline.reload_effect()
+        self._configure()
+
+    def _configure(self) -> None:
+        settings = self.settings
+        config = EffectConfig(settings.width, settings.height, settings.vsr_quality, settings.vsr_strength)
+        self.pipeline.configure(config if self._active and settings.vsr_enabled else None)
+
+    def _toggle_pipeline(self) -> None:
+        self._active = not self._active
+        self.activate.setText("Deactivate Pipeline" if self._active else "Activate Pipeline")
+        self._configure()
+        self._present()
+
+    def _hold(self, enabled: bool) -> None:
+        self._holding = enabled
+        self._present()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.live and event.type() == QEvent.Type.Close and self._holding:
+            self._hold(False)
+        return super().eventFilter(watched, event)
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.WindowDeactivate and getattr(self, "_holding", False):
+            self._hold(False)
+        return super().event(event)
+
+    def _present(self) -> None:
+        view = self.pipeline.snapshot()
+        status = view.input_status
+        if self.video_input.status.text() != status:
+            self.video_input.status.setText(status)
+        parameters = str(view.signal) if view.signal else ""
+        if self.video_input.parameters.text() != parameters:
+            self.video_input.parameters.setText(parameters)
+        frame = view.original
+        if not self._holding and self._active and view.processed is not None:
+            frame = view.processed
+        aspect = ASPECT_VALUES.get(self.settings.aspect, 16 / 9)
+        if self.settings.aspect == "Auto" and view.signal is not None:
+            aspect = view.signal.width / view.signal.height
+        self.live.present(frame, aspect, self.settings.framing, status)
+        if self._holding:
+            pipeline_status = "Original · Hold Before"
+        elif not self._active:
+            pipeline_status = "Pipeline inactive · Original"
+        elif view.original is None:
+            pipeline_status = f"Pipeline active · {status}"
+        else:
+            pipeline_status = f"Pipeline active · {view.effect_status}"
+        if view.processed is not None and not self._holding:
+            height, width = view.processed.shape[:2]
+            pipeline_status += f" · {width}×{height}"
+        if self.pipeline_status.text() != pipeline_status:
+            self.pipeline_status.setText(pipeline_status)
+
+    def _restart(self) -> None:
+        self.restart_requested = True
+        self.close()
+
+    def closeEvent(self, event) -> None:
+        if self.models.running:
+            if not self._closing:
+                self._closing = True
+                self.models.setup_stopped.connect(self.close)
+                self.models.cancel_setup()
+            event.ignore()
+            return
+        self._frame_timer.stop()
+        self._refresh_timer.stop()
+        self.pipeline.close()
+        self.live.close()
+        super().closeEvent(event)

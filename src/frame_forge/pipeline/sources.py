@@ -24,6 +24,7 @@ from frame_forge.config import (
 from frame_forge.devices.v4l2 import (
     V4L2Controller,
     list_capture_cameras,
+    open_capture_stream,
     probe_v4l2_capture_free,
     resolve_camera_path,
 )
@@ -138,17 +139,7 @@ class LiveCameraSource:
 
         match = re.fullmatch(r"/dev/video(\d+)", detail)
         open_target: int | str = int(match.group(1)) if match else detail
-        cap = cv2.VideoCapture(open_target, cv2.CAP_V4L2)
-        if not cap.isOpened():
-            cap.release()
-            raise RuntimeError(f"Failed to open V4L2 camera at {resolved} ({detail})")
-
-        # Keep OpenCV's default V4L2 mmap ring buffer (4 buffers); setting BUFFERSIZE=1
-        # starves uvcvideo during MJPG decode and drops 30 FPS down to 15 FPS.
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self.width))
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.height))
-        cap.set(cv2.CAP_PROP_FPS, float(self.fps))
+        cap = open_capture_stream(open_target, "MJPG", self.width, self.height, self.fps)
         negotiated_fps = cap.get(cv2.CAP_PROP_FPS)
         self.output_fps = negotiated_fps if 0 < negotiated_fps < float("inf") else float(self.fps)
 

@@ -403,3 +403,21 @@ class VirtualCameraSink:
                 self._fd = None
                 self._last_fps = None
                 log.info("Closed virtual camera sink %s", self.device)
+
+
+def open_capture_stream(
+    device: str | int, fourcc: str, width: int, height: int, fps: float
+) -> cv2.VideoCapture:
+    """Open and configure an OpenCV V4L2 capture stream with the driver's default ring size."""
+    cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+    try:
+        if not cap.isOpened():
+            raise RuntimeError(f"Failed to open V4L2 camera at {device}")
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(width))
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(height))
+        cap.set(cv2.CAP_PROP_FPS, float(fps))
+        return cap
+    except BaseException:
+        cap.release()
+        raise
