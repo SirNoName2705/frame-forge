@@ -39,6 +39,14 @@ class PipelineView:
     comparison_original: np.ndarray | None
     recording: bool
     recording_status: str
+    crop_input: np.ndarray | None
+
+
+def _crop_prefix(stages: tuple[Stage, ...]) -> tuple[Stage, ...] | None:
+    for index, stage in enumerate(stages):
+        if stage.kind == "crop":
+            return stages[:index]
+    return None
 
 
 class _EffectChain:
@@ -49,10 +57,14 @@ class _EffectChain:
         self._vfg = None
         self._previous = None
         self._tune = ImageTuneEffect()
+        self.crop_input = None
 
-    def process(self, frame: np.ndarray) -> tuple[np.ndarray, ...]:
+    def process(self, frame: np.ndarray, *, crop_index: int | None = None) -> tuple[np.ndarray, ...]:
         batch = (frame,)
-        for size in self._sizes:
+        self.crop_input = None
+        for index, size in enumerate(self._sizes):
+            if index == crop_index:
+                self.crop_input = batch[0]
             kind = size.stage.kind
             values = size.stage.values
             try:
@@ -63,6 +75,8 @@ class _EffectChain:
             except (AttributeError, OSError, RuntimeError, ValueError, cv2.error) as exc:
                 name = "VSR" if kind == "vsr" else TITLES[kind]
                 raise RuntimeError(f"{name} unavailable ({exc})") from exc
+        if crop_index == len(self._sizes):
+            self.crop_input = batch[0]
         return batch
 
     def _apply(self, frame: np.ndarray, size: StageSize) -> np.ndarray:
@@ -130,7 +144,7 @@ class GamePipeline:
         self._unavailable: dict[str, str] = {}
         self._source_generation = 0
         self._effect_generation = 0
-        self._original = self._processed = None
+        self._original = self._processed = self._crop_input = None
         self._pending_presentation = None
         self._presentation: tuple[tuple[np.ndarray, ...], float, float, np.ndarray] | None = None
         self._comparison_original = None
@@ -163,7 +177,7 @@ class GamePipeline:
                 self._capture_request = source, mode
                 self._source_generation += 1
                 self._input_status = status
-                self._signal = self._original = None
+                self._signal = self._original = self._crop_input = None
                 self._clear_processed()
                 self._condition.notify_all()
 
@@ -221,16 +235,19 @@ class GamePipeline:
                 self._record_tap, self._record_mode = None, None
 
     def configure(self, stages: tuple[Stage, ...], unavailable: dict[str, str]) -> None:
-        active = tuple(stage for stage in stages if stage.enabled)
+        active = tuple(stage for stage in stages if stage.enabled or stage.kind == "crop")
         with self._condition:
             changed = active != self._effect_request or unavailable != self._unavailable
-            self._effect_request, self._unavailable = active, unavailable
             if changed:
-                self.reload_effect()
+                clear_crop = _crop_prefix(active) != _crop_prefix(self._effect_request) or unavailable != self._unavailable
+                self._effect_request, self._unavailable = active, unavailable
+                self.reload_effect(clear_crop=clear_crop)
 
-    def reload_effect(self) -> None:
+    def reload_effect(self, *, clear_crop: bool = True) -> None:
         with self._condition:
             self._effect_generation += 1
+            if clear_crop:
+                self._crop_input = None
             self._clear_processed()
             self._effect_status = "Waiting for input" if self._effect_request else "Original"
             self._condition.notify_all()
@@ -246,7 +263,7 @@ class GamePipeline:
                 self._processed = frames[min(index, len(frames) - 1)]
             return PipelineView(
                 self._original, self._processed, self._signal, self._input_status, self._effect_status,
-                self._comparison_original, self._recording, self._recording_status,
+                self._comparison_original, self._recording, self._recording_status, self._crop_input,
             )
 
     def close(self) -> None:
@@ -282,7 +299,7 @@ class GamePipeline:
                         self._effect_status = "Waiting for input" if self._effect_request else "Original"
                     if self._record_tap is not None:
                         self._record_tap.fail(status)
-                    self._signal = self._original = None
+                    self._signal = self._original = self._crop_input = None
                     self._clear_processed()
                     self._condition.notify_all()
                     self._condition.wait_for(lambda generation=generation: not self._capture_current(generation), timeout=0.75)
@@ -298,16 +315,22 @@ class GamePipeline:
             free, detail = probe_v4l2_capture_free(str(path))
             if not free:
                 return f"Capture device unavailable ({detail})"
-            requested = mode or CaptureMode("MJPG", 1280, 720, 60.0)
-            cap = open_capture_stream(detail, requested.fourcc, requested.width, requested.height, requested.fps)
-            code = int(cap.get(cv2.CAP_PROP_FOURCC))
-            fourcc = code.to_bytes(4, "little", signed=True).decode("ascii", errors="replace")
-            fourcc = fourcc if fourcc.isprintable() else "Unknown format"
-            fps = cap.get(cv2.CAP_PROP_FPS)
+            cap = (open_capture_stream(detail, mode.fourcc, mode.width, mode.height, mode.fps)
+                   if mode else open_capture_stream(detail))
+            size = None
             while self._capture_current(generation):
                 ok, frame = cap.read()
                 if not ok or frame is None or not frame.size:
                     return "No input signal" if path.exists() else "Capture device disconnected"
+                if frame.shape[:2] != size:
+                    # Read negotiated properties after the stream has started.
+                    size = frame.shape[:2]
+                    code = cap.get(cv2.CAP_PROP_FOURCC)
+                    fourcc = ""
+                    if np.isfinite(code) and -(1 << 31) <= code < 1 << 32:
+                        fourcc = (int(code) & 0xFFFFFFFF).to_bytes(4, "little").decode("ascii", errors="replace")
+                    fourcc = fourcc if fourcc and fourcc.isascii() and fourcc.isprintable() else "Unknown format"
+                    fps = cap.get(cv2.CAP_PROP_FPS)
                 self._publish_frame(frame, fourcc, fps, generation, "Signal active", timestamp=capture_timestamp_ns(cap))
             return ""
         except (OSError, RuntimeError, cv2.error, ValueError, OverflowError) as exc:
@@ -336,13 +359,13 @@ class GamePipeline:
 
     def _publish_frame(self, frame, fourcc, fps, generation, status, *, timestamp=None, new_clip=False) -> None:
         height, width = frame.shape[:2]
-        signal = CaptureMode(fourcc, width, height, fps if 0 < fps <= 1000 else 30.0)
+        signal = CaptureMode(fourcc, width, height, fps if 0 < fps <= 1000 else 0.0)
         with self._condition:
             if not self._capture_current(generation):
                 return
             if self._record_tap is not None and timestamp is not None:
                 if signal == self._record_mode:
-                    self._record_tap.push(frame, timestamp, signal.fps)
+                    self._record_tap.push(frame, timestamp, signal.fps or 30.0)
                 else:
                     self._record_tap.fail("Capture format changed during recording")
             self._clip_generation += int(new_clip)
@@ -355,6 +378,8 @@ class GamePipeline:
         previous = None
         active_size = None
         active_clip = -1
+        crop_index = None
+        valid = True
         status = "Original"
         try:
             while True:
@@ -378,25 +403,40 @@ class GamePipeline:
                     chain = None
                     if not stages or size is None:
                         continue
+                    crop_prefix = _crop_prefix(stages)
+                    crop_index = len(crop_prefix) if crop_prefix is not None else None
                     validation = validate_chain(stages, size, unavailable)
-                    if validation.state == "Error":
+                    valid = validation.state != "Error"
+                    status = " → ".join(TITLES[stage.kind] for stage in stages if stage.enabled) or "Original"
+                    if not valid:
                         status = f"Original · {validation.message}"
-                    else:
+                        if crop_prefix is not None:
+                            validation = validate_chain(crop_prefix, size, unavailable)
+                    if validation.state != "Error":
                         chain = _EffectChain(validation.sizes, self._nvidia_dir, self._gpu_id)
-                        status = " → ".join(TITLES[stage.kind] for stage in stages)
                 elif chain is None:
                     continue
 
                 batch = ()
+                crop_input = None
                 if chain is not None:
                     if clip != active_clip:
                         chain.start_clip()
                     active_clip = clip
                     try:
-                        batch = chain.process(frame)
+                        batch = chain.process(frame, crop_index=crop_index)
+                        crop_input = chain.crop_input
+                        if not valid or not any(stage.enabled for stage in stages):
+                            batch = ()
                     except (AttributeError, OSError, RuntimeError, ValueError, cv2.error) as exc:
+                        crop_input = chain.crop_input
                         chain.close()
                         chain = None
+                        if crop_input is not None and crop_prefix is not None and valid:
+                            # Keep the stage input available if a subsequent effect fails.
+                            prefix = validate_chain(crop_prefix, size, unavailable)
+                            chain = _EffectChain(prefix.sizes, self._nvidia_dir, self._gpu_id)
+                            valid = False
                         log.warning("Game effect chain failed: %s", exc)
                         status = f"Original · {exc}"
 
@@ -404,6 +444,7 @@ class GamePipeline:
                     if active_generation != (self._source_generation, self._effect_generation):
                         continue
                     self._effect_status = status
+                    self._crop_input = crop_input
                     if not batch:
                         self._clear_processed()
                     elif len(batch) == 1:

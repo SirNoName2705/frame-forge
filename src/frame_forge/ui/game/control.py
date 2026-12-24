@@ -27,9 +27,7 @@ from frame_forge.game.chain import MODEL_NAMES, Stage, validate_chain
 from frame_forge.game.pipeline import GamePipeline
 from frame_forge.game.samples import sample_aspect
 from frame_forge.game.settings import (
-    ASPECT_RATIOS,
     ASPECT_VALUES,
-    FRAMING_MODES,
     GameSettingsStore,
 )
 from frame_forge.models_catalog import is_feature_installed
@@ -65,6 +63,9 @@ class ControlWindow(QMainWindow):
         self.video_input = VideoInput(self.settings, excluded, self._samples_root)
         self.video_input.selected.connect(self._select_input)
         self.video_input.sample_selected.connect(self._select_sample)
+        self.video_input.aspect.value_changed.connect(lambda ratio: self._update_settings(aspect=ratio))
+        self.video_input.framing.value_changed.connect(lambda mode: self._update_settings(framing=mode))
+        self.video_input.show_live.clicked.connect(lambda: self.live.open(self.live.isFullScreen()))
         self._unavailable = {}
         self._input_mode = None
         self._validated_size = None
@@ -134,12 +135,8 @@ class ControlWindow(QMainWindow):
         self.live.fullscreen_changed.connect(
             lambda active: self.fullscreen.setText("Exit fullscreen" if active else "Enter fullscreen")
         )
-        framing = ForgeChoiceRow("Display framing", [(mode, mode) for mode in FRAMING_MODES])
-        framing.set_value(self.settings.framing)
-        framing.value_changed.connect(lambda mode: self._update_settings(framing=mode))
-        aspect = ForgeChoiceRow("Input aspect ratio", [(ratio, ratio) for ratio in ASPECT_RATIOS])
-        aspect.set_value(self.settings.aspect)
-        aspect.value_changed.connect(lambda ratio: self._update_settings(aspect=ratio))
+        framing = QPushButton("Input aspect and display framing")
+        framing.clicked.connect(lambda: self.sidebar.setCurrentRow(1))
         split = QCheckBox("Before/After Split")
         split.setChecked(self.settings.split_enabled)
         split.toggled.connect(lambda enabled: self._update_settings(split_enabled=enabled))
@@ -155,7 +152,7 @@ class ControlWindow(QMainWindow):
             self.models.refresh_ngc_key_status()
 
         use_key.clicked.connect(apply_key)
-        for widget in (self.monitor, start_fullscreen, self.fullscreen, framing, aspect, split, key, use_key):
+        for widget in (self.monitor, start_fullscreen, self.fullscreen, framing, split, key, use_key):
             layout.addWidget(widget)
         layout.addStretch()
         return page
@@ -320,9 +317,8 @@ class ControlWindow(QMainWindow):
             self._validate_draft()
         if self.video_input.status.text() != status:
             self.video_input.status.setText(status)
-        parameters = str(view.signal) if view.signal else ""
-        if self.video_input.parameters.text() != parameters:
-            self.video_input.parameters.setText(parameters)
+        self.video_input.present_mode(view.signal, self._input_mode)
+        self.effects.present_crop_input(view.crop_input)
         frame = view.original
         if not self._holding and self._active and view.processed is not None:
             frame = view.processed
@@ -342,9 +338,7 @@ class ControlWindow(QMainWindow):
         )
         self.video_input.source.setEnabled(not view.recording)
         self.video_input.device.setEnabled(not view.recording)
-        self.video_input.pixel_format.setEnabled(not view.recording)
-        self.video_input.resolution.setEnabled(not view.recording)
-        self.video_input.rate.setEnabled(not view.recording)
+        self.video_input.mode.setEnabled(not view.recording)
         if self._holding:
             pipeline_status = "Original · Hold Before"
         elif not self._active:

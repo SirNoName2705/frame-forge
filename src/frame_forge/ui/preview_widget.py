@@ -19,10 +19,12 @@ class PreviewWidget(QWidget):
     """Aspect-preserving preview widget with live draw, move, edge/corner resize, and arrow nudge."""
 
     crop_changed = Signal(object)
+    crop_draft_changed = Signal(object)
     split_ratio_changed = Signal(float)
 
-    def __init__(self) -> None:
+    def __init__(self, *, pixel_exact: bool = False) -> None:
         super().__init__()
+        self._pixel_exact = pixel_exact
         self.setMinimumSize(320, 180)
         policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         policy.setHeightForWidth(True)
@@ -85,8 +87,13 @@ class PreviewWidget(QWidget):
     def is_dragging(self) -> bool:
         return self._drag_mode is not None
 
-    def set_frame(self, frame: np.ndarray) -> None:
+    def set_frame(self, frame: np.ndarray | None) -> None:
         self._current_frame = frame
+        if frame is None:
+            self._pixmap = None
+            self._clear_drag()
+            self.update()
+            return
         h, w, _ = frame.shape
         image = QImage(frame.data, w, h, int(frame.strides[0]), QImage.Format.Format_BGR888).copy()
         self._pixmap = QPixmap.fromImage(image)
@@ -132,11 +139,16 @@ class PreviewWidget(QWidget):
         sy = clamp_int(round((clamped_wy - rect.y()) * src_h / rh), 0, src_h)
         return (sx, sy)
 
+    def _crop_bounds(self, crop: CropRect, width: int, height: int) -> tuple[int, int, int, int]:
+        if self._pixel_exact:
+            return (crop.x, crop.y, crop.width, crop.height) if crop.enabled else (0, 0, width, height)
+        return crop.clamp_to_frame(width, height)
+
     def _crop_to_widget_rect(self, crop: CropRect) -> QRect:
         assert self._pixmap is not None
         rect = self._image_rect()
         src_w, src_h = self._pixmap.width(), self._pixmap.height()
-        x, y, cw, ch = crop.clamp_to_frame(src_w, src_h)
+        x, y, cw, ch = self._crop_bounds(crop, src_w, src_h)
         wx = rect.x() + round(x * rect.width() / max(1, src_w))
         wy = rect.y() + round(y * rect.height() / max(1, src_h))
         ww = max(2, round(cw * rect.width() / max(1, src_w)))
@@ -209,8 +221,9 @@ class PreviewWidget(QWidget):
         assert self._drag_base_bounds is not None
 
         src_w, src_h = self._pixmap.width(), self._pixmap.height()
-        raw_min_w = min(64, src_w)
-        raw_min_h = min(64, src_h)
+        minimum = 2 if self._pixel_exact else 64
+        raw_min_w = min(minimum, src_w)
+        raw_min_h = min(minimum, src_h)
         min_w = max(2, raw_min_w - (raw_min_w % 2))
         min_h = max(2, raw_min_h - (raw_min_h % 2))
 
@@ -252,8 +265,9 @@ class PreviewWidget(QWidget):
             top, bottom = sorted((oy, sy))
             w = clamp_int(right - left, min_w, src_w)
             h = clamp_int(bottom - top, min_h, src_h)
-            w = max(2, w - (w % 2))
-            h = max(2, h - (h % 2))
+            if not self._pixel_exact:
+                w = max(2, w - (w % 2))
+                h = max(2, h - (h % 2))
             x = clamp_int(left, 0, src_w - w)
             y = clamp_int(top, 0, src_h - h)
             return CropRect(enabled=True, x=x, y=y, width=w, height=h, lock_aspect=False)
@@ -267,19 +281,19 @@ class PreviewWidget(QWidget):
         suffix = mode.removeprefix("resize_")
         if "w" in suffix:
             left = clamp_int(x0 + dx, 0, right - min_w)
-            if (right - left) % 2 != 0:
+            if not self._pixel_exact and (right - left) % 2 != 0:
                 left = left - 1 if left > 0 else min(right - min_w, left + 1)
         if "e" in suffix:
             right = clamp_int(x0 + w0 + dx, left + min_w, src_w)
-            if (right - left) % 2 != 0:
+            if not self._pixel_exact and (right - left) % 2 != 0:
                 right = right + 1 if right < src_w else max(left + min_w, right - 1)
         if "n" in suffix:
             top = clamp_int(y0 + dy, 0, bottom - min_h)
-            if (bottom - top) % 2 != 0:
+            if not self._pixel_exact and (bottom - top) % 2 != 0:
                 top = top - 1 if top > 0 else min(bottom - min_h, top + 1)
         if "s" in suffix:
             bottom = clamp_int(y0 + h0 + dy, top + min_h, src_h)
-            if (bottom - top) % 2 != 0:
+            if not self._pixel_exact and (bottom - top) % 2 != 0:
                 bottom = bottom + 1 if bottom < src_h else max(top + min_h, bottom - 1)
 
         return CropRect(enabled=True, x=left, y=top, width=right - left, height=bottom - top, lock_aspect=False)
@@ -373,7 +387,7 @@ class PreviewWidget(QWidget):
             self._drag_origin_widget = (wx, wy)
             self._drag_origin_source = self._widget_to_source(wx, wy)
             self._drag_base_bounds = (
-                self._crop.clamp_to_frame(src_w, src_h) if self._crop.enabled else (0, 0, src_w, src_h)
+                self._crop_bounds(self._crop, src_w, src_h) if self._crop.enabled else (0, 0, src_w, src_h)
             )
             self._draft_crop = None
             event.accept()
@@ -400,6 +414,7 @@ class PreviewWidget(QWidget):
         wx, wy = float(event.position().x()), float(event.position().y())
         if self._drag_mode is not None:
             self._draft_crop = self._compute_drag_crop(wx, wy)
+            self.crop_draft_changed.emit(self._draft_crop)
             self.update()
             event.accept()
             return
@@ -434,7 +449,7 @@ class PreviewWidget(QWidget):
 
     def keyPressEvent(self, event) -> None:
         if self._editing and self._crop.enabled and self._pixmap is not None:
-            step = 10 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 2
+            step = 10 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1 if self._pixel_exact else 2
             deltas = {
                 Qt.Key.Key_Left: (-step, 0),
                 Qt.Key.Key_Right: (step, 0),
@@ -444,7 +459,7 @@ class PreviewWidget(QWidget):
             if event.key() in deltas:
                 dx, dy = deltas[event.key()]
                 src_w, src_h = self._pixmap.width(), self._pixmap.height()
-                x0, y0, w0, h0 = self._crop.clamp_to_frame(src_w, src_h)
+                x0, y0, w0, h0 = self._crop_bounds(self._crop, src_w, src_h)
                 nx = clamp_int(x0 + dx, 0, src_w - w0)
                 ny = clamp_int(y0 + dy, 0, src_h - h0)
                 self._crop = replace(self._crop, x=nx, y=ny, width=w0, height=h0)

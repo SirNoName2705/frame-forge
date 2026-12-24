@@ -22,6 +22,7 @@ from frame_forge.devices.capture_modes import CaptureMode
 from frame_forge.devices.sample_microphone import AudioBlock
 from frame_forge.devices.v4l2 import CameraDeviceInfo
 from frame_forge.game.audio import AudioRequest, AudioSource
+from frame_forge.game.chain import Stage
 from frame_forge.game.samples import list_samples, record_game_sample
 from frame_forge.game.settings import GameSettings, GameSettingsStore
 from frame_forge.ui.game.control import ControlWindow
@@ -71,7 +72,11 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
     device = tmp_path / "uvc"
     device.touch()
     settings.save(GameSettings(device=str(device), fullscreen=True, vsr_enabled=True, width=1440, height=960))
-    modes = [CaptureMode("YUYV", 720, 480, 60), CaptureMode("MJPG", 1280, 720, 60)]
+    modes = [
+        CaptureMode("YUYV", 720, 480, 60),
+        CaptureMode("MJPG", 1280, 720, 60),
+        CaptureMode("MJPG", 1280, 720, 30),
+    ]
     camera = CameraDeviceInfo(str(device), str(device), "Test UVC capture")
     monkeypatch.setattr("frame_forge.ui.game.input.list_capture_cameras", lambda excluded: [camera])
     monkeypatch.setattr("frame_forge.ui.game.input.list_capture_modes", lambda _: modes)
@@ -83,9 +88,9 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
     class Capture:
         def __init__(self, path, fourcc, width, height, fps):
             capture_requests.append((path, fourcc, width, height, fps))
-            self.frame = np.ones((height, width, 3), dtype=np.uint8)
+            self.frame = np.ones((height, width if fps != 30 else 640, 3), dtype=np.uint8)
             self.fourcc = cv2.VideoWriter_fourcc(*fourcc)
-            self.fps = fps
+            self.fps = fps if fps != 30 else float("nan")
 
         def get(self, prop):
             return self.fps if prop == cv2.CAP_PROP_FPS else self.fourcc
@@ -125,6 +130,10 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         assert window.live.isFullScreen()
         QTest.keyClick(window.live, Qt.Key.Key_Escape)
         assert not window.live.isFullScreen()
+        assert window.live._fullscreen_button.isVisible()
+        QTest.keyClick(window.live, Qt.Key.Key_F11)
+        assert window.live.isFullScreen() and window.live._exit_hint.isVisible()
+        QTest.keyClick(window.live, Qt.Key.Key_Escape)
         assert window.live.size().boundedTo(app.primaryScreen().availableGeometry().size()) == window.live.size()
         app.screenAdded.emit(app.primaryScreen())
         assert window.monitor.findChild(QComboBox).count() == len(app.screens()) + 1
@@ -136,7 +145,15 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         assert set(window.models.vfx_tab.cards_by_id) == {"vfx_video_superres", "vfx_frame_generation"}
         _wait_for(lambda: window.live._image.width() == 1440)
         assert opened[0].parameters == (1440, 960, 3, 1.0)
-        assert "YUYV · 720×480 · 60 FPS" == window.video_input.parameters.text()
+        assert "Active capture · YUYV · 720×480 · 60 FPS" == window.video_input.parameters.text()
+        mode_selector = window.video_input.mode.findChild(QComboBox)
+        assert [mode_selector.itemData(i) for i in range(mode_selector.count())] == modes
+        assert "4:3 or 16:9" in mode_selector.itemText(0)
+        window.video_input.aspect.set_value("16:9", emit=True)
+        window.video_input.framing.set_value("Fill", emit=True)
+        assert (window.live._aspect, window.live._mode) == (16 / 9, "Fill")
+        window.video_input.aspect.set_value("Auto", emit=True)
+        window.video_input.framing.set_value("Fit", emit=True)
         QTest.mousePress(window.hold_before, Qt.MouseButton.LeftButton)
         assert window.live._image.width() == 720
         QTest.mouseRelease(window.hold_before, Qt.MouseButton.LeftButton)
@@ -188,10 +205,10 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         card.target_width.setValue(1920)
         card.target_height.setValue(1080)
         card.strength.set_value(40, emit=True)
-        window.video_input.pixel_format.set_value("MJPG", emit=True)
+        window.video_input.mode.set_value(modes[1], emit=True)
         _wait_for(lambda: (
             window.live._image.width() == 1920
-            and window.video_input.parameters.text() == "MJPG · 1280×720 · 60 FPS"
+            and window.video_input.parameters.text() == "Active capture · MJPG · 1280×720 · 60 FPS"
         ))
         assert capture_requests[-1] == (str(device), "MJPG", 1280, 720, 60)
         assert opened[-1].parameters == (1920, 1080, 3, 0.4)
@@ -205,6 +222,11 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         card.quality.set_value(23, emit=True)
         _wait_for(lambda: "VSR unavailable" in window.pipeline_status.text())
         assert window.live._image.width() == 1280
+        window.video_input.mode.set_value(modes[2], emit=True)
+        _wait_for(lambda: window.video_input.parameters.text() == "Active capture · MJPG · 640×720 · FPS unknown")
+        assert "differs in resolution." in window.video_input.negotiation.text()
+        assert "scan type, aspect ratio and original frame rate are unknown" in window.video_input.negotiation.text()
+        assert "Capture FPS is reported" not in window.video_input.negotiation.text()
         window.audio_card.source.set_value("capture-stereo", emit=True)
         window.audio_card.set_active(True, emit=True)
         window.audio_card.volume.set_value(55, emit=True)
@@ -383,3 +405,71 @@ def test_game_effect_editor(tmp_path, monkeypatch):
     finally:
         window.close()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+
+def test_crop_editor_uses_uncropped_stage_input(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    paths = resolve_paths(local_dir_override=tmp_path)
+    store = GameSettingsStore(paths.config_dir / "game.yaml")
+    stages = (
+        Stage("vsr", params={"quality": 0, "width": 320, "height": 240}),
+        Stage("crop", enabled=False),
+    )
+    store.save(GameSettings(effects=stages, framing="Fit"))
+    monkeypatch.setattr("frame_forge.ui.game.input.list_capture_cameras", lambda _: [])
+    audio = Mock()
+    audio.snapshot.return_value = (), "Audio off"
+    monkeypatch.setattr("frame_forge.ui.game.control.CaptureAudio", lambda: audio)
+    window = ControlWindow(RuntimeConfig(paths))
+    try:
+        window.show_windows()
+        crop = window.effects.cards["crop"]
+        crop.set_expanded(True)
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        frame[12:-12, 9:-9] = 192
+        window.pipeline._publish_frame(frame, "YUYV", 60, 0, "Signal active")
+        _wait_for(lambda: crop.preview.current_frame is not None)
+        assert crop.preview.current_frame.shape == (240, 320, 3)
+        crop.detect.click()
+        detected = crop.margins.copy()
+        assert all(value > 12 for value in detected.values())
+        assert not window.settings.stages[1].enabled
+
+        crop.set_active(True, emit=True)
+        crop.boxes["left"].setValue(17)
+        _wait_for(lambda: window.pipeline.snapshot().processed is not None)
+        assert window.pipeline.snapshot().crop_input.shape == (240, 320, 3)
+        assert crop.preview.active_crop.x == 17
+        assert window.pipeline.snapshot().processed.shape[1] == 320 - 17 - detected["right"]
+        QTest.keyClick(crop.preview, Qt.Key.Key_Right)
+        assert crop.boxes["left"].value() == 18
+
+        window.pipeline._publish_frame(np.zeros_like(frame), "YUYV", 60, 0, "Signal active", new_clip=True)
+        _wait_for(lambda: crop.preview.current_frame is not None and not np.any(crop.preview.current_frame))
+        before = store.load().stages[1].values
+        crop.detect.click()
+        assert "No clear black borders" in crop.status.text()
+        assert store.load().stages[1].values == before
+        next(button for button in crop.findChildren(QPushButton) if button.text() == "Reset Crop").click()
+        _wait_for(lambda: window.pipeline.snapshot().processed is not None)
+        assert crop.preview.active_crop.width == 320
+        assert window.pipeline.snapshot().processed.shape[:2] == (240, 320)
+        assert store.load().stages[1].values == {"left": 0, "top": 0, "right": 0, "bottom": 0}
+
+        window.effects.move_stage("crop", -1)
+        _wait_for(lambda: crop.preview.current_frame is not None and crop.preview.current_frame.shape == frame.shape)
+    finally:
+        window.close()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_game_quality_names_preserve_saved_sdk_values():
+    _app = QApplication.instance() or QApplication([])
+    from frame_forge.ui.game.effects import GameSuperResolutionCard
+
+    for quality, expected in ((4, "Ultra"), (17, "Medium"), (21, "Medium"), (23, "Ultra")):
+        card = GameSuperResolutionCard(Stage.from_mapping({"kind": "vsr", "params": {"quality": quality}}))
+        assert card.quality.get_value() == quality
+        assert card.quality.findChild(QComboBox).currentText() == expected
+        card.deleteLater()

@@ -25,8 +25,8 @@ class CaptureMode:
     fps: float
 
     def __str__(self) -> str:
-        fps = f"{self.fps:.3f}".rstrip("0").rstrip(".") if self.fps else "unknown"
-        return f"{self.fourcc} · {self.width}×{self.height} · {fps} FPS"
+        fps = f"{self.fps:.3f}".rstrip("0").rstrip(".") + " FPS" if self.fps else "FPS unknown"
+        return f"{self.fourcc} · {self.width}×{self.height} · {fps}"
 
 
 def _enumerate(fd: int, request: int, size: int, *fields: int) -> Iterator[bytearray]:
@@ -53,12 +53,14 @@ def list_capture_modes(device: str) -> list[CaptureMode]:
                 kind, width, height = struct.unpack_from("=III", size, 8)
                 if kind != DISCRETE:
                     break
+                rates = []
                 for interval in _enumerate(fd, VIDIOC_ENUM_FRAMEINTERVALS, 52, code, width, height):
                     kind, numerator, denominator = struct.unpack_from("=III", interval, 16)
                     if kind != DISCRETE:
                         break
                     if numerator and denominator:
-                        modes.append(CaptureMode(fourcc, width, height, float(Fraction(denominator, numerator))))
+                        rates.append(float(Fraction(denominator, numerator)))
+                modes.extend(CaptureMode(fourcc, width, height, fps) for fps in rates or [0.0])
         return list(dict.fromkeys(modes))
     finally:
         os.close(fd)

@@ -61,3 +61,15 @@ def test_frame_generation_sends_intermediate_frames_through_later_stages(tmp_pat
         assert np.all(real == 51) and np.all(intermediate == 115)
     finally:
         chain.close()
+
+
+def test_black_borders_require_a_clear_boundary():
+    from frame_forge.game.crop import black_borders
+
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    frame[8:-6, 11:-17] = 192
+    assert black_borders(frame) == {"top": 8, "bottom": 6, "left": 11, "right": 17}
+    frame[8:11, 11:-17] = 20  # Gradual transition at the top.
+    assert black_borders(frame) is None
+    frame[:] = 0  # Black fade.
+    assert black_borders(frame) is None

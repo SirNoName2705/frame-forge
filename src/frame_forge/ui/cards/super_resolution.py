@@ -1,11 +1,13 @@
 """Family and quality controls for live output scaling."""
 
+from collections.abc import Sequence
+
 from PySide6.QtWidgets import QLabel
 
 from frame_forge.pipeline_spec import VSR_DENOISE_QUALITIES, VSR_SAME_SIZE_QUALITIES
 from frame_forge.presets import EffectsSettings
 from frame_forge.ui.cards.base import EffectCard, EffectOption, qualities
-from frame_forge.ui.i18n import tr
+from frame_forge.ui.i18n import UiText, tr
 from frame_forge.ui.widgets import ForgeChoiceRow
 
 _LEVELS = {
@@ -24,6 +26,10 @@ _DEFAULT_LEVEL = {
     "legacy_denoise": 10,
     "legacy_deblur": 14,
 }
+
+
+def vsr_quality_choices(levels: Sequence[int]) -> list[tuple[UiText, int]]:
+    return [(tr("Medium"), 21), (tr("Ultra"), 23)] if tuple(levels) == _LEVELS["streaming"] else qualities(levels)
 
 
 class SuperResolutionCard(EffectCard):
@@ -85,13 +91,7 @@ class SuperResolutionCard(EffectCard):
         chosen = self.profile.get_value()
         adjustable = chosen is not None and chosen != "bicubic"
         if adjustable:
-            levels = _LEVELS[chosen]
-            choices = (
-                [(tr("Medium"), 21), (tr("Ultra"), 23)]
-                if chosen == "streaming"
-                else qualities(levels)
-            )
-            self.quality.set_choices(choices)
+            self.quality.set_choices(vsr_quality_choices(_LEVELS[chosen]))
             self.quality.set_value(self._settings.vsr_quality)
         self.quality.setVisible(adjustable)
         self.quality.setEnabled(adjustable and self._available(chosen))

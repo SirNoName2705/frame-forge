@@ -415,17 +415,19 @@ def capture_timestamp_ns(cap: cv2.VideoCapture) -> int:
 
 
 def open_capture_stream(
-    device: str | int, fourcc: str, width: int, height: int, fps: float
+    device: str | int, fourcc: str = "", width: int = 0, height: int = 0, fps: float = 0.0
 ) -> cv2.VideoCapture:
     """Open and configure an OpenCV V4L2 capture stream with the driver's default ring size."""
     cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
     try:
         if not cap.isOpened():
             raise RuntimeError(f"Failed to open V4L2 camera at {device}")
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(width))
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(height))
-        cap.set(cv2.CAP_PROP_FPS, float(fps))
+        if fourcc:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(width))
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(height))
+        if fps:
+            cap.set(cv2.CAP_PROP_FPS, float(fps))
         return cap
     except BaseException:
         cap.release()

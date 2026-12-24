@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+import numpy as np
 from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -28,6 +29,8 @@ from frame_forge.game.chain import (
 from frame_forge.presets import EffectsSettings
 from frame_forge.ui.cards.base import EffectCard, qualities
 from frame_forge.ui.cards.frame_generation import FrameGenerationCard
+from frame_forge.ui.cards.super_resolution import vsr_quality_choices
+from frame_forge.ui.game.crop import GameCropCard
 from frame_forge.ui.widgets import ForgeChoiceRow, ForgeSliderRow
 
 
@@ -35,7 +38,11 @@ class GameSuperResolutionCard(EffectCard):
     def __init__(self, stage: Stage) -> None:
         super().__init__("game_super_resolution", "Super Resolution", "vsr_enabled")
         settings = stage.values
-        self.profile = ForgeChoiceRow("Profile", [(profile, profile) for profile in PROFILES])
+        labels = {
+            "Standard": "Standard AI", "High Bitrate": "High Bitrate AI",
+            "Streaming": "AI Streaming Enhancer", "Bicubic": "Bicubic",
+        }
+        self.profile = ForgeChoiceRow("Profile", [(labels[profile], profile) for profile in PROFILES])
         self.profile.value_changed.connect(self._profile_changed)
         self.add_widget(self.profile)
         self.quality = ForgeChoiceRow("Quality")
@@ -73,8 +80,13 @@ class GameSuperResolutionCard(EffectCard):
         self.changed.emit({"vsr_quality": quality})
 
     def _show_profile(self, profile: str, selected: int) -> None:
-        self.quality.set_choices([(str(level), level) for level in PROFILES[profile]])
-        self.quality.set_value(selected)
+        adjustable = profile != "Bicubic"
+        self.quality.setVisible(adjustable)
+        if adjustable:
+            self.quality.set_choices(vsr_quality_choices(PROFILES[profile]))
+            self.quality.set_value(selected)
+        else:
+            self.quality.set_choices([])
         self.strength.setEnabled(profile != "Bicubic")
 
     def _set_lock(self, enabled: bool) -> None:
@@ -106,25 +118,14 @@ def _effect_card(stage: Stage) -> EffectCard:
     kind = stage.kind
     if kind == "vsr":
         return GameSuperResolutionCard(stage)
+    if kind == "crop":
+        return GameCropCard(stage)
     if kind == "vfg":
         card = FrameGenerationCard()
         card.sync(EffectsSettings(frame_generation_enabled=stage.enabled, **stage.values))
     else:
         card = EffectCard(f"game_{kind}", TITLES[kind], "enabled")
-        if kind == "crop":
-            widget = QWidget()
-            form = QFormLayout(widget)
-            form.setContentsMargins(0, 0, 0, 0)
-            for margin, value in stage.values.items():
-                box = QSpinBox()
-                box.setRange(0, MAX_TARGET)
-                box.setSuffix(" px")
-                box.setKeyboardTracking(False)
-                box.setValue(value)
-                box.valueChanged.connect(lambda value, name=margin: card.changed.emit({name: value}))
-                form.addRow(margin.capitalize(), box)
-            card.add_widget(widget)
-        elif kind == "tune":
+        if kind == "tune":
             for name in ("brightness", "contrast", "saturation"):
                 _slider(card, stage, name, name.capitalize(), -100, 100)
             _slider(card, stage, "sharpen_amount", "Sharpness", 0, 100)
@@ -166,6 +167,11 @@ class GameEffects(QWidget):
         for stage in stages:
             self._create_card(stage)
         self._arrange()
+
+    def present_crop_input(self, frame: np.ndarray | None) -> None:
+        crop = self.cards.get("crop")
+        if crop is not None:
+            crop.present_input(frame)
 
     def set_availability(self, unavailable: dict[str, str]) -> None:
         self._unavailable = unavailable

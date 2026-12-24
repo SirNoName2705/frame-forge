@@ -1,15 +1,33 @@
 """Device selection and format negotiation controls for Game Forge."""
 
+from math import isclose
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Signal
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
 from frame_forge.devices.capture_modes import CaptureMode, list_capture_modes
 from frame_forge.devices.v4l2 import list_capture_cameras
 from frame_forge.game.samples import list_samples
-from frame_forge.game.settings import GameSettings
+from frame_forge.game.settings import ASPECT_RATIOS, FRAMING_MODES, GameSettings
 from frame_forge.ui.widgets import ForgeChoiceRow
+
+RESOLUTION_HINTS = {
+    (640, 480): "4:3 raster",
+    (720, 480): "SD · may carry 4:3 or 16:9",
+    (720, 576): "SD · may carry 4:3 or 16:9",
+    (1280, 720): "HD · 16:9 raster",
+    (1920, 1080): "Full HD · 16:9 raster",
+    (3840, 2160): "UHD · 16:9 raster",
+}
+FORMAT_HINTS = {"MJPG": "compressed", "YUYV": "uncompressed"}
+
+
+def _mode_label(mode: CaptureMode) -> str:
+    hint = RESOLUTION_HINTS.get((mode.width, mode.height))
+    transport = FORMAT_HINTS.get(mode.fourcc)
+    details = " · ".join(item for item in (hint, transport) if item)
+    return f"{mode} ({details})" if details else str(mode)
 
 
 class VideoInput(QWidget):
@@ -24,26 +42,47 @@ class VideoInput(QWidget):
         self.source = ForgeChoiceRow("Video source", [("Live capture card", "")])
         self.source.value_changed.connect(self._select_source)
         self._device = settings.device
-        self._modes: list[CaptureMode] = []
         self._devices = None
         self._preferred = CaptureMode(
             settings.mode_fourcc, settings.mode_width, settings.mode_height, settings.mode_fps
         )
         self.device = ForgeChoiceRow("Capture device")
-        self.pixel_format = ForgeChoiceRow("Pixel format")
-        self.resolution = ForgeChoiceRow("Input resolution")
-        self.rate = ForgeChoiceRow("Frame rate")
+        self.mode = ForgeChoiceRow("Capture mode")
         self.status = QLabel()
-        self.status.setWordWrap(True)
         self.parameters = QLabel()
+        active_font = self.parameters.font()
+        active_font.setBold(True)
+        self.parameters.setFont(active_font)
+        self.negotiation = QLabel()
+        self.aspect = ForgeChoiceRow("Input aspect ratio", [(ratio, ratio) for ratio in ASPECT_RATIOS])
+        self.aspect.set_value(settings.aspect)
+        self.framing = ForgeChoiceRow("Display framing", [(mode, mode) for mode in FRAMING_MODES])
+        self.framing.set_value(settings.framing)
+        self.show_live = QPushButton("Open Live Window")
         layout = QVBoxLayout(self)
-        for widget in (self.source, self.device, self.pixel_format, self.resolution, self.rate, self.status, self.parameters):
+        guide = QLabel(
+            "The console sets its output. Check 4:3 or 16:9 if shapes look stretched. "
+            "For comb-like edges in motion, check whether the console offers progressive output "
+            "(480p instead of interlaced 480i or 576i). A 720×480 raster alone identifies neither setting.\n"
+            "The adapter or card may resize the signal. A larger capture raster cannot restore console detail. "
+            "Super Resolution has its own output size in Effects.\n"
+            "MJPG compresses frames to save USB bandwidth. Uncompressed YUYV needs more bandwidth "
+            "and may offer fewer modes."
+        )
+        framing_help = QLabel(
+            "Auto uses the capture raster or saved sample aspect. Fit shows the full image with bars as needed. "
+            "Fill covers the window and clips edges. Stretch covers the window by changing proportions."
+        )
+        for label in (self.status, self.parameters, self.negotiation, guide, framing_help):
+            label.setWordWrap(True)
+        for widget in (
+            self.source, self.device, self.mode, self.status, self.parameters, self.negotiation, guide,
+            self.aspect, self.framing, framing_help, self.show_live,
+        ):
             layout.addWidget(widget)
         layout.addStretch()
         self.device.value_changed.connect(self._select_device)
-        self.pixel_format.value_changed.connect(self._populate_sizes)
-        self.resolution.value_changed.connect(self._populate_rates)
-        self.rate.value_changed.connect(self._publish)
+        self.mode.value_changed.connect(self._publish)
 
     def refresh(self) -> None:
         samples = list_samples(self._samples_root)
@@ -76,7 +115,7 @@ class VideoInput(QWidget):
 
     def _select_source(self) -> None:
         sample = self.sample
-        for widget in (self.device, self.pixel_format, self.resolution, self.rate):
+        for widget in (self.device, self.mode):
             widget.setVisible(sample is None)
         if sample is None:
             self._publish()
@@ -88,44 +127,49 @@ class VideoInput(QWidget):
         self._load_modes(any(camera.path == device for camera in self._devices))
 
     def _load_modes(self, present: bool) -> None:
-        self._modes = []
+        modes = []
         if self._device and present:
             try:
-                self._modes = list_capture_modes(self._device)
+                modes = list_capture_modes(self._device)
             except OSError:
                 pass  # The pipeline reports the current open/disconnect error.
-        formats = list(dict.fromkeys(mode.fourcc for mode in self._modes))
-        self.pixel_format.set_choices([(fourcc, fourcc) for fourcc in formats])
-        if self._preferred.fourcc in formats:
-            self.pixel_format.set_value(self._preferred.fourcc)
-        self._populate_sizes()
-
-    def _populate_sizes(self) -> None:
-        sizes = list(dict.fromkeys(
-            (mode.width, mode.height) for mode in self._modes if mode.fourcc == self.pixel_format.get_value()
-        ))
-        self.resolution.set_choices([(f"{width}×{height}", QSize(width, height)) for width, height in sizes])
-        preferred_size = self._preferred.width, self._preferred.height
-        if preferred_size in sizes:
-            self.resolution.set_value(QSize(*preferred_size))
-        self._populate_rates()
-
-    def _populate_rates(self) -> None:
-        size = self.resolution.get_value()
-        rates = sorted({
-            mode.fps for mode in self._modes
-            if mode.fourcc == self.pixel_format.get_value()
-            and QSize(mode.width, mode.height) == size
-        }, reverse=True)
-        self.rate.set_choices([(f"{fps:g} FPS", fps) for fps in rates])
-        if self._preferred.fps in rates:
-            self.rate.set_value(self._preferred.fps)
+        self.mode.set_choices([(_mode_label(mode), mode) for mode in modes])
+        if self._preferred in modes:
+            self.mode.set_value(modes[modes.index(self._preferred)])
         self._publish()
 
     def _publish(self) -> None:
-        fourcc, size, fps = self.pixel_format.get_value(), self.resolution.get_value(), self.rate.get_value()
-        mode = CaptureMode(fourcc, *size.toTuple(), fps) if fourcc and size and fps else None
+        mode = self.mode.get_value()
         if mode is not None:
             self._preferred = mode
         if self.sample is None:
             self.selected.emit(self._device, mode)
+
+    def present_mode(self, signal: CaptureMode | None, requested: CaptureMode | None) -> None:
+        sample = self.sample is not None
+        parameters = ""
+        if signal:
+            label = "Sample playback" if sample else "Active capture"
+            parameters = f"{label} · {signal}"
+        details = []
+        if not sample and self._device:
+            details.append(f"Requested · {requested}" if requested else "Using capture device defaults")
+            if signal:
+                differences = []
+                if requested:
+                    if signal.fourcc != "Unknown format" and signal.fourcc != requested.fourcc:
+                        differences.append("pixel format")
+                    if (signal.width, signal.height) != (requested.width, requested.height):
+                        differences.append("resolution")
+                    if signal.fps and requested.fps and not isclose(signal.fps, requested.fps, abs_tol=0.005):
+                        differences.append("frame rate")
+                if differences:
+                    details.append("Active mode differs in " + ", ".join(differences) + ".")
+                details.append("Console scan type, aspect ratio and original frame rate are unknown.")
+                if signal.fps:
+                    details.append("Capture FPS is reported by the driver.")
+        if self.parameters.text() != parameters:
+            self.parameters.setText(parameters)
+        text = "\n".join(details)
+        if self.negotiation.text() != text:
+            self.negotiation.setText(text)

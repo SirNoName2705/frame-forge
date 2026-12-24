@@ -48,7 +48,7 @@ def record_game_sample(root: Path, mode: CaptureMode, aspect: float, audio: Audi
     with TemporaryDirectory(prefix=".recording-", dir=root) as directory:
         folder = Path(directory)
         # Leave room for short scheduling stalls while bounding the raw-frame queue to about 64 MiB.
-        queue_size = max(1, min(round(mode.fps), (64 * 1024**2) // (3 * mode.width * mode.height)))
+        queue_size = max(1, min(round(mode.fps or 30.0), (64 * 1024**2) // (3 * mode.width * mode.height)))
         record_av_sample(folder / VIDEO_NAME, source, None, capture, stop=stop, queue_size=queue_size)
         # Reuse the capture origin written by the encoder as the library timestamp.
         with av.open(str(folder / VIDEO_NAME)) as clip:
@@ -56,7 +56,7 @@ def record_game_sample(root: Path, mode: CaptureMode, aspect: float, audio: Audi
         metadata = {
             "width": mode.width,
             "height": mode.height,
-            "fps": mode.fps,
+            "fps": mode.fps or None,
             "format": mode.fourcc,
             "input_aspect_ratio": aspect,
             "timestamp": timestamp.isoformat(),

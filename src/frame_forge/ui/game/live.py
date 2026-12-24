@@ -3,7 +3,7 @@
 import numpy as np
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter, QPen, QScreen
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QMenu, QPushButton, QWidget
 
 
 def frame_rect(width: int, height: int, aspect: float, mode: str) -> QRectF:
@@ -36,6 +36,13 @@ class LiveWindow(QWidget):
         self._aspect = 16 / 9
         self._status = "No input signal"
         self._monitor: QScreen | None = None
+        self._fullscreen_button = QPushButton("Fullscreen (F11)", self)
+        self._fullscreen_button.clicked.connect(lambda: self.set_fullscreen(True))
+        self._exit_hint = QLabel("Exit fullscreen with Esc or F11", self)
+        self._exit_hint.setStyleSheet("background: #181a20; color: white; padding: 6px;")
+        self._exit_hint.hide()
+        self._hint_timer = QTimer(self, singleShot=True, interval=3000)
+        self._hint_timer.timeout.connect(self._exit_hint.hide)
 
     @staticmethod
     def _to_image(frame: np.ndarray | None) -> QImage:
@@ -159,7 +166,33 @@ class LiveWindow(QWidget):
         else:
             self.showNormal()
             self._constrain()
+        self._place_fullscreen_controls()
+        if active:
+            self._exit_hint.show()
+            self._hint_timer.start()
+        else:
+            self._hint_timer.stop()
+            self._exit_hint.hide()
         self.fullscreen_changed.emit(active)
+
+    def _place_fullscreen_controls(self) -> None:
+        self._fullscreen_button.setVisible(not self.isFullScreen() and self.width() >= 320)
+        self._fullscreen_button.adjustSize()
+        self._fullscreen_button.move(self.width() - self._fullscreen_button.width() - 8, 8)
+        self._exit_hint.adjustSize()
+        self._exit_hint.move((self.width() - self._exit_hint.width()) // 2, 8)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_fullscreen_controls()
+
+    def contextMenuEvent(self, event) -> None:
+        menu = QMenu(self)
+        active = self.isFullScreen()
+        action = menu.addAction("Exit fullscreen (Esc or F11)" if active else "Enter fullscreen (F11)")
+        if menu.exec(event.globalPos()) is action:
+            self.set_fullscreen(not active)
+        menu.deleteLater()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
