@@ -274,6 +274,8 @@ def _query_resource_versions_cli(
             "resource",
             "list",
             f"{NGC_ORG}/{NGC_TEAM}/{resource_name}:*",
+            "--org",
+            NGC_ORG,
             "--format_type",
             "json",
         ]

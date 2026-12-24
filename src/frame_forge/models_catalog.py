@@ -334,8 +334,9 @@ def features_for_family(family: str) -> tuple[FeaturePackageSpec, ...]:
 
 
 def feature_dependencies(family: str, ngc_id: str) -> tuple[str, ...]:
-    """Return the catalog dependencies for a known native feature package."""
-    return _FEATURES_BY_NGC_ID[family, ngc_id].auto_dependencies
+    """Return the catalog dependencies for a known native feature package (empty for vendor extras)."""
+    spec = _FEATURES_BY_NGC_ID.get((family, ngc_id))
+    return spec.auto_dependencies if spec is not None else ()
 
 
 def format_sm(compute_cap: tuple[int, int] | None, family: str = "vfx") -> str | None:

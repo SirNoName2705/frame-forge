@@ -253,6 +253,20 @@ def authenticated(cmd, keys, work):
     raise ValueError("NGC request failed. Check key permissions, connectivity and free space.")
 
 
+def _vendor_sdk_tar_filter(member, dest_path):
+    """Apply Python's strict `data_filter` while skipping dangling absolute build-host symlinks
+    (e.g. NVIDIA's `/etc/alternatives/libcudnn*` header links in VFX 1.3.1.0)."""
+    try:
+        return tarfile.data_filter(member, dest_path)
+    except (tarfile.AbsoluteLinkError, tarfile.LinkOutsideDestinationError):
+        log.debug(
+            "Skipping vendor archive symlink outside destination: %s -> %s",
+            member.name,
+            member.linkname,
+        )
+        return None
+
+
 def _atomic_symlink(target, link_path):
     link_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".link-", dir=link_path.parent) as tmp:
@@ -466,6 +480,8 @@ def install_core(kind, sdk, cache, source, work, keys, args, *, version=None):
                     "resource",
                     "download-version",
                     resource,
+                    "--org",
+                    "nvidia",
                     "--dest",
                     download,
                     "--format_type",
@@ -487,7 +503,7 @@ def install_core(kind, sdk, cache, source, work, keys, args, *, version=None):
         extract_dir = work / f"extract-{kind}-{version}"
         extract_dir.mkdir(exist_ok=True)
         with tarfile.open(archive) as tar:
-            tar.extractall(extract_dir, filter="data")
+            tar.extractall(extract_dir, filter=_vendor_sdk_tar_filter)
         extracted = extract_dir / folder
         if not extracted.is_dir():
             subdirs = [p for p in extract_dir.iterdir() if p.is_dir()]
@@ -932,9 +948,7 @@ def provision(args, selections, settings, keys, dest, work):
                 log.debug("Checking %s feature %s on SM %s", kind, feature, sm)
                 if work:
                     log.info("[%s] Checking %s (SM %s)", kind.upper(), feature, sm)
-                    install_feature(
-                        kind, sdk, source, feature, sm, work, keys, args, version=target_ver
-                    )
+                    install_feature(kind, sdk, source, feature, sm, work, keys, args)
                 if not feature_ready(sdk, feature, sm):
                     raise ValueError(f"Missing {feature} libraries or models for SM {sm}")
                 log.debug("Verified %s on SM %s", feature, sm)

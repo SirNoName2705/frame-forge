@@ -456,7 +456,11 @@ class SdkCoreCardWidget(QGroupBox):
             # Default selection: prefer an inactive version when >=2 exist so rollback/delete is 1 click away,
             # while keeping the user's explicit selection across refreshes.
             default_ver = prev_local_sel
-            if default_ver is None or all(v.version != default_ver for v in installed_versions):
+            if (
+                default_ver is None
+                or default_ver == active_version
+                or all(v.version != default_ver for v in installed_versions)
+            ):
                 inactive_first = next((v.version for v in installed_versions if not v.is_active), None)
                 default_ver = inactive_first or installed_versions[0].version
             local_idx = 0
