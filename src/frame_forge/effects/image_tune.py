@@ -57,15 +57,33 @@ class ImageTuneEffect:
         shadow_lift: float = 0.0,
         color_temp: float = 0.0,
         sharpen_amount: float = 0.0,
+        brightness: float = 0.0,
+        contrast: float = 0.0,
+        saturation: float = 0.0,
     ) -> np.ndarray:
         """Apply optional shadow/backlight lift, color temperature LUT, and post-crop sharpen."""
         if not enabled:
             return bgr_frame
-        if shadow_lift <= 0.01 and abs(color_temp) <= 0.01 and sharpen_amount <= 0.01:
+        if (
+            not (brightness or contrast or saturation)
+            and shadow_lift <= 0.01
+            and abs(color_temp) <= 0.01
+            and sharpen_amount <= 0.01
+        ):
             return bgr_frame
 
         out = bgr_frame
         with self._lock:
+            if brightness or contrast:
+                gray_levels = np.arange(256, dtype=np.float32)
+                levels = (gray_levels - 127.5) * (1 + contrast) + 127.5 + 255 * brightness
+                out = cv2.LUT(out, np.clip(np.round(levels), 0, 255).astype(np.uint8))
+
+            if saturation:
+                hsv = cv2.cvtColor(out, cv2.COLOR_BGR2HSV)
+                hsv[:, :, 1] = np.clip(np.round(hsv[:, :, 1] * (1 + saturation)), 0, 255).astype(np.uint8)
+                out = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
             if shadow_lift > 0.01:
                 ycrcb = cv2.cvtColor(out, cv2.COLOR_BGR2YCrCb)
                 y_orig = ycrcb[:, :, 0]

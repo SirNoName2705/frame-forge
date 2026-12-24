@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.capture_modes import CaptureMode
 from frame_forge.devices.v4l2 import CameraDeviceInfo
+from frame_forge.game.audio import AudioRequest, AudioSource
 from frame_forge.game.settings import GameSettings, GameSettingsStore
 from frame_forge.ui.game.control import ControlWindow
 from frame_forge.ui.game.live import frame_rect
@@ -107,6 +108,10 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
 
     monkeypatch.setattr("frame_forge.game.pipeline.open_capture_stream", Capture)
     monkeypatch.setattr("frame_forge.game.pipeline.VideoSuperResolution", Vsr)
+    monkeypatch.setattr("frame_forge.ui.game.control.is_feature_installed", lambda *_: True)
+    audio = Mock()
+    audio.snapshot.return_value = (AudioSource("capture-stereo", "Capture Card Stereo", None),), "Audio off"
+    monkeypatch.setattr("frame_forge.ui.game.control.CaptureAudio", lambda: audio)
     window = ControlWindow(RuntimeConfig(paths))
     try:
         window.show_windows()
@@ -136,7 +141,10 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         _wait_for(lambda: window.live._image.width() == 1440)
         assert len(opened) == 2
 
-        window._update_settings(width=1920, height=1080, vsr_strength=0.4)
+        card = window.effects.cards["vsr"]
+        card.target_width.setValue(1920)
+        card.target_height.setValue(1080)
+        card.strength.set_value(40, emit=True)
         window.video_input.pixel_format.set_value("MJPG", emit=True)
         _wait_for(lambda: (
             window.live._image.width() == 1920
@@ -145,10 +153,21 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         assert capture_requests[-1] == (str(device), "MJPG", 1280, 720, 60)
         assert opened[-1].parameters == (1920, 1080, 3, 0.4)
         assert settings.load() == window.settings
-        window.effects.profile.set_value("Streaming", emit=True)
-        window.effects.quality.set_value(23, emit=True)
+        card.target_width.setValue(640)
+        assert window.effects.validation.text().startswith("Error")
+        assert window.live._image.width() == 1920
+        assert settings.load().stages[0].values["width"] == 1920
+        card.target_width.setValue(1920)
+        card.profile.set_value("Streaming", emit=True)
+        card.quality.set_value(23, emit=True)
         _wait_for(lambda: "VSR unavailable" in window.pipeline_status.text())
         assert window.live._image.width() == 1280
+        window.audio_card.source.set_value("capture-stereo", emit=True)
+        window.audio_card.set_active(True, emit=True)
+        window.audio_card.volume.set_value(55, emit=True)
+        window.audio_card.mute.set_active(True, emit=True)
+        audio.configure.assert_called_with(AudioRequest(str(device), "capture-stereo", True, 55, True))
+        assert settings.load().audio_muted
         signal_lost.set()
         _wait_for(lambda: window.video_input.status.text() == "No input signal")
         device.unlink()
@@ -167,3 +186,55 @@ def test_display_framing():
     assert frame_rect(160, 90, 4 / 3, "Stretch").getRect() == (0, 0, 160, 90)
     assert frame_rect(160, 120, 16 / 9, "Fit").getRect() == (0, 15, 160, 90)
     assert frame_rect(160, 120, 16 / 9, "Fill").width() > 160
+
+
+def test_game_effect_editor(tmp_path, monkeypatch):
+    from frame_forge.game.chain import TITLES, Stage
+    from frame_forge.ui.game.effects import GameEffects
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr("frame_forge.ui.game.input.list_capture_cameras", lambda _: [])
+    paths = resolve_paths(local_dir_override=tmp_path)
+    store = GameSettingsStore(paths.config_dir / "game.yaml")
+    stages = (
+        Stage("crop", params={"left": 40}),
+        Stage("vsr", params={"width": 1240, "height": 720, "quality": 0}),
+    )
+    store.save(GameSettings(effects=stages))
+    window = ControlWindow(RuntimeConfig(paths))
+    try:
+        # Simulate known input dimensions without opening a capture device.
+        window._input_mode = CaptureMode("MJPG", 1280, 720, 60)
+        assert window._validate_draft()
+        assert window.effects.validation.text() == "Valid"
+        window.effects.move_stage("vsr", -1)
+        assert window.effects.validation.text().startswith("Error")
+        assert [stage.kind for stage in store.load().stages] == ["crop", "vsr"]
+        window.effects.move_stage("vsr", 1)
+        window.effects.cards["crop"].set_active(False, emit=True)
+        assert window.effects.validation.text().startswith("Error")
+        window.effects.cards["vsr"].target_width.setValue(1280)
+        assert window.effects.validation.text() == "Valid"
+        assert not store.load().stages[0].enabled
+        assert store.load().stages[0].values["left"] == 40
+        assert window.effects.cards["vsr"].is_active()
+
+        editor = GameEffects(())
+        editor.set_availability({"vfg": "Install AI Video Frame Generation in Model Setup."})
+        for kind in TITLES:
+            editor.add_stage(kind)
+            editor.add_stage(kind)
+        assert list(editor.cards) == list(TITLES)
+        assert not editor.cards["vfg"].is_active()
+        editor.move_stage("vfg", -1)
+        assert editor.stages[-2].kind == "vfg"
+        editor._populate_menu()
+        assert all(not action.isEnabled() for action in editor.add.menu().actions())
+        editor.remove_stage("vfg")
+        editor._populate_menu()
+        action = editor.add.menu().actions()[-1]
+        assert action.isEnabled()
+        assert "Install AI Video Frame Generation" in action.text()
+        app.processEvents()
+    finally:
+        window.close()

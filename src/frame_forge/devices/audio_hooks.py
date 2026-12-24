@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -30,6 +31,25 @@ _DIAGNOSTIC_PREFIXES = (
     "warning:",
     "** (",
 )
+
+
+def run_pactl(*args: str) -> str:
+    """Issue a bounded command against the local PipeWire-Pulse server."""
+    try:
+        result = subprocess.run(
+            ["pactl", *args], capture_output=True, text=True, timeout=2, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = getattr(exc, "stderr", None) or str(exc)
+        raise RuntimeError(f"PipeWire-Pulse {args[0]} failed: {detail.strip()}") from exc
+    return result.stdout.strip()
+
+
+def pulse_list(kind: str) -> list[dict]:
+    try:
+        return json.loads(run_pactl("--format=json", "list", kind))
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid PipeWire-Pulse {kind} response") from exc
 
 
 @dataclass(frozen=True, slots=True)

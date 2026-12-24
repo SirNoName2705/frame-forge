@@ -7,16 +7,8 @@ from pathlib import Path
 import yaml
 
 from frame_forge.app_settings import save_yaml_settings
+from frame_forge.game.chain import MAX_TARGET, MIN_TARGET, QUALITIES, Stage
 
-PROFILES = {
-    "Standard": (1, 2, 3, 4),
-    "High Bitrate": (16, 17, 18, 19),
-    "Streaming": (21, 23),
-    "Bicubic": (0,),
-}
-QUALITIES = tuple(level for levels in PROFILES.values() for level in levels)
-MIN_TARGET = 2
-MAX_TARGET = 8192
 FRAMING_MODES = ("Fit", "Fill", "Stretch")
 ASPECT_RATIOS = ("Auto", "4:3", "16:9")
 ASPECT_VALUES = {"4:3": 4 / 3, "16:9": 16 / 9}
@@ -40,6 +32,23 @@ class GameSettings:
     height: int = 1080
     lock_aspect: bool = False
 
+    effects: tuple[Stage, ...] | None = None
+    audio_source: str = ""
+    audio_enabled: bool = False
+    audio_volume: int = 100
+    audio_muted: bool = False
+
+    @property
+    def stages(self) -> tuple[Stage, ...]:
+        if self.effects is not None:
+            return self.effects
+        if not self.vsr_enabled:
+            return ()
+        return (Stage("vsr", params={
+            "width": self.width, "height": self.height, "quality": self.vsr_quality,
+            "strength": self.vsr_strength, "lock_aspect": self.lock_aspect,
+        }),)
+
     @classmethod
     def from_mapping(cls, raw: object) -> "GameSettings":
         if not isinstance(raw, dict):
@@ -55,9 +64,17 @@ class GameSettings:
             elif type(value) is not type(default):
                 continue
             values[field.name] = value
+        if isinstance(raw.get("effects"), list):
+            stages = {}
+            for entry in raw["effects"]:
+                stage = Stage.from_mapping(entry)
+                if stage is not None:
+                    stages.setdefault(stage.kind, stage)
+            values["effects"] = tuple(stages.values())
         settings = cls(**values)
         return cls(**{
             **values,
+            "audio_volume": min(100, max(0, settings.audio_volume)),
             "framing": settings.framing if settings.framing in FRAMING_MODES else defaults.framing,
             "aspect": settings.aspect if settings.aspect in ASPECT_RATIOS else defaults.aspect,
             "vsr_quality": settings.vsr_quality if settings.vsr_quality in QUALITIES else defaults.vsr_quality,

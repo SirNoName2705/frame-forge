@@ -10,7 +10,7 @@ from frame_forge.runtime_env import ensure_nvidia_runtime_env
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="game-forge", description="Live UVC capture with NVIDIA Super Resolution")
+    parser = argparse.ArgumentParser(prog="game-forge", description="Live UVC capture with configurable video effects and capture audio")
     parser.parse_args(argv)
     return run()
 
@@ -45,6 +45,7 @@ def run() -> int:
         exit_code = app.exec()
     finally:
         window.pipeline.close()
+        window.audio.close()
         for signum, handler in zip(signals, handlers, strict=True):
             signal.signal(signum, handler)
     if window.restart_requested:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import queue
 import subprocess
@@ -14,6 +13,8 @@ from typing import Self
 from uuid import uuid4
 
 import av
+
+from frame_forge.devices.audio_hooks import pulse_list as _pulse_list
 
 SAMPLE_RATE = 48_000
 NS_PER_SECOND = 1_000_000_000
@@ -30,17 +31,6 @@ class Microphone:
 class AudioBlock:
     timestamp_ns: int
     pcm: bytes
-
-
-def _pulse_list(kind: str) -> list[dict]:
-    try:
-        result = subprocess.run(
-            ["pactl", "--format=json", "list", kind],
-            capture_output=True, text=True, timeout=2, check=True,
-        )
-        return json.loads(result.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(f"Cannot query PipeWire-Pulse {kind}: {exc}") from exc
 
 
 def list_sample_microphones() -> list[Microphone]:

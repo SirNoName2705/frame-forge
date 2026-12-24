@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QScreen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -20,7 +20,10 @@ from PySide6.QtWidgets import (
 )
 
 from frame_forge.config import DEFAULT_VCAM_DEVICE, RuntimeConfig
-from frame_forge.game.pipeline import EffectConfig, GamePipeline
+from frame_forge.effects.frame_generation import frame_generation_available
+from frame_forge.game.audio import AudioRequest, CaptureAudio
+from frame_forge.game.chain import MODEL_NAMES, Stage, validate_chain
+from frame_forge.game.pipeline import GamePipeline
 from frame_forge.game.settings import (
     ASPECT_RATIOS,
     ASPECT_VALUES,
@@ -29,7 +32,8 @@ from frame_forge.game.settings import (
 )
 from frame_forge.models_catalog import is_feature_installed
 from frame_forge.ngc_credentials import set_session_ngc_key
-from frame_forge.ui.game.effects import GameSuperResolutionCard
+from frame_forge.ui.game.audio import CaptureAudioCard
+from frame_forge.ui.game.effects import GameEffects
 from frame_forge.ui.game.input import VideoInput
 from frame_forge.ui.game.live import LiveWindow
 from frame_forge.ui.models_setup import ModelsSetup
@@ -55,8 +59,15 @@ class ControlWindow(QMainWindow):
         self.pipeline = GamePipeline(config.paths.nvidia_dir, config.gpu_id, excluded)
         self.video_input = VideoInput(self.settings, excluded)
         self.video_input.selected.connect(self._select_input)
-        self.effects = GameSuperResolutionCard(self.settings)
-        self.effects.changed.connect(lambda changes: self._update_settings(**changes))
+        self._unavailable = {}
+        self._input_mode = None
+        self._validated_size = None
+        self.audio = CaptureAudio()
+        self.audio_card = CaptureAudioCard(self.settings)
+        self.audio_card.changed.connect(lambda changes: self._update_settings(**changes))
+        self.video_input.layout().insertWidget(self.video_input.layout().count() - 1, self.audio_card)
+        self.effects = GameEffects(self.settings.stages)
+        self.effects.changed.connect(self._apply_draft)
         self.models = ModelsSetup(config, game=True)
         self.models.setup_stopped.connect(self._models_changed)
         self.models.restart_requested.connect(self._restart)
@@ -69,7 +80,7 @@ class ControlWindow(QMainWindow):
         self.sidebar.setFixedWidth(128)
         self.pages = QStackedWidget()
         for title, page in (
-            ("Effects", self._effects_page()),
+            ("Effects", self.effects),
             ("Video Input", self.video_input),
             ("Model Setup", self.models),
             ("Settings", self._settings_page()),
@@ -99,16 +110,10 @@ class ControlWindow(QMainWindow):
         self._refresh_timer = QTimer(self, interval=1000)
         self._refresh_timer.timeout.connect(self.video_input.refresh)
         self._refresh_timer.start()
-        self._frame_timer = QTimer(self, interval=12)
+        self._frame_timer = QTimer(self, interval=4)
+        self._frame_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._frame_timer.timeout.connect(self._present)
         self._frame_timer.start()
-
-    def _effects_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.addWidget(self.effects)
-        layout.addStretch()
-        return page
 
     def _settings_page(self) -> QWidget:
         page = QWidget()
@@ -172,10 +177,12 @@ class ControlWindow(QMainWindow):
 
     def _select_input(self, device, mode) -> None:
         self.pipeline.select_input(device, mode)
+        self._input_mode = mode
         changes = {"device": device}
         if mode is not None:
             changes.update(mode_fourcc=mode.fourcc, mode_width=mode.width, mode_height=mode.height, mode_fps=mode.fps)
         self._update_settings(**changes)
+        self._validate_draft()
 
     def _screen_added(self) -> None:
         self._refresh_monitors()
@@ -202,26 +209,42 @@ class ControlWindow(QMainWindow):
             self.settings = settings
             self._store.save(settings)
             self._configure()
-            self._update_model_note()
             self._present()
 
-    def _update_model_note(self) -> None:
-        model = self.models.vfx_tab.cards_by_id["vfx_video_superres"].spec
-        installed = is_feature_installed(self.models.config.paths, model, self.models.compute_capability)
-        self.effects.show_runtime_note(
-            "Install VFX Core and AI Video Super Resolution in Model Setup."
-            if not installed and self.settings.vsr_quality != 0 else ""
-        )
+    def _validate_draft(self) -> bool:
+        mode = self.pipeline.snapshot().signal or self._input_mode
+        self._validated_size = (mode.width, mode.height) if mode else None
+        result = validate_chain(self.effects.stages, self._validated_size, self._unavailable)
+        self.effects.show_validation(result, self._validated_size)
+        return result.state != "Error"
+
+    def _apply_draft(self, stages: tuple[Stage, ...]) -> None:
+        if self._validate_draft():
+            self._update_settings(effects=stages)
 
     def _models_changed(self) -> None:
-        self._update_model_note()
-        self.pipeline.reload_effect()
+        config = self.models.config
+        cards = self.models.vfx_tab.cards_by_id
+        unavailable = {}
+        for kind, title in MODEL_NAMES.items():
+            package = "vfx_frame_generation" if kind == "vfg" else "vfx_video_superres"
+            if not is_feature_installed(config.paths, cards[package].spec, self.models.compute_capability):
+                unavailable[kind] = f"Install {title} in Model Setup."
+        if "vfg" not in unavailable and not frame_generation_available(config.paths.nvidia_dir, config.gpu_id):
+            unavailable["vfg"] = "The selected GPU does not support Frame Generation."
+        self._unavailable = unavailable
+        self.effects.set_availability(unavailable)
+        self._validate_draft()
         self._configure()
+        self.pipeline.reload_effect()
 
     def _configure(self) -> None:
         settings = self.settings
-        config = EffectConfig(settings.width, settings.height, settings.vsr_quality, settings.vsr_strength)
-        self.pipeline.configure(config if self._active and settings.vsr_enabled else None)
+        self.pipeline.configure(settings.stages if self._active else (), self._unavailable)
+        self.audio.configure(AudioRequest(
+            settings.device, settings.audio_source, settings.audio_enabled,
+            settings.audio_volume, settings.audio_muted,
+        ))
 
     def _toggle_pipeline(self) -> None:
         self._active = not self._active
@@ -246,6 +269,11 @@ class ControlWindow(QMainWindow):
     def _present(self) -> None:
         view = self.pipeline.snapshot()
         status = view.input_status
+        sources, audio_status = self.audio.snapshot()
+        self.audio_card.present(sources, audio_status, self.settings.audio_source)
+        mode = view.signal or self._input_mode
+        if mode and (mode.width, mode.height) != self._validated_size:
+            self._validate_draft()
         if self.video_input.status.text() != status:
             self.video_input.status.setText(status)
         parameters = str(view.signal) if view.signal else ""
@@ -287,5 +315,6 @@ class ControlWindow(QMainWindow):
         self._frame_timer.stop()
         self._refresh_timer.stop()
         self.pipeline.close()
+        self.audio.close()
         self.live.close()
         super().closeEvent(event)
