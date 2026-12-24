@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
 
 from frame_forge.config import RuntimeConfig, resolve_paths
 from frame_forge.devices.capture_modes import CaptureMode
@@ -114,6 +114,8 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         QTest.keyClick(window.live, Qt.Key.Key_Escape)
         assert not window.live.isFullScreen()
         assert window.live.size().boundedTo(app.primaryScreen().availableGeometry().size()) == window.live.size()
+        app.screenAdded.emit(app.primaryScreen())
+        assert window.monitor.findChild(QComboBox).count() == len(app.screens()) + 1
         assert [window.sidebar.item(i).text() for i in range(4)] == ["Effects", "Video Input", "Model Setup", "Settings"]
         for index in range(4):
             window.sidebar.setCurrentRow(index)

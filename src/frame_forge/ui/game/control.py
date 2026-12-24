@@ -90,7 +90,7 @@ class ControlWindow(QMainWindow):
 
         self.models.open_settings_requested.connect(lambda: self.sidebar.setCurrentRow(3))
         self._app = QGuiApplication.instance()
-        self._app.screenAdded.connect(self._refresh_monitors)
+        self._app.screenAdded.connect(self._screen_added)
         self._app.screenRemoved.connect(self._refresh_monitors)
         self._refresh_monitors()
         self.video_input.refresh()
@@ -176,6 +176,9 @@ class ControlWindow(QMainWindow):
         if mode is not None:
             changes.update(mode_fourcc=mode.fourcc, mode_width=mode.width, mode_height=mode.height, mode_fps=mode.fps)
         self._update_settings(**changes)
+
+    def _screen_added(self) -> None:
+        self._refresh_monitors()
 
     def _refresh_monitors(self, removed: QScreen | None = None) -> None:
         screens = {screen.name(): screen for screen in self._app.screens() if screen is not removed}
