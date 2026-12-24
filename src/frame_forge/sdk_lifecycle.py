@@ -468,7 +468,6 @@ class InstalledSdkVersion:
 
 def active_sdk_dir(paths: AppPaths, family: str) -> Path | None:
     """Return the resolved active directory for `family`, if installed."""
-    migrate_legacy_sdk_layout(paths.nvidia_dir)
     link = sdk_link_path(paths.nvidia_dir, family)
     if not link.exists():
         return None
@@ -536,7 +535,6 @@ def list_installed_sdk_versions(
     include_sizes: bool = True,
 ) -> tuple[InstalledSdkVersion, ...]:
     """List all locally available side-by-side versions for `family` (newest version first)."""
-    migrate_legacy_sdk_layout(paths.nvidia_dir)
     nvidia_dir = paths.nvidia_dir
     if not nvidia_dir.is_dir():
         return ()

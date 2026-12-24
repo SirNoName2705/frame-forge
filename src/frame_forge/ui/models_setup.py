@@ -7,15 +7,19 @@ import os
 import re
 import signal
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -48,7 +52,25 @@ from frame_forge.ngc_credentials import (
     resolve_ngc_keys,
 )
 from frame_forge.ngc_output import safe_ngc_output
+from frame_forge.ngc_updates import (
+    NgcSdkRelease,
+    NgcUpdateCheckError,
+    SdkFamilyUpdateReport,
+    check_sdk_updates,
+)
 from frame_forge.portable_model import DOWNLOAD_PROGRESS, SIZE, VERIFYING
+from frame_forge.sdk_lifecycle import (
+    InstalledSdkVersion,
+    active_sdk_version,
+    delete_inactive_sdk_version,
+    directory_tree_bytes,
+    format_byte_size,
+    list_installed_sdk_versions,
+    migrate_legacy_sdk_layout,
+    switch_active_sdk_version,
+    version_gte,
+    version_sort_key,
+)
 from frame_forge.ui.i18n import tr
 from frame_forge.ui.polyhaven_card import PolyHavenHdriCard
 from frame_forge.ui.restart_dialog import prompt_restart
@@ -137,8 +159,14 @@ class FeatureCardWidget(QGroupBox):
         self.action_button.setEnabled(can_run and not busy)
 
 
+class _UpdateCheckBridge(QObject):
+    """Thread-safe signal relay for background NGC update checks."""
+
+    completed = Signal(int, object, str)
+
+
 class SdkCoreCardWidget(QGroupBox):
-    """Generic reusable card for a Maxine SDK core (VFX, AR, AFX)."""
+    """Generic reusable card for a Maxine SDK core (VFX, AR, AFX) with side-by-side lifecycle controls."""
 
     def __init__(
         self,
@@ -146,10 +174,15 @@ class SdkCoreCardWidget(QGroupBox):
         *,
         on_install_recommended: Callable[[SdkCoreSpec], None] | None,
         on_install_core: Callable[[SdkCoreSpec], None],
+        on_install_version: Callable[[SdkCoreSpec, str], None],
+        on_switch_version: Callable[[SdkCoreSpec, str], None],
+        on_delete_version: Callable[[SdkCoreSpec, str], None],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.spec = spec
+        self._installed_versions: tuple[InstalledSdkVersion, ...] = ()
+        self._update_report: SdkFamilyUpdateReport | None = None
         self.setTitle(f"{tr(spec.title)} ({spec.version})")
 
         form = QFormLayout(self)
@@ -157,9 +190,52 @@ class SdkCoreCardWidget(QGroupBox):
         self.status_label = _label()
         form.addRow(tr("Status:"), self.status_label)
         form.addRow(tr("Package:"), _label(tr(spec.approx_size_label)))
+        self.versions_label = _label()
+        form.addRow(tr("Versions:"), self.versions_label)
+        self.ngc_status_label = _label()
+        form.addRow(tr("NGC Catalog:"), self.ngc_status_label)
+        form.setRowVisible(self.ngc_status_label, False)
         self.gpu_label = _label()
         form.addRow("GPU:", self.gpu_label)
         form.setRowVisible(self.gpu_label, False)
+
+        # NGC Upgrade / Side-by-Side Install Row (populated after Check for SDK Updates)
+        self.ngc_row = QWidget(self)
+        ngc_hbox = QHBoxLayout(self.ngc_row)
+        ngc_hbox.setContentsMargins(0, 0, 0, 0)
+        self.ngc_version_combo = QComboBox(self.ngc_row)
+        self.ngc_version_combo.currentIndexChanged.connect(self._refresh_ngc_action_button)
+        self.upgrade_button = QPushButton(tr("Upgrade Side-by-Side"), self.ngc_row)
+        self.upgrade_button.clicked.connect(self._trigger_ngc_version_action)
+        ngc_hbox.addWidget(self.ngc_version_combo, 1)
+        ngc_hbox.addWidget(self.upgrade_button)
+        form.addRow(tr("NGC Release:"), self.ngc_row)
+        form.setRowVisible(self.ngc_row, False)
+
+        # Local Offline Versions Row (0s Offline Rollback / Switch & Manual Delete of Inactive)
+        self.local_row = QWidget(self)
+        local_hbox = QHBoxLayout(self.local_row)
+        local_hbox.setContentsMargins(0, 0, 0, 0)
+        self.local_version_combo = QComboBox(self.local_row)
+        self.local_version_combo.currentIndexChanged.connect(self._refresh_local_action_buttons)
+        self.switch_version_button = QPushButton(tr("Switch Offline"), self.local_row)
+        self.switch_version_button.setToolTip(
+            tr("Switch active SDK symlink to the selected offline version (no internet required).")
+        )
+        self.switch_version_button.clicked.connect(self._trigger_switch_local)
+        self.delete_version_button = QPushButton(tr("Delete Inactive…"), self.local_row)
+        self.delete_version_button.clicked.connect(self._trigger_delete_local)
+        local_hbox.addWidget(self.local_version_combo, 1)
+        local_hbox.addWidget(self.switch_version_button)
+        local_hbox.addWidget(self.delete_version_button)
+        form.addRow(tr("Offline Copies:"), self.local_row)
+        form.setRowVisible(self.local_row, False)
+
+        self._on_install_version = on_install_version
+        self._on_switch_version = on_switch_version
+        self._on_delete_version = on_delete_version
+        self._can_run = False
+        self._busy = False
 
         self.recommended_button: QPushButton | None = None
         if spec.pipeline_integrated and on_install_recommended is not None:
@@ -176,6 +252,80 @@ class SdkCoreCardWidget(QGroupBox):
         self.core_button.clicked.connect(lambda: on_install_core(self.spec))
         form.addRow(self.core_button)
 
+    def _selected_ngc_release(self) -> NgcSdkRelease | None:
+        idx = self.ngc_version_combo.currentIndex()
+        if idx < 0:
+            return None
+        data = self.ngc_version_combo.itemData(idx)
+        return data if isinstance(data, NgcSdkRelease) else None
+
+    def _selected_local_version(self) -> InstalledSdkVersion | None:
+        idx = self.local_version_combo.currentIndex()
+        if idx < 0:
+            return None
+        data = self.local_version_combo.itemData(idx)
+        return data if isinstance(data, InstalledSdkVersion) else None
+
+    def _trigger_ngc_version_action(self) -> None:
+        rel = self._selected_ngc_release()
+        if rel is None:
+            return
+        local_map = {item.version: item for item in self._installed_versions}
+        local_match = local_map.get(rel.version)
+        if local_match is not None and not local_match.is_active:
+            self._on_switch_version(self.spec, rel.version)
+        elif local_match is None:
+            self._on_install_version(self.spec, rel.version)
+
+    def _trigger_switch_local(self) -> None:
+        selected = self._selected_local_version()
+        if selected is not None and not selected.is_active:
+            self._on_switch_version(self.spec, selected.version)
+
+    def _trigger_delete_local(self) -> None:
+        selected = self._selected_local_version()
+        if selected is not None and not selected.is_active:
+            self._on_delete_version(self.spec, selected.version)
+
+    def _refresh_ngc_action_button(self) -> None:
+        rel = self._selected_ngc_release()
+        if rel is None:
+            self.upgrade_button.setEnabled(False)
+            return
+        local_map = {item.version: item for item in self._installed_versions}
+        active_ver = next((i.version for i in self._installed_versions if i.is_active), None)
+        local_match = local_map.get(rel.version)
+
+        if local_match is not None and local_match.is_active:
+            self.upgrade_button.setText(tr("Active ({version})").format(version=rel.version))
+            self.upgrade_button.setEnabled(False)
+        elif local_match is not None:
+            self.upgrade_button.setText(
+                tr("Switch Offline to {version}").format(version=rel.version)
+            )
+            self.upgrade_button.setEnabled(not self._busy)
+        elif active_ver and version_sort_key(rel.version) > version_sort_key(active_ver):
+            self.upgrade_button.setText(
+                tr("Upgrade Side-by-Side to {version}").format(version=rel.version)
+            )
+            self.upgrade_button.setEnabled(self._can_run and not self._busy)
+        else:
+            self.upgrade_button.setText(
+                tr("Install {version} Side-by-Side").format(version=rel.version)
+            )
+            self.upgrade_button.setEnabled(self._can_run and not self._busy)
+
+    def _refresh_local_action_buttons(self) -> None:
+        selected = self._selected_local_version()
+        is_inactive = selected is not None and not selected.is_active
+        self.switch_version_button.setEnabled(bool(is_inactive and not self._busy))
+        self.delete_version_button.setEnabled(bool(is_inactive and not self._busy))
+        if selected is not None and selected.is_active:
+            tip = tr("Active SDK version cannot be deleted. Switch to another local version first.")
+        else:
+            tip = tr("Manually delete this inactive local SDK version after confirmation.")
+        self.delete_version_button.setToolTip(tip)
+
     def update_state(
         self,
         *,
@@ -186,15 +336,152 @@ class SdkCoreCardWidget(QGroupBox):
         runtime_summary: str | None,
         can_run: bool,
         busy: bool,
+        active_version: str | None = None,
+        installed_versions: tuple[InstalledSdkVersion, ...] = (),
+        update_report: SdkFamilyUpdateReport | None = None,
     ) -> None:
+        self._can_run = can_run
+        self._busy = busy
+        self._installed_versions = installed_versions
+        self._update_report = update_report
+
+        tested_up_to = self.spec.tested_up_to or self.spec.version
+        shown_ver = active_version or tested_up_to
+        self.setTitle(f"{tr(self.spec.title)} ({shown_ver})")
+
         self.gpu_label.setText(gpu_name if supported_gpu else "")
-        form = self.layout()
+        form: QFormLayout = self.layout()  # type: ignore[assignment]
         form.setRowVisible(self.gpu_label, bool(gpu_name and supported_gpu))
 
         if runtime_summary:
             self.status_label.setText(runtime_summary)
         else:
             self.status_label.setText(tr("Core installed") if core_installed else tr("Not installed"))
+
+        # Versions overview line
+        if installed_versions:
+            parts = [
+                f"{item.version} ({tr('active')})" if item.is_active else f"{item.version} ({tr('offline')})"
+                for item in installed_versions
+            ]
+            ver_text = (
+                tr("Local: {versions} · Frame Forge tested up to {tested}").format(
+                    versions=", ".join(parts),
+                    tested=tested_up_to,
+                )
+            )
+        else:
+            ver_text = tr("No local version installed · Frame Forge tested up to {tested}").format(
+                tested=tested_up_to
+            )
+        self.versions_label.setText(ver_text)
+
+        # NGC Update Check Report + NGC Release Combo
+        if update_report is not None and update_report.available_releases:
+            rec_up = update_report.recommended_upgrade
+            if rec_up is not None:
+                curation = (
+                    tr("verified with Frame Forge")
+                    if rec_up.is_curated
+                    else tr("newer NGC release — tested up to {tested}").format(tested=tested_up_to)
+                )
+                self.ngc_status_label.setText(
+                    tr("Update available: {version} ({curation})").format(
+                        version=rec_up.version,
+                        curation=curation,
+                    )
+                )
+            elif active_version:
+                self.ngc_status_label.setText(
+                    tr("Up to date with NGC ({version} · tested up to {tested})").format(
+                        version=active_version,
+                        tested=tested_up_to,
+                    )
+                )
+            else:
+                latest = update_report.latest_release
+                self.ngc_status_label.setText(
+                    tr("Available on NGC: {version} (tested up to {tested})").format(
+                        version=latest.version if latest else tested_up_to,
+                        tested=tested_up_to,
+                    )
+                )
+            form.setRowVisible(self.ngc_status_label, True)
+
+            prev_ngc_sel = (
+                self._selected_ngc_release().version
+                if self._selected_ngc_release() is not None
+                else None
+            )
+            local_set = {item.version for item in installed_versions}
+            self.ngc_version_combo.blockSignals(True)
+            self.ngc_version_combo.clear()
+            target_select_ver = prev_ngc_sel or (
+                rec_up.version
+                if rec_up is not None
+                else update_report.available_releases[0].version
+            )
+            select_idx = 0
+            for idx, rel in enumerate(update_report.available_releases):
+                tags: list[str] = []
+                if rel.version == active_version:
+                    tags.append(tr("active"))
+                elif rel.version in local_set:
+                    tags.append(tr("offline"))
+                elif active_version and version_sort_key(rel.version) > version_sort_key(active_version):
+                    tags.append(tr("update"))
+                tags.append(tr("verified") if rel.is_curated else tr("untested newer release"))
+                label = f"{rel.version} ({' · '.join(tags)})"
+                self.ngc_version_combo.addItem(label, rel)
+                if rel.version == target_select_ver:
+                    select_idx = idx
+            self.ngc_version_combo.setCurrentIndex(select_idx)
+            self.ngc_version_combo.blockSignals(False)
+            self.ngc_version_combo.setEnabled(not busy)
+            form.setRowVisible(self.ngc_row, True)
+            self._refresh_ngc_action_button()
+        else:
+            form.setRowVisible(self.ngc_status_label, False)
+            form.setRowVisible(self.ngc_row, False)
+
+        # Offline Copies selector (Rollback / Switch / Delete Inactive)
+        if installed_versions:
+            prev_local_sel = (
+                self._selected_local_version().version
+                if self._selected_local_version() is not None
+                else None
+            )
+            self.local_version_combo.blockSignals(True)
+            self.local_version_combo.clear()
+            # Default selection: prefer an inactive version when >=2 exist so rollback/delete is 1 click away,
+            # while keeping the user's explicit selection across refreshes.
+            default_ver = prev_local_sel
+            if default_ver is None or all(v.version != default_ver for v in installed_versions):
+                inactive_first = next((v.version for v in installed_versions if not v.is_active), None)
+                default_ver = inactive_first or installed_versions[0].version
+            local_idx = 0
+            for idx, item in enumerate(installed_versions):
+                state_tag = tr("active") if item.is_active else tr("offline backup")
+                size_part = f" · {item.size_label}" if item.exclusive_bytes > 0 else ""
+                feat_count = len(item.installed_ngc_features)
+                feat_part = (
+                    f" · {feat_count} {tr('feature' if feat_count == 1 else 'features')}"
+                    if feat_count
+                    else ""
+                )
+                self.local_version_combo.addItem(
+                    f"{item.version} ({state_tag}{feat_part}{size_part})",
+                    item,
+                )
+                if item.version == default_ver:
+                    local_idx = idx
+            self.local_version_combo.setCurrentIndex(local_idx)
+            self.local_version_combo.blockSignals(False)
+            self.local_version_combo.setEnabled(not busy)
+            form.setRowVisible(self.local_row, True)
+            self._refresh_local_action_buttons()
+        else:
+            form.setRowVisible(self.local_row, False)
 
         self.core_button.setText(tr("Verify SDK Core") if core_installed else tr("Install SDK Core Only"))
         enabled = can_run and not busy
@@ -226,6 +513,9 @@ class MaxineSdkTabWidget(QWidget):
         on_install_recommended: Callable[[SdkCoreSpec], None] | None,
         on_install_core: Callable[[SdkCoreSpec], None],
         on_install_feature: Callable[[FeaturePackageSpec], None],
+        on_install_version: Callable[[SdkCoreSpec, str], None],
+        on_switch_version: Callable[[SdkCoreSpec, str], None],
+        on_delete_version: Callable[[SdkCoreSpec, str], None],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -241,6 +531,9 @@ class MaxineSdkTabWidget(QWidget):
             core_spec,
             on_install_recommended=on_install_recommended,
             on_install_core=on_install_core,
+            on_install_version=on_install_version,
+            on_switch_version=on_switch_version,
+            on_delete_version=on_delete_version,
             parent=self,
         )
         layout.addWidget(self.core_card)
@@ -307,6 +600,8 @@ class ModelsSetup(QWidget):
         self.config = config
         self._game = game
         paths = config.paths
+        if paths.nvidia_dir.is_dir():
+            migrate_legacy_sdk_layout(paths.nvidia_dir)
         root = paths.portable_root
         self.env_file = resolve_dotenv_path(paths)
         packaged = Path(__file__).resolve().parents[1] / "scripts/setup_nvidia_local.sh"
@@ -322,6 +617,16 @@ class ModelsSetup(QWidget):
         self._cancel_requested = False
         self._portable_setup = False
         self._caps = EffectCapabilities(False, False)
+        self._size_cache: dict[tuple[Path, int], int] = {}
+        self._update_reports: dict[str, SdkFamilyUpdateReport] = {}
+        self._checking_updates = False
+        self._update_check_seq = 0
+        self._update_bridge = _UpdateCheckBridge(self)
+        self._update_bridge.completed.connect(self._on_update_check_completed)
+        self._boot_sdk_versions: dict[str, str | None] = {
+            fam: active_sdk_version(paths, fam) for fam in ("vfx", "ar", "afx")
+        }
+        self._pre_setup_active_version: str | None = None
 
         self.process = QProcess(self)
         self.process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
@@ -338,9 +643,21 @@ class ModelsSetup(QWidget):
         ngc_layout = QVBoxLayout(self.ngc_key_box)
         self.ngc_key_status_label = _label()
         ngc_layout.addWidget(self.ngc_key_status_label)
+        ngc_buttons = QHBoxLayout()
         self.configure_key_button = QPushButton(tr("Configure NGC Key in Settings…"))
         self.configure_key_button.clicked.connect(self.open_settings_requested)
-        ngc_layout.addWidget(self.configure_key_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.check_updates_button = QPushButton(tr("Check for SDK Updates"))
+        self.check_updates_button.setToolTip(
+            tr("Manually query NVIDIA NGC for newer Maxine SDK versions (never runs automatically).")
+        )
+        self.check_updates_button.clicked.connect(self.check_for_sdk_updates)
+        ngc_buttons.addWidget(self.configure_key_button)
+        ngc_buttons.addWidget(self.check_updates_button)
+        ngc_buttons.addStretch(1)
+        ngc_layout.addLayout(ngc_buttons)
+        self.update_check_status_label = _label()
+        self.update_check_status_label.hide()
+        ngc_layout.addWidget(self.update_check_status_label)
         layout.addWidget(self.ngc_key_box)
 
         license_base = "https://www.nvidia.com/en-us/agreements/enterprise-software/"
@@ -382,7 +699,14 @@ class ModelsSetup(QWidget):
             features = features_for_family(family)
             if game:
                 features = tuple(
-                    spec for spec in features if spec.id in {"vfx_video_superres", "vfx_frame_generation"}
+                    spec
+                    for spec in features
+                    if spec.id
+                    in {
+                        "vfx_video_superres",
+                        "vfx_frame_generation",
+                        "vfx_video_deinterlacing",
+                    }
                 )
             sdk_tab = MaxineSdkTabWidget(
                 SDK_CORES[family],
@@ -390,6 +714,9 @@ class ModelsSetup(QWidget):
                 on_install_recommended=None if game else self._start_recommended_pack,
                 on_install_core=self._start_core_only,
                 on_install_feature=self._on_feature_action,
+                on_install_version=self._start_sdk_version_upgrade,
+                on_switch_version=self._switch_sdk_version_offline,
+                on_delete_version=self._confirm_and_delete_sdk_version,
                 parent=self.subtabs,
             )
             self.sdk_tabs[family] = sdk_tab
@@ -401,7 +728,8 @@ class ModelsSetup(QWidget):
         layout.addWidget(self.subtabs)
 
         # Shared Setup Footer (Restart / Cancel / Status / Progress / Log)
-        self.restart = QPushButton(tr("Restart Frame Forge now"), self)
+        restart_label = tr("Restart Game Forge now") if game else tr("Restart Frame Forge now")
+        self.restart = QPushButton(restart_label, self)
         self.restart.clicked.connect(self.restart_requested)
         self.restart.hide()
         layout.addWidget(self.restart)
@@ -491,6 +819,149 @@ class ModelsSetup(QWidget):
             Provider.TENSORRT_MODNET,
         )
 
+    @property
+    def _app_display_name(self) -> str:
+        return "Game Forge" if self._game else "Frame Forge"
+
+    @property
+    def pending_sdk_restart(self) -> bool:
+        """Return True if an already-loaded SDK family switched versions on disk since app boot."""
+        paths = self.config.paths
+        for fam in self.sdk_tabs:
+            boot_ver = self._boot_sdk_versions.get(fam)
+            curr_ver = active_sdk_version(paths, fam)
+            if boot_ver is not None and curr_ver is not None and boot_ver != curr_ver:
+                return True
+        return False
+
+    def _cached_sdk_versions(self, family: str) -> tuple[InstalledSdkVersion, ...]:
+        """List installed local versions with mtime-cached SDK directory sizes."""
+        raw = list_installed_sdk_versions(
+            self.config.paths,
+            family,
+            self.compute_capability,
+            include_sizes=False,
+        )
+        if not raw:
+            return raw
+        enriched: list[InstalledSdkVersion] = []
+        for item in raw:
+            try:
+                mtime_ns = item.path.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+            key = (item.path, mtime_ns)
+            sdk_bytes = self._size_cache.get(key)
+            if sdk_bytes is None:
+                sdk_bytes = directory_tree_bytes(item.path)
+                self._size_cache[key] = sdk_bytes
+            enriched.append(
+                InstalledSdkVersion(
+                    family=item.family,
+                    version=item.version,
+                    path=item.path,
+                    is_active=item.is_active,
+                    core_valid=item.core_valid,
+                    installed_feature_ids=item.installed_feature_ids,
+                    installed_ngc_features=item.installed_ngc_features,
+                    runtime_pool=item.runtime_pool,
+                    sdk_dir_bytes=sdk_bytes,
+                    exclusive_bytes=sdk_bytes,
+                )
+            )
+        return tuple(enriched)
+
+    def check_for_sdk_updates(self) -> None:
+        """Manually query NVIDIA NGC in a background daemon thread for available SDK versions."""
+        if self._checking_updates:
+            return
+        try:
+            candidates = resolve_ngc_keys(self.env_file)
+        except (OSError, UnicodeError):
+            self.update_check_status_label.setText(tr("Could not read NGC credentials from .env."))
+            self.update_check_status_label.show()
+            return
+
+        if not candidates:
+            self.update_check_status_label.setText(
+                tr("No NGC API key configured. Open Settings to configure a free NGC key first.")
+            )
+            self.update_check_status_label.show()
+            return
+
+        self._checking_updates = True
+        self._update_check_seq += 1
+        seq = self._update_check_seq
+        families = tuple(self.sdk_tabs.keys())
+        paths = self.config.paths
+        compute_cap = self.compute_capability
+        self.check_updates_button.setEnabled(False)
+        self.update_check_status_label.setText(
+            tr("Checking NVIDIA NGC for Maxine SDK releases…")
+        )
+        self.update_check_status_label.show()
+
+        def _worker() -> None:
+            try:
+                reports = check_sdk_updates(
+                    paths,
+                    candidates,
+                    families=families,
+                    compute_cap=compute_cap,
+                )
+                self._update_bridge.completed.emit(seq, reports, "")
+            except NgcUpdateCheckError as exc:
+                self._update_bridge.completed.emit(
+                    seq, None, safe_ngc_output(str(exc), candidates)
+                )
+            except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - defensive UI guard
+                self._update_bridge.completed.emit(
+                    seq, None, safe_ngc_output(f"Update check failed: {exc}", candidates)
+                )
+
+        threading.Thread(target=_worker, name="ff-ngc-update-check", daemon=True).start()
+
+    def _on_update_check_completed(
+        self,
+        seq: int,
+        reports_obj: object,
+        error_message: str,
+    ) -> None:
+        if seq != self._update_check_seq:
+            return
+        self._checking_updates = False
+        self.check_updates_button.setEnabled(not self.running)
+
+        if error_message or not isinstance(reports_obj, dict):
+            self.update_check_status_label.setText(error_message or tr("NGC update check failed."))
+            self.update_check_status_label.show()
+            self.refresh_catalog_states()
+            return
+
+        self._update_reports = reports_obj
+        summaries: list[str] = []
+        for fam in self.sdk_tabs:
+            rep = self._update_reports.get(fam)
+            if rep is None:
+                continue
+            up = rep.recommended_upgrade
+            if up is not None:
+                if rep.active_version:
+                    summaries.append(
+                        f"{fam.upper()}: {rep.active_version} → {up.version} ({tr('update available')})"
+                    )
+                else:
+                    summaries.append(f"{fam.upper()}: {up.version} ({tr('available on NGC')})")
+            elif rep.active_version:
+                summaries.append(f"{fam.upper()}: {rep.active_version} ({tr('up to date')})")
+            elif rep.latest_release:
+                summaries.append(f"{fam.upper()}: {rep.latest_release.version}")
+        self.update_check_status_label.setText(
+            " · ".join(summaries) if summaries else tr("No Linux SDK releases returned by NGC.")
+        )
+        self.update_check_status_label.show()
+        self.refresh_catalog_states()
+
     def set_capabilities(self, caps: EffectCapabilities) -> None:
         self._caps = caps
         self.refresh_catalog_states()
@@ -499,6 +970,7 @@ class ModelsSetup(QWidget):
         paths = self.config.paths
         caps = self._caps
         busy = self.running
+        self.check_updates_button.setEnabled(not busy and not self._checking_updates)
         script_available = self.script.is_file()
         if not self._game:
             self._afx_status = detect_afx_denoiser(self.config)
@@ -506,6 +978,25 @@ class ModelsSetup(QWidget):
 
         # 2. Maxine SDK Sub-Tabs (VFX, AR, AFX)
         for family, sdk_tab in self.sdk_tabs.items():
+            installed_versions = self._cached_sdk_versions(family)
+            active_ver = next(
+                (item.version for item in installed_versions if item.is_active),
+                active_sdk_version(paths, family),
+            )
+
+            # Keep cached NGC report aligned with current local disk state
+            report = self._update_reports.get(family)
+            if report is not None:
+                report = SdkFamilyUpdateReport(
+                    family=report.family,
+                    title=report.title,
+                    active_version=active_ver,
+                    installed_versions=tuple(item.version for item in installed_versions),
+                    tested_up_to=report.tested_up_to,
+                    available_releases=report.available_releases,
+                )
+                self._update_reports[family] = report
+
             if family == "afx":
                 afx_state = self._afx_status.state
                 core_ok = afx_state in (
@@ -539,8 +1030,17 @@ class ModelsSetup(QWidget):
                 is_feature_installed(paths, s, self.compute_capability) for s in rec_specs
             )
 
+            boot_ver = self._boot_sdk_versions.get(family)
+            version_switched_since_boot = (
+                boot_ver is not None and active_ver is not None and boot_ver != active_ver
+            )
+
             runtime_summary: str | None = None
-            if family == "vfx" and supported_gpu:
+            if version_switched_since_boot:
+                runtime_summary = tr(
+                    "Active on disk: {active} (loaded in memory: {loaded}) · restart required"
+                ).format(active=active_ver, loaded=boot_ver)
+            elif family == "vfx" and supported_gpu:
                 if self._gpu_background and caps.relighting_available:
                     runtime_summary = tr("Ready · GPU Background & AI Relighting active")
                 elif self._gpu_background or caps.relighting_available:
@@ -571,11 +1071,36 @@ class ModelsSetup(QWidget):
                 runtime_summary=runtime_summary,
                 can_run=can_nvidia,
                 busy=busy,
+                active_version=active_ver,
+                installed_versions=installed_versions,
+                update_report=report,
             )
 
             for spec in sdk_tab.features:
                 card = sdk_tab.cards_by_id[spec.id]
-                if spec.id == "afx_denoiser":
+                if (
+                    spec.min_sdk_version
+                    and core_ok
+                    and active_ver
+                    and not version_gte(active_ver, spec.min_sdk_version)
+                ):
+                    card.update_state(
+                        installed=False,
+                        can_run=False,
+                        busy=busy,
+                        custom_status=tr(
+                            "Requires {family} SDK {min_ver}+ (active: {active})"
+                        ).format(
+                            family=family.upper(),
+                            min_ver=spec.min_sdk_version,
+                            active=active_ver,
+                        ),
+                        custom_button=tr("Upgrade {family} SDK to {min_ver}+").format(
+                            family=family.upper(),
+                            min_ver=spec.min_sdk_version,
+                        ),
+                    )
+                elif spec.id == "afx_denoiser":
                     card.update_state(
                         installed=afx_state is AfxDenoiserState.READY_ON_DISK,
                         can_run=can_nvidia,
@@ -617,14 +1142,147 @@ class ModelsSetup(QWidget):
         if spec.family == "cpu":
             self._start_portable()
         elif spec.family in SDK_CORES and spec.ngc_feature_id:
-            self._run_nvidia_setup(cores=spec.family, features_arg=spec.ngc_feature_id)
+            active_ver = active_sdk_version(self.config.paths, spec.family)
+            self._run_nvidia_setup(
+                cores=spec.family,
+                features_arg=spec.ngc_feature_id,
+                target_version=active_ver,
+            )
 
     def _start_recommended_pack(self, core_spec: SdkCoreSpec) -> None:
         if core_spec.family in ("vfx", "ar"):
-            self._run_nvidia_setup(cores=core_spec.family, features_arg="recommended")
+            active_ver = active_sdk_version(self.config.paths, core_spec.family)
+            self._run_nvidia_setup(
+                cores=core_spec.family,
+                features_arg="recommended",
+                target_version=active_ver,
+            )
 
     def _start_core_only(self, core_spec: SdkCoreSpec) -> None:
-        self._run_nvidia_setup(cores=core_spec.family, features_arg="none")
+        active_ver = active_sdk_version(self.config.paths, core_spec.family)
+        self._run_nvidia_setup(
+            cores=core_spec.family,
+            features_arg="none",
+            target_version=active_ver,
+        )
+
+    def _start_sdk_version_upgrade(self, core_spec: SdkCoreSpec, target_version: str) -> None:
+        """Stage a new or alternate SDK version side-by-side and carry over installed features."""
+        self._run_nvidia_setup(
+            cores=core_spec.family,
+            features_arg="none",
+            target_version=target_version,
+            carry_installed_features=True,
+        )
+
+    def _switch_sdk_version_offline(self, core_spec: SdkCoreSpec, target_version: str) -> None:
+        """0-second offline switch / rollback between locally installed SDK versions."""
+        if self.running:
+            return
+        try:
+            switched = switch_active_sdk_version(
+                self.config.paths,
+                core_spec.family,
+                target_version,
+                self.compute_capability,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.status.setText(str(exc))
+            return
+
+        self.restart.show()
+        msg = tr(
+            "Switched active {family} SDK offline to {version}. Restart {app} to load this version."
+        ).format(
+            family=core_spec.family.upper(),
+            version=switched.version,
+            app=self._app_display_name,
+        )
+        self.status.setText(msg)
+        self.refresh_catalog_states()
+        self.setup_stopped.emit()
+        reason = tr(
+            "Active {family} SDK is now {version} (offline switch). Restart {app} now to load it?"
+        ).format(
+            family=core_spec.family.upper(),
+            version=switched.version,
+            app=self._app_display_name,
+        )
+        if prompt_restart(self, reason):
+            self.restart_requested.emit()
+
+    def _confirm_and_delete_sdk_version(self, core_spec: SdkCoreSpec, target_version: str) -> None:
+        """Explicit opt-in deletion of an INACTIVE local SDK version after user confirmation."""
+        if self.running:
+            return
+        # Recompute accurate exclusive bytes (including any unshared runtime pool) for the dialog
+        versions = list_installed_sdk_versions(
+            self.config.paths,
+            core_spec.family,
+            self.compute_capability,
+            include_sizes=True,
+        )
+        target_item = next((v for v in versions if v.version == target_version), None)
+        if target_item is None:
+            self.refresh_catalog_states()
+            return
+        if target_item.is_active:
+            self.status.setText(
+                tr("Cannot delete the currently active SDK version. Switch to another version first.")
+            )
+            return
+
+        active_ver = next((v.version for v in versions if v.is_active), tr("none"))
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setWindowTitle(tr("Delete inactive SDK version?"))
+        dialog.setText(
+            tr(
+                "Delete inactive {family} SDK {version} ({size}) from disk?\n\n"
+                "Your active version ({active}) and cached installation archives in "
+                "local/nvidia/archives/ will remain untouched."
+            ).format(
+                family=core_spec.family.upper(),
+                version=target_item.version,
+                size=target_item.size_label,
+                active=active_ver,
+            )
+        )
+        confirm_btn = dialog.addButton(
+            tr("Delete {version}").format(version=target_item.version),
+            QMessageBox.ButtonRole.DestructiveRole,
+        )
+        cancel_btn = dialog.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel_btn)
+        dialog.setEscapeButton(cancel_btn)
+        dialog.exec()
+        confirmed = dialog.clickedButton() is confirm_btn
+        dialog.deleteLater()
+        if not confirmed:
+            return
+
+        try:
+            freed = delete_inactive_sdk_version(
+                self.config.paths,
+                core_spec.family,
+                target_item.version,
+                delete_unshared_runtime=True,
+                delete_cached_archives=False,
+            )
+        except (OSError, ValueError) as exc:
+            self.status.setText(str(exc))
+            return
+
+        self._size_cache.clear()
+        self.status.setText(
+            tr("Deleted inactive {family} SDK {version} (freed {size}).").format(
+                family=core_spec.family.upper(),
+                version=target_item.version,
+                size=format_byte_size(freed),
+            )
+        )
+        self.refresh_catalog_states()
+        self.setup_stopped.emit()
 
     def _start_portable(self) -> None:
         if self.running:
@@ -638,7 +1296,14 @@ class ModelsSetup(QWidget):
             ["-m", "frame_forge.portable_model", str(self.config.paths.local_dir)],
         )
 
-    def _run_nvidia_setup(self, *, cores: str, features_arg: str) -> None:
+    def _run_nvidia_setup(
+        self,
+        *,
+        cores: str,
+        features_arg: str,
+        target_version: str | None = None,
+        carry_installed_features: bool = False,
+    ) -> None:
         if self.running or not self._supported_gpu(cores) or not self.script.is_file():
             return
         try:
@@ -652,20 +1317,32 @@ class ModelsSetup(QWidget):
             self.nvidia_consent.setFocus()
             return
 
+        self._pre_setup_active_version = active_sdk_version(self.config.paths, cores)
+
         args = [str(self.script)]
         if self.env_file.is_file():
             args.extend(["--env-file", str(self.env_file)])
         args.extend(["--accept-nvidia-eula", "--install-ngc-cli", "--from-gui", "--cores", cores])
         args.extend([f"--{cores}-features", features_arg])
+        if target_version:
+            args.extend([f"--{cores}-version", target_version])
+        if carry_installed_features:
+            args.append("--carry-installed-features")
 
         self._portable_setup = False
         self._target_cores = cores
         self._all_ngc_keys = candidates
         self._pending_ngc_keys = list(candidates)
         self._current_nvidia_args = args
-        self._begin_setup(
-            tr("Checking NVIDIA files. Downloads and model provisioning can take several minutes.")
-        )
+        if carry_installed_features and target_version:
+            msg = tr(
+                "Staging {family} SDK {version} side-by-side (existing offline versions stay untouched)…"
+            ).format(family=cores.upper(), version=target_version)
+        else:
+            msg = tr(
+                "Checking NVIDIA files. Downloads and model provisioning can take several minutes."
+            )
+        self._begin_setup(msg)
         self._launch_nvidia_attempt()
 
     def _launch_nvidia_attempt(self) -> None:
@@ -833,14 +1510,54 @@ class ModelsSetup(QWidget):
             self._idle(message)
             return
 
-        if self._target_cores == "afx" or self._target_already_active():
+        new_active_ver = (
+            active_sdk_version(self.config.paths, self._target_cores)
+            if self._target_cores in SDK_CORES
+            else None
+        )
+        version_changed = (
+            self._pre_setup_active_version is not None
+            and new_active_ver is not None
+            and new_active_ver != self._pre_setup_active_version
+        )
+        self._size_cache.clear()
+
+        if version_changed:
+            self.restart.show()
+            app_name = self._app_display_name
+            self._idle(
+                tr(
+                    "NVIDIA {family} SDK {version} staged and activated (previous version kept offline). "
+                    "Restart {app} to load {version}."
+                ).format(
+                    family=self._target_cores.upper(),
+                    version=new_active_ver,
+                    app=app_name,
+                )
+            )
+            reason = tr(
+                "NVIDIA {family} SDK {version} is ready on disk (your previous version was kept offline). "
+                "Restart {app} now to load {version}?"
+            ).format(
+                family=self._target_cores.upper(),
+                version=new_active_ver,
+                app=app_name,
+            )
+            if prompt_restart(self, reason):
+                self.restart_requested.emit()
+        elif self._target_cores == "afx" or self._target_already_active():
             self._idle(tr("Files verified."))
         else:
             self.restart.show()
-            self._idle(tr("NVIDIA models verified. Restart Frame Forge to activate the effects."))
-            reason = tr(
-                "NVIDIA models are verified. Restart Frame Forge now to activate newly installed effects?"
+            app_name = self._app_display_name
+            self._idle(
+                tr("NVIDIA models verified. Restart {app} to activate the effects.").format(
+                    app=app_name
+                )
             )
+            reason = tr(
+                "NVIDIA models are verified. Restart {app} now to activate newly installed effects?"
+            ).format(app=app_name)
             if prompt_restart(self, reason):
                 self.restart_requested.emit()
 

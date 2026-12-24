@@ -142,7 +142,11 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
             window.sidebar.setCurrentRow(index)
             assert window.pages.currentIndex() == index and window.activate.isVisible()
         assert set(window.models.sdk_tabs) == {"vfx"}
-        assert set(window.models.vfx_tab.cards_by_id) == {"vfx_video_superres", "vfx_frame_generation"}
+        assert set(window.models.vfx_tab.cards_by_id) == {
+            "vfx_video_superres",
+            "vfx_frame_generation",
+            "vfx_video_deinterlacing",
+        }
         _wait_for(lambda: window.live._image.width() == 1440)
         assert opened[0].parameters == (1440, 960, 3, 1.0)
         assert "Active capture · YUYV · 720×480 · 60 FPS" == window.video_input.parameters.text()

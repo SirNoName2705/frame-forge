@@ -726,6 +726,7 @@ def install_feature(kind, sdk, source, feature, sm, work, keys, args, *, version
             output = authenticated(base_cmd, keys, work)
         if not any((stage / "features" / feature).glob("lib/*.so*")):
             raise ValueError(f"No plugin downloaded for {feature}")
+        stage_trtpkgs = sorted(m.name for m in (stage / "lib/models").glob("*.trtpkg"))
         copy_tree(stage / "features", sdk / "features")
         for model in (stage / "lib/models").iterdir():
             if model.suffix != ".trtpkg":
@@ -743,8 +744,8 @@ def install_feature(kind, sdk, source, feature, sm, work, keys, args, *, version
     for lib in (sdk / "features").glob("*/lib/*.so*"):
         link_plugin(sdk, lib)
     if feature not in MODELS and target.is_dir():
-        models = re.findall(r"^-- Downloaded: ([\w.\-]+\.trtpkg) ", output, re.MULTILINE)
-        if not models and f"[OK] {feature} " not in output:
+        models = re.findall(r"^-- Downloaded: ([\w.\-]+\.trtpkg) ", output, re.MULTILINE) or stage_trtpkgs
+        if not models and f"[OK] {feature} " not in output and not any(target.glob("lib/*.so*")):
             raise ValueError(f"Feature download incomplete: {feature}")
         (target / f".models-sm{sm}").write_text("".join(m + "\n" for m in models))
     if not feature_ready(sdk, feature, sm):
