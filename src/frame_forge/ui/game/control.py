@@ -338,8 +338,7 @@ class ControlWindow(QMainWindow):
             else self.video_input.sample is None and view.signal is not None
         )
         self.video_input.source.setEnabled(not view.recording)
-        self.video_input.device.setEnabled(not view.recording)
-        self.video_input.mode.setEnabled(not view.recording)
+        self.video_input.capture_controls.setEnabled(not view.recording)
         if self._holding:
             pipeline_status = "Original · Hold Before"
         elif not self._active:

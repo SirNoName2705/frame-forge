@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import av
 import cv2
 import numpy as np
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSize, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
 
@@ -26,6 +26,7 @@ from frame_forge.game.chain import Stage
 from frame_forge.game.samples import list_samples, record_game_sample
 from frame_forge.game.settings import GameSettings, GameSettingsStore
 from frame_forge.ui.game.control import ControlWindow
+from frame_forge.ui.game.input import VideoInput
 from frame_forge.ui.game.live import LiveWindow, frame_rect
 
 
@@ -63,6 +64,74 @@ def _wait_for(predicate, timeout=3000):
     while not predicate() and monotonic() < deadline:
         QTest.qWait(10)
     assert predicate()
+
+
+def test_capture_mode_filters_and_cascade(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    device = "/dev/test-uvc"
+    modes = [
+        CaptureMode("YUYV", 1920, 1080, 60),
+        CaptureMode("YUYV", 720, 480, 60),
+        CaptureMode("YUYV", 720, 480, 30),
+        CaptureMode("YUYV", 1280, 720, 30),
+        CaptureMode("MJPG", 1280, 720, 60),
+        CaptureMode("MJPG", 720, 576, 0),
+        CaptureMode("MJPG", 2560, 1440, 30),
+        CaptureMode("GREY", 640, 480, 30),
+    ]
+    monkeypatch.setattr("frame_forge.ui.game.input.list_capture_cameras", lambda _: [
+        CameraDeviceInfo(device, device, "Test UVC capture"),
+    ])
+    monkeypatch.setattr("frame_forge.ui.game.input.list_capture_modes", lambda _: modes)
+    video = VideoInput(GameSettings(device=device, mode_fourcc="YUYV", mode_width=720, mode_height=480, mode_fps=30), (), tmp_path)
+    selected = Mock()
+    video.selected.connect(selected)
+
+    def options(row):
+        combo = row.findChild(QComboBox)
+        return [combo.itemData(index) for index in range(combo.count())]
+
+    try:
+        video.refresh()
+        selected.assert_called_with(device, modes[2])
+        assert options(video.pixel_format) == ["YUYV", "MJPG", "GREY"]
+        assert options(video.rate) == [60, 30]
+        assert video.interlaced.text() == "Interlaced?"
+        video.interlaced.set_active(True, emit=True)
+        assert options(video.resolution) == [QSize(1920, 1080), QSize(720, 480)]
+        assert "progressive or interlaced" in video.filter_hint.text()
+        video.ratio_filter.set_value("4:3", emit=True)
+        assert options(video.resolution) == [QSize(720, 480)]
+        assert "4:3 or 16:9" in video.resolution.findChild(QComboBox).currentText()
+        selected.assert_called_with(device, modes[2])
+
+        video.pixel_format.set_value("MJPG", emit=True)
+        assert options(video.resolution) == [QSize(720, 576)]
+        assert video.rate.findChild(QComboBox).currentText() == "FPS unknown"
+        selected.assert_called_with(device, modes[5])
+        video.ratio_filter.set_value("16:9", emit=True)
+        assert video.resolution.get_value() == QSize(720, 576)
+
+        video.ratio_filter.set_value("", emit=True)
+        video.interlaced.set_active(False, emit=True)
+        assert options(video.resolution) == [QSize(1280, 720), QSize(720, 576), QSize(2560, 1440)]
+        video.resolution.set_value(QSize(1280, 720), emit=True)
+        selected.assert_called_with(device, modes[4])
+        video.pixel_format.set_value("YUYV", emit=True)
+        selected.assert_called_with(device, modes[3])
+
+        modes[:] = [modes[3]]
+        video._load_modes(True)
+        selected.reset_mock()
+        video.interlaced.set_active(True, emit=True)
+        assert "No advertised modes match" in video.filter_hint.text()
+        assert options(video.pixel_format) == options(video.resolution) == options(video.rate) == []
+        selected.assert_not_called()
+        video.interlaced.set_active(False, emit=True)
+        selected.assert_called_once_with(device, modes[0])
+    finally:
+        video.close()
+        app.processEvents()
 
 
 def test_game_live_pipeline(tmp_path, monkeypatch):
@@ -149,10 +218,14 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         }
         _wait_for(lambda: window.live._image.width() == 1440)
         assert opened[0].parameters == (1440, 960, 3, 1.0)
-        assert "Active capture · YUYV · 720×480 · 60 FPS" == window.video_input.parameters.text()
-        mode_selector = window.video_input.mode.findChild(QComboBox)
-        assert [mode_selector.itemData(i) for i in range(mode_selector.count())] == modes
-        assert "4:3 or 16:9" in mode_selector.itemText(0)
+        assert "Active USB capture · YUYV · 720×480 · 60 FPS" == window.video_input.parameters.text()
+        assert window.video_input.pixel_format.get_value() == "YUYV"
+        assert window.video_input.resolution.get_value() == QSize(720, 480)
+        assert window.video_input.rate.get_value() == 60
+        stages = window.settings.stages
+        window.video_input.interlaced.set_active(True, emit=True)
+        assert window.settings.stages == stages
+        window.video_input.interlaced.set_active(False, emit=True)
         window.video_input.aspect.set_value("16:9", emit=True)
         window.video_input.framing.set_value("Fill", emit=True)
         assert (window.live._aspect, window.live._mode) == (16 / 9, "Fill")
@@ -209,10 +282,10 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         card.target_width.setValue(1920)
         card.target_height.setValue(1080)
         card.strength.set_value(40, emit=True)
-        window.video_input.mode.set_value(modes[1], emit=True)
+        window.video_input.pixel_format.set_value("MJPG", emit=True)
         _wait_for(lambda: (
             window.live._image.width() == 1920
-            and window.video_input.parameters.text() == "Active capture · MJPG · 1280×720 · 60 FPS"
+            and window.video_input.parameters.text() == "Active USB capture · MJPG · 1280×720 · 60 FPS"
         ))
         assert capture_requests[-1] == (str(device), "MJPG", 1280, 720, 60)
         assert opened[-1].parameters == (1920, 1080, 3, 0.4)
@@ -226,11 +299,10 @@ def test_game_live_pipeline(tmp_path, monkeypatch):
         card.quality.set_value(23, emit=True)
         _wait_for(lambda: "VSR unavailable" in window.pipeline_status.text())
         assert window.live._image.width() == 1280
-        window.video_input.mode.set_value(modes[2], emit=True)
-        _wait_for(lambda: window.video_input.parameters.text() == "Active capture · MJPG · 640×720 · FPS unknown")
+        window.video_input.rate.set_value(30, emit=True)
+        _wait_for(lambda: window.video_input.parameters.text() == "Active USB capture · MJPG · 640×720 · FPS unknown")
         assert "differs in resolution." in window.video_input.negotiation.text()
-        assert "scan type, aspect ratio and original frame rate are unknown" in window.video_input.negotiation.text()
-        assert "Capture FPS is reported" not in window.video_input.negotiation.text()
+        assert "HDMI / console · scan type, aspect ratio and source FPS unknown." in window.video_input.negotiation.text()
         window.audio_card.source.set_value("capture-stereo", emit=True)
         window.audio_card.set_active(True, emit=True)
         window.audio_card.volume.set_value(55, emit=True)
