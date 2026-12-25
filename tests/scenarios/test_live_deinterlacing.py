@@ -66,7 +66,9 @@ def _assert_chain(root: Path, gpu: int) -> None:
         batches = [chain.process(frame) for frame in frames]
         assert [len(batch) for batch in batches] == [0, 2, 4, 4, 4, 4]
         assert chain.rate_multiplier == 4
-        assert chain.comparison_original is frames[-2]
+        # The first VFG pair begins at the preceding woven frame's second field.
+        originals = (frames[-3], frames[-3], frames[-2], frames[-2])
+        assert all(actual is expected for actual, expected in zip(chain.comparison_originals, originals, strict=True))
         assert all(image.shape == (1152, 1440, 3) for image in batches[-1])
         chain.start_clip()
         assert not chain.process(frames[0])

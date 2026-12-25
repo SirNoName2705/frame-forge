@@ -55,10 +55,13 @@ def test_frame_generation_sends_intermediate_frames_through_later_stages(tmp_pat
     assert checked.state == "Valid"
     chain = _EffectChain(checked.sizes, tmp_path, 0)
     try:
-        assert len(chain.process(np.zeros((8, 10, 3), dtype=np.uint8))) == 1
+        original = np.zeros((8, 10, 3), dtype=np.uint8)
+        assert len(chain.process(original)) == 1
+        assert chain.comparison_originals[0] is original
         real, intermediate = chain.process(np.full((8, 10, 3), 128, dtype=np.uint8))
         assert real.shape == intermediate.shape == (16, 16, 3)
         assert np.all(real == 51) and np.all(intermediate == 115)
+        assert all(before is original for before in chain.comparison_originals)
     finally:
         chain.close()
 
