@@ -549,3 +549,44 @@ def test_game_quality_names_preserve_saved_sdk_values():
         assert card.quality.get_value() == quality
         assert card.quality.findChild(QComboBox).currentText() == expected
         card.deleteLater()
+
+
+def test_deinterlacing_card_is_independent_of_capture_filter(tmp_path, monkeypatch):
+    from frame_forge.ui.widgets import ForgeChoiceRow
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr("frame_forge.ui.game.input.list_capture_cameras", lambda _: [])
+    paths = resolve_paths(local_dir_override=tmp_path)
+    store = GameSettingsStore(paths.config_dir / "game.yaml")
+    window = ControlWindow(RuntimeConfig(paths))
+    try:
+        window.effects.add_stage("deinterlace")
+        card = window.effects.cards["deinterlace"]
+        assert not card.is_active()
+        assert "Model Setup" in window._unavailable["deinterlace"]
+        card.set_active(True, emit=True)
+        assert window.effects.validation.text().startswith("Error")
+
+        monkeypatch.setattr("frame_forge.ui.game.control.is_feature_installed", lambda *args: True)
+        window._models_changed()
+        window._input_mode = CaptureMode("YUYV", 720, 480, 30)
+        mode, order = card.findChildren(ForgeChoiceRow)
+        mode.set_value(0, emit=True)
+        order.set_value(1, emit=True)
+        assert window.effects.validation.text().startswith("Warning")
+        assert "woven interlaced" in window.effects.validation.text()
+        stage, = store.load().stages
+        assert stage.enabled
+        assert stage.values == {"mode": 0, "field_order": 1}
+
+        window.video_input.interlaced.set_active(True, emit=True)
+        assert store.load().stages == (stage,)
+        assert card.is_active()
+        window.effects.add_stage("vsr")
+        window.effects.cards["vsr"].profile.set_value("Bicubic", emit=True)
+        window.effects.move_stage("deinterlace", 1)
+        assert "before Super Resolution" in window.effects.validation.text()
+        app.processEvents()
+    finally:
+        window.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

@@ -122,12 +122,19 @@ def sdk_cudart_path(sdk_dir: Path) -> Path:
 
 
 def sdk_nvcv_path(nvidia_dir: Path) -> Path:
-    """Choose the NvCVImage ABI used when AR and VFX share the same SONAME."""
+    """Choose the NvCVImage ABI for VFX consumers when AR and VFX share a SONAME."""
+    from frame_forge.sdk_lifecycle import detect_installed_sdk_version, version_gte
+
+    vfx_sdk = nvidia_dir / "vfxsdk"
+    vfx_library = vfx_sdk / "lib" / "libNVCVImage.so.1"
+    # VFX 1.3.1 requires NvCVImage_GetVersion, which AR 1.2 does not export.
+    if vfx_library.is_file() and version_gte(detect_installed_sdk_version(vfx_sdk, "vfx"), "1.3.1"):
+        return vfx_library
     for ar_name in ("libNVCVImage.so.1.2.0", "libNVCVImage.so.1"):
         ar_library = nvidia_dir / "arsdk" / "lib" / ar_name
         if ar_library.is_file():
             return ar_library
-    return nvidia_dir / "vfxsdk" / "lib" / "libNVCVImage.so.1"
+    return vfx_library
 
 
 def ensure_osrelease_shim(paths: AppPaths) -> Path | None:

@@ -33,3 +33,9 @@ Game Forge reads BGR frames from OpenCV's V4L2 backend. OpenCV dispatches packed
 | MJPG | JPEG patches retained full-range endpoints and near-endpoint values, including 8, 16, 235 and 247. | V4L2 default quantization mapped to full range. The raw JPEG decoded as full-range YUV 4:2:2. Observed JPEG luma reached 0–247 and BGR reached 0–255. |
 
 The card reported `Field: None` in both USB modes. The live video had no calibrated HDMI reference patches, so these observations cannot establish the console's range, scan type or native frame rate. The card reported Rec. 709 YCbCr for both modes. The neutral patch test covers quantization, and verifying the actual chroma encoding would require a calibrated color source. Game Forge uses the backend's resulting BGR without an additional range expansion. [V4L2 quantization definitions](https://docs.kernel.org/userspace-api/media/v4l/colorspaces-defs.html#v4l2-quantization-methods)
+
+### Game Forge deinterlacing
+
+Install **AI Video Deinterlacing** in **Model Setup** with NVIDIA VFX SDK 1.3.1 or later. In **Effects**, add and enable **Deinterlacing** before **Super Resolution** and **Frame Generation** so the SDK sees the original field lines. Use it for woven interlaced video and select the source's field order. The **Interlaced?** capture filter only narrows the mode list. Leave the effect off for progressive video.
+
+**Frame (1×)** produces one progressive image per input frame. **Field (2×)** produces two in capture order. A woven 29.97 FPS signal gives up to 59.94 progressive FPS in Field mode, subject to processing throughput and the display refresh rate. Both modes preserve the active raster and look ahead by one input frame. [NVIDIA Video Deinterlacing](https://docs.nvidia.com/maxine/vfx/1.3.1/Filters/VideoDeinterlacing.html)

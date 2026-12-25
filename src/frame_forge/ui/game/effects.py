@@ -125,7 +125,16 @@ def _effect_card(stage: Stage) -> EffectCard:
         card.sync(EffectsSettings(frame_generation_enabled=stage.enabled, **stage.values))
     else:
         card = EffectCard(f"game_{kind}", TITLES[kind], "enabled")
-        if kind == "tune":
+        if kind == "deinterlace":
+            for key, label, choices in (
+                ("mode", "Mode", [("Frame (1×)", 0), ("Field (2×)", 1)]),
+                ("field_order", "Field order", [("Top field first", 0), ("Bottom field first", 1)]),
+            ):
+                control = ForgeChoiceRow(label, choices)
+                control.set_value(stage.values[key])
+                control.value_changed.connect(lambda value, key=key: card.changed.emit({key: value}))
+                card.add_widget(control)
+        elif kind == "tune":
             for name in ("brightness", "contrast", "saturation"):
                 _slider(card, stage, name, name.capitalize(), -100, 100)
             _slider(card, stage, "sharpen_amount", "Sharpness", 0, 100)

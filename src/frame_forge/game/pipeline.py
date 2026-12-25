@@ -1,5 +1,6 @@
 """Latest-frame UVC capture and ordered processing for the Game Forge windows."""
 
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,7 @@ from frame_forge.devices.v4l2 import (
     open_capture_stream,
     probe_v4l2_capture_free,
 )
+from frame_forge.effects.deinterlacing import VideoDeinterlacing
 from frame_forge.effects.frame_generation import VideoFrameGeneration
 from frame_forge.effects.image_tune import ImageTuneEffect
 from frame_forge.effects.vsr import VideoSuperResolution
@@ -55,6 +57,15 @@ class _EffectChain:
         self._nvidia_dir, self._gpu_id = nvidia_dir, gpu_id
         self._vsr = {}
         self._vfg = None
+        self._deinterlacer = None
+        self._woven: deque[tuple[np.ndarray, np.ndarray]] = deque(maxlen=3)
+        self.rate_multiplier = 1
+        for size in sizes:
+            if size.stage.kind == "deinterlace":
+                self.rate_multiplier *= 1 + size.stage.values["mode"]
+            elif size.stage.kind == "vfg":
+                self.rate_multiplier *= size.stage.values["frame_generation_multiplier"]
+        self.comparison_original = None
         self._previous = None
         self._tune = ImageTuneEffect()
         self.crop_input = None
@@ -62,16 +73,26 @@ class _EffectChain:
     def process(self, frame: np.ndarray, *, crop_index: int | None = None) -> tuple[np.ndarray, ...]:
         batch = (frame,)
         self.crop_input = None
+        self.comparison_original = frame
         for index, size in enumerate(self._sizes):
             if index == crop_index:
                 self.crop_input = batch[0]
             kind = size.stage.kind
             values = size.stage.values
             try:
-                if kind == "vfg":
-                    batch = self._interpolate(batch[0], values)
+                if kind == "deinterlace":
+                    batch = self._deinterlace(batch[0], frame, values)
+                elif kind == "vfg":
+                    if self._deinterlacer is None:
+                        batch = self._interpolate(batch[0], values)
+                    else:
+                        batch = tuple(
+                            output for image in batch for output in self._interpolate(image, values, warm_up=True)
+                        )
                 else:
                     batch = tuple(self._apply(image, size) for image in batch)
+                if not batch:
+                    return ()
             except (AttributeError, OSError, RuntimeError, ValueError, cv2.error) as exc:
                 name = "VSR" if kind == "vsr" else TITLES[kind]
                 raise RuntimeError(f"{name} unavailable ({exc})") from exc
@@ -104,11 +125,25 @@ class _EffectChain:
 
     def start_clip(self) -> None:
         self._previous = None
+        self._woven.clear()
 
-    def _interpolate(self, frame: np.ndarray, values: dict) -> tuple[np.ndarray, ...]:
+    def _deinterlace(self, frame: np.ndarray, original: np.ndarray, values: dict) -> tuple[np.ndarray, ...]:
+        if self._deinterlacer is None:
+            height, width = frame.shape[:2]
+            self._deinterlacer = VideoDeinterlacing(self._nvidia_dir, self._gpu_id, width, height, **values)
+        if not self._woven:
+            self._woven.extend(((frame, original), (frame, original)))
+            return ()
+        self._woven.append((frame, original))
+        (previous, _), (current, self.comparison_original), (following, _) = self._woven
+        return self._deinterlacer.process(previous, current, following)
+
+    def _interpolate(
+        self, frame: np.ndarray, values: dict, *, warm_up: bool = False,
+    ) -> tuple[np.ndarray, ...]:
         previous, self._previous = self._previous, frame
         if previous is None:
-            return (frame,)
+            return () if warm_up else (frame,)
         if self._vfg is None:
             self._vfg = VideoFrameGeneration(self._nvidia_dir, self._gpu_id)
         intermediate = self._vfg.interpolate(
@@ -123,6 +158,8 @@ class _EffectChain:
         releases = [engine.close for engine in self._vsr.values()]
         if self._vfg is not None:
             releases.append(self._vfg.reset)
+        if self._deinterlacer is not None:
+            releases.append(self._deinterlacer.close)
         for release in releases:
             try:
                 release()
@@ -419,6 +456,7 @@ class GamePipeline:
 
                 batch = ()
                 crop_input = None
+                compare = None
                 if chain is not None:
                     if clip != active_clip:
                         chain.start_clip()
@@ -426,6 +464,8 @@ class GamePipeline:
                     try:
                         batch = chain.process(frame, crop_index=crop_index)
                         crop_input = chain.crop_input
+                        if chain.comparison_original is not frame:
+                            compare = chain.comparison_original
                         if not valid or not any(stage.enabled for stage in stages):
                             batch = ()
                     except (AttributeError, OSError, RuntimeError, ValueError, cv2.error) as exc:
@@ -449,7 +489,7 @@ class GamePipeline:
                         self._clear_processed()
                     elif len(batch) == 1:
                         self._processed = batch[0]
-                        self._comparison_original = frame
+                        self._comparison_original = compare if compare is not None else frame
                         self._presentation = self._pending_presentation = None
                     else:
                         fps = signal.fps if 0 < signal.fps <= 1000 else 30
@@ -460,7 +500,9 @@ class GamePipeline:
                             start = max(start, old_start + len(old_frames) * interval)
                             if start > now + 1 / fps:
                                 start = now
-                        self._pending_presentation = batch, start, 1 / (fps * len(batch)), before
+                        self._pending_presentation = (
+                            batch, start, 1 / (fps * chain.rate_multiplier), compare if compare is not None else before,
+                        )
         finally:
             if chain:
                 chain.close()

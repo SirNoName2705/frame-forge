@@ -73,3 +73,13 @@ def test_black_borders_require_a_clear_boundary():
     assert black_borders(frame) is None
     frame[:] = 0  # Black fade.
     assert black_borders(frame) is None
+
+
+def test_deinterlacing_requires_woven_size_and_precedes_frame_generation():
+    deinterlace = Stage("deinterlace")
+    assert validate_chain((deinterlace,), (720, 576), {}).state == "Warning"
+    assert validate_chain((deinterlace,), (720, 575), {}).state == "Error"
+    assert validate_chain((deinterlace,), (1080, 1920), {}).state == "Error"
+    assert validate_chain((deinterlace,), (720, 480), {"deinterlace": "Install AI Video Deinterlacing"}).state == "Error"
+    assert "before Frame Generation" in validate_chain((Stage("vfg"), deinterlace), (720, 480), {}).message
+    assert validate_chain((deinterlace, Stage("vfg")), (720, 480), {}).state == "Warning"

@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from math import isfinite
 
+from frame_forge.effects.deinterlacing import deinterlacing_size_error
 from frame_forge.pipeline_spec import VSR_DEBLUR_QUALITIES, VSR_DENOISE_QUALITIES
 
 PROFILES = {
@@ -16,6 +17,7 @@ MIN_TARGET = 2
 MAX_TARGET = 8192
 TITLES = {
     "crop": "Pre-Crop",
+    "deinterlace": "Deinterlacing",
     "denoise": "Denoise",
     "deblur": "Deblur",
     "vsr": "Super Resolution",
@@ -23,6 +25,7 @@ TITLES = {
     "vfg": "Frame Generation",
 }
 MODEL_NAMES = {
+    "deinterlace": "AI Video Deinterlacing",
     "denoise": "AI Video Super Resolution",
     "deblur": "AI Video Super Resolution",
     "vsr": "AI Video Super Resolution",
@@ -30,6 +33,7 @@ MODEL_NAMES = {
 }
 SAME_SIZE_QUALITIES = {"denoise": VSR_DENOISE_QUALITIES, "deblur": VSR_DEBLUR_QUALITIES}
 DEFAULTS = {
+    "deinterlace": {"mode": 1, "field_order": 0},
     "crop": {"left": 0, "top": 0, "right": 0, "bottom": 0},
     "denoise": {"quality": 9, "strength": 1.0},
     "deblur": {"quality": 13, "strength": 1.0},
@@ -94,7 +98,7 @@ def _parameter_error(kind: str, values: dict) -> str:
             return f"Target width and height must be between {MIN_TARGET} and {MAX_TARGET}."
     if kind in SAME_SIZE_QUALITIES and values["quality"] not in SAME_SIZE_QUALITIES[kind]:
         return "Unsupported quality."
-    if kind in MODEL_NAMES and kind != "vfg" and not 0 <= values["strength"] <= 1:
+    if "strength" in values and not 0 <= values["strength"] <= 1:
         return "Strength must be between 0 and 100%."
     if kind == "crop" and any(not 0 <= value <= MAX_TARGET for value in values.values()):
         return f"Crop margins must be between 0 and {MAX_TARGET} pixels."
@@ -103,6 +107,8 @@ def _parameter_error(kind: str, values: dict) -> str:
             return "Brightness, contrast and saturation must be between −100 and 100."
         if not 0 <= values["sharpen_amount"] <= 1:
             return "Sharpness must be between 0 and 100%."
+    if kind == "deinterlace" and (values["mode"] not in (0, 1) or values["field_order"] not in (0, 1)):
+        return "Unsupported mode or field order."
     if kind == "vfg" and (
         values["frame_generation_mode"] not in (0, 1, 2)
         or values["frame_generation_multiplier"] not in (2, 3, 4)
@@ -117,6 +123,7 @@ def validate_chain(
     sizes = []
     warnings = []
     seen = set()
+    active = set()
     for stage in stages:
         kind = stage.kind
         title = TITLES[kind]
@@ -132,6 +139,15 @@ def validate_chain(
         native = kind in MODEL_NAMES and (kind != "vsr" or values["quality"] != 0)
         if native and kind in unavailable:
             return Validation("Error", f"{title} · {unavailable[kind]}")
+        if kind == "deinterlace":
+            if "vfg" in active:
+                return Validation("Error", f"{title} · Move it before Frame Generation to preserve the original fields.")
+            if source and (error := deinterlacing_size_error(*source)):
+                return Validation("Error", f"{title} · {error}")
+            if "vsr" in active:
+                warnings.append(f"{title} · Put it before Super Resolution to preserve the original field lines.")
+            warnings.append(f"{title} · Use woven interlaced video only. Verify the source scan type and field order.")
+        active.add(kind)
         target = source
         if kind == "crop" and source:
             width, height = source
@@ -145,7 +161,7 @@ def validate_chain(
         if native and source:
             if min(source) < MIN_TARGET or max(source) > MAX_TARGET:
                 return Validation("Error", f"{title} · Input dimensions must be between {MIN_TARGET} and {MAX_TARGET}.")
-            if kind != "vfg" and source[1] < 360:
+            if kind not in ("vfg", "deinterlace") and source[1] < 360:
                 warnings.append(f"{title} · NVIDIA recommends at least 360 input lines.")
         sizes.append(StageSize(stage, source, target))
         source = target

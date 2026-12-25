@@ -248,8 +248,9 @@ class ControlWindow(QMainWindow):
         config = self.models.config
         cards = self.models.vfx_tab.cards_by_id
         unavailable = {}
+        packages = {"deinterlace": "vfx_video_deinterlacing", "vfg": "vfx_frame_generation"}
         for kind, title in MODEL_NAMES.items():
-            package = "vfx_frame_generation" if kind == "vfg" else "vfx_video_superres"
+            package = packages.get(kind, "vfx_video_superres")
             if not is_feature_installed(config.paths, cards[package].spec, self.models.compute_capability):
                 unavailable[kind] = f"Install {title} in Model Setup."
         if "vfg" not in unavailable and not frame_generation_available(config.paths.nvidia_dir, config.gpu_id):
